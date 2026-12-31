@@ -326,6 +326,36 @@ private actor MockBridgeTransport {
               ]
             }
             """#)
+        case ("POST", "/api/mobile/v1/agents/alpha/attachments"):
+            guard let originID = request.value(forHTTPHeaderField: "mobile-origin-id"),
+                  let indexStr = request.value(forHTTPHeaderField: "mobile-attachment-index"),
+                  let encodedName = request.value(forHTTPHeaderField: "mobile-attachment-name"),
+                  let name = encodedName.removingPercentEncoding,
+                  let mime = request.value(forHTTPHeaderField: "Content-Type") else {
+                return respond(400, #"{"error":"invalid_request"}"#)
+            }
+            var bodySize = request.httpBody?.count ?? 0
+            if bodySize == 0, let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buf = [UInt8](repeating: 0, count: 64 * 1024)
+                while stream.hasBytesAvailable {
+                    let read = stream.read(&buf, maxLength: buf.count)
+                    if read <= 0 { break }
+                    bodySize += read
+                }
+            }
+            let sha = String(repeating: "a", count: 64)
+            let attID = "det-\(originID)-\(indexStr)-\(name)"
+            let payload: [String: Any] = [
+                "attachment_id": attID,
+                "filename": name,
+                "mime_type": mime,
+                "size_bytes": bodySize,
+                "sha256": sha
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            return respond(201, String(decoding: data, as: UTF8.self))
         case ("POST", "/api/mobile/v1/agents/alpha/messages"):
             guard let originID = lastPostBody?["origin_id"] as? String else {
                 throw CheckFailure(message: "missing origin_id")
@@ -453,7 +483,9 @@ private actor MockBridgeTransport {
     }
 
     func latestPostAttachments() -> [[String: String]] {
-        lastPostBody?["attachments"] as? [[String: String]] ?? []
+        (lastPostBody?["uploaded_attachments"] as? [[String: String]])
+            ?? (lastPostBody?["attachments"] as? [[String: String]])
+            ?? []
     }
 
     func latestPostChannelID() -> String? {
@@ -820,12 +852,43 @@ struct BridgeClientCheck {
         let attachTimeout = await mock.latestTimeoutInterval()
         try expect(attachTimeout == 120, "attachment upload timeout must be 120s")
         let postedAttachments = await mock.latestPostAttachments()
-        try expect(postedAttachments.count == 1, "expected 1 encoded attachment")
+        try expect(postedAttachments.count == 1, "expected 1 uploaded attachment ref")
         try expect(postedAttachments[0]["filename"] == "capture.png", "attachment filename mismatch")
         try expect(postedAttachments[0]["mime_type"] == "image/png", "attachment mime mismatch")
-        try expect(postedAttachments[0]["data_base64"] == Data("png-bytes".utf8).base64EncodedString(), "attachment base64 mismatch")
+        try expect(postedAttachments[0]["attachment_id"] == "det-orig-att-0-capture.png", "uploaded attachment_id mismatch")
         let postedChannelID = await mock.latestPostChannelID()
         try expect(postedChannelID == "ch-alpha-ag", "post channel_id mismatch")
+
+        let bigFileURL = tempDir.appendingPathComponent("big-11mb.bin")
+        let bigChunk = Data(repeating: 0x42, count: 1024 * 1024)
+        FileManager.default.createFile(atPath: bigFileURL.path, contents: nil)
+        let bigHandle = try FileHandle(forWritingTo: bigFileURL)
+        for _ in 0..<11 {
+            try bigHandle.write(contentsOf: bigChunk)
+        }
+        try bigHandle.close()
+        var batchPayloads = [
+            try BridgeAttachmentPayload(filename: "big-11mb.bin", mimeType: "application/octet-stream", fileURL: bigFileURL)
+        ]
+        for idx in 1..<7 {
+            let smallURL = tempDir.appendingPathComponent("extra-\(idx).txt")
+            try Data("item-\(idx)".utf8).write(to: smallURL)
+            batchPayloads.append(
+                try BridgeAttachmentPayload(filename: "extra-\(idx).txt", mimeType: "text/plain", fileURL: smallURL)
+            )
+        }
+        try expect(batchPayloads[0].sizeBytes == 11 * 1024 * 1024, "file-backed payload supports > 10 MB")
+        try expect(batchPayloads[0].inlineData == nil, "file-backed payload does not buffer file in memory")
+        let batchReceipt = try await client.sendMessage(
+            agentID: "alpha",
+            text: "7 attachments with >10MB file",
+            originID: "orig-batch-7",
+            channelID: "ch-alpha-ag",
+            attachments: batchPayloads
+        )
+        try expect(batchReceipt.ok, "7-attachment streaming batch must succeed")
+        let batchRefs = await mock.latestPostAttachments()
+        try expect(batchRefs.count == 7, "all 7 streamed attachments referenced in message")
 
         let longNFC = String(repeating: "한", count: 60) + ".png"
         let trimmedNFC = try BridgeAttachmentPayload.sanitizedFilename(longNFC)

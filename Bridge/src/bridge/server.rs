@@ -12,7 +12,7 @@ use crate::bridge::reply::{Failure, not_found, respond};
 use crate::bridge::revocation::{CHECK_TIMEOUT, PARTIAL_REVOKE, RevocationState};
 use crate::bridge::runner::{CallManager, CallSession, CallStartOptions};
 use crate::bridge::state::{StateStore, constant_time_eq};
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::DefaultBodyLimit;
 use axum::extract::rejection::{BytesRejection, JsonRejection, PathRejection};
 use axum::extract::{OriginalUri, Path, Query, Request, State};
@@ -25,21 +25,21 @@ use axum::{Extension, Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use futures::stream;
+use http_body_util::BodyExt as _;
 use ring::digest::{Context, SHA256, digest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
 
-const MAX_ATTACHMENTS_PER_MESSAGE: usize = 5;
-const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 const MAX_MESSAGE_BODY_BYTES: usize = 72 * 1024 * 1024;
 const MAX_FILENAME_BYTES: usize = 120;
 const MAX_PRESERVED_EXT_BYTES: usize = 24;
@@ -141,6 +141,10 @@ impl BridgeApp {
             .route("/pairings/{id}", get(pairing_status).delete(cancel_pairing))
             .route("/pairings/{id}/redeem", post(redeem_pairing))
             .route("/agents", get(list_agents))
+            .route(
+                "/agents/{id}/attachments",
+                post(upload_agent_attachment).layer(DefaultBodyLimit::disable()),
+            )
             .route(
                 "/agents/{id}/messages",
                 get(get_agent_messages)
@@ -685,24 +689,146 @@ struct SavedAttachment {
     filename: String,
     mime_type: String,
     path: PathBuf,
-    size_bytes: usize,
+    size_bytes: u64,
 }
 
-fn deterministic_attachment_prefix(origin_id: &str, index: usize, bytes: &[u8]) -> String {
-    let content_digest = digest(&SHA256, bytes);
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn decode_hex_32(raw: &str) -> Result<[u8; 32], Failure> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 {
+        return Err(Failure::INVALID);
+    }
+    let mut out = [0u8; 32];
+    let bytes = trimmed.as_bytes();
+    for i in 0..32 {
+        let hi = (bytes[i * 2] as char)
+            .to_digit(16)
+            .ok_or(Failure::INVALID)?;
+        let lo = (bytes[i * 2 + 1] as char)
+            .to_digit(16)
+            .ok_or(Failure::INVALID)?;
+        out[i] = ((hi << 4) | lo) as u8;
+    }
+    Ok(out)
+}
+
+fn decode_percent_utf8(raw: &str) -> Result<String, Failure> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(Failure::INVALID);
+            }
+            let hi = (bytes[i + 1] as char)
+                .to_digit(16)
+                .ok_or(Failure::INVALID)?;
+            let lo = (bytes[i + 2] as char)
+                .to_digit(16)
+                .ok_or(Failure::INVALID)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| Failure::INVALID)
+}
+
+fn sha256_file(path: &std::path::Path) -> std::io::Result<([u8; 32], u64)> {
+    let mut file = fs::File::open(path)?;
+    let mut ctx = Context::new(&SHA256);
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        ctx.update(&buf[..read]);
+        total += read as u64;
+    }
+    let finished = ctx.finish();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(finished.as_ref());
+    Ok((out, total))
+}
+
+fn deterministic_uploaded_prefix(
+    device_key: &str,
+    agent_id: &str,
+    origin_id: &str,
+    index: usize,
+    content_digest: &[u8],
+) -> String {
+    let mut ctx = Context::new(&SHA256);
+    ctx.update(device_key.as_bytes());
+    ctx.update(&[0u8]);
+    ctx.update(agent_id.as_bytes());
+    ctx.update(&[0u8]);
+    ctx.update(origin_id.as_bytes());
+    ctx.update(&[0u8]);
+    ctx.update(&(index as u64).to_be_bytes());
+    ctx.update(&[0u8]);
+    ctx.update(content_digest);
+    let final_digest = ctx.finish();
+    hex_encode(&final_digest.as_ref()[..16])
+}
+
+fn cleanup_stale_staging(staging_dir: &std::path::Path) {
+    let Ok(entries) = fs::read_dir(staging_dir) else {
+        return;
+    };
+    let cutoff = SystemTime::now().checked_sub(Duration::from_secs(24 * 3600));
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        if let (Some(cutoff), Ok(modified)) = (cutoff, meta.modified())
+            && modified < cutoff
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn deterministic_attachment_prefix_from_digest(
+    origin_id: &str,
+    index: usize,
+    content_digest: &[u8],
+) -> String {
     let mut ctx = Context::new(&SHA256);
     ctx.update(origin_id.as_bytes());
     ctx.update(&[0u8]);
     ctx.update(&(index as u64).to_be_bytes());
     ctx.update(&[0u8]);
-    ctx.update(content_digest.as_ref());
+    ctx.update(content_digest);
     let final_digest = ctx.finish();
-    let mut hex = String::with_capacity(32);
-    for byte in &final_digest.as_ref()[..16] {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
+    hex_encode(&final_digest.as_ref()[..16])
+}
+
+fn deterministic_attachment_prefix(origin_id: &str, index: usize, bytes: &[u8]) -> String {
+    let content_digest = digest(&SHA256, bytes);
+    deterministic_attachment_prefix_from_digest(origin_id, index, content_digest.as_ref())
 }
 
 fn persist_attachments(
@@ -713,9 +839,6 @@ fn persist_attachments(
     if attachments.is_empty() {
         return Ok(Vec::new());
     }
-    if attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
-        return Err(Failure::INVALID);
-    }
     let mut decoded_entries = Vec::with_capacity(attachments.len());
     for item in attachments {
         let filename = sanitize_attachment_filename(&item.filename)?;
@@ -723,7 +846,7 @@ fn persist_attachments(
         let bytes = BASE64_STANDARD
             .decode(item.data_base64.trim())
             .map_err(|_| Failure::INVALID)?;
-        if bytes.is_empty() || bytes.len() > MAX_ATTACHMENT_BYTES {
+        if bytes.is_empty() {
             return Err(Failure::INVALID);
         }
         decoded_entries.push((filename, mime_type, bytes));
@@ -765,8 +888,12 @@ fn persist_attachments(
                 if !meta.file_type().is_file() {
                     return Err(Failure::INTERNAL);
                 }
-                let existing = fs::read(&full_path).map_err(|_| Failure::INTERNAL)?;
-                if existing != bytes {
+                let expected = digest(&SHA256, &bytes);
+                let (existing_sha, existing_len) =
+                    sha256_file(&full_path).map_err(|_| Failure::INTERNAL)?;
+                if existing_len != bytes.len() as u64
+                    || existing_sha.as_slice() != expected.as_ref()
+                {
                     return Err(Failure::INTERNAL);
                 }
             }
@@ -776,10 +903,214 @@ fn persist_attachments(
             filename,
             mime_type,
             path: full_path,
-            size_bytes: bytes.len(),
+            size_bytes: bytes.len() as u64,
         });
     }
     Ok(saved)
+}
+
+fn resolve_uploaded_attachments(
+    state_dir: &std::path::Path,
+    device_key: &str,
+    agent_id: &str,
+    origin_id: &str,
+    uploaded: &[UploadedAttachmentRef],
+) -> Result<Vec<SavedAttachment>, Failure> {
+    if uploaded.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dir = state_dir.join("attachments");
+    let staging_dir = dir.join(".staging");
+    let mut resolved = Vec::with_capacity(uploaded.len());
+    for (index, item) in uploaded.iter().enumerate() {
+        let filename = sanitize_attachment_filename(&item.filename)?;
+        let mime_type = valid_mime_type(&item.mime_type)?;
+        let digest_bytes = decode_hex_32(&item.sha256)?;
+        let prefix =
+            deterministic_uploaded_prefix(device_key, agent_id, origin_id, index, &digest_bytes);
+        let expected_id = format!("{prefix}-{filename}");
+        if item.attachment_id != expected_id {
+            return Err(Failure::INVALID);
+        }
+        let committed_path = dir.join(&expected_id);
+        let staged_path = staging_dir.join(&expected_id);
+        if committed_path.parent() != Some(dir.as_path())
+            || staged_path.parent() != Some(staging_dir.as_path())
+        {
+            return Err(Failure::INVALID);
+        }
+        let size_bytes = if let Ok(meta) = fs::symlink_metadata(&committed_path) {
+            if !meta.file_type().is_file() || meta.len() == 0 {
+                return Err(Failure::INVALID);
+            }
+            let _ = fs::remove_file(&staged_path);
+            meta.len()
+        } else {
+            let meta = fs::symlink_metadata(&staged_path).map_err(|_| Failure::INVALID)?;
+            if !meta.file_type().is_file() || meta.len() == 0 {
+                return Err(Failure::INVALID);
+            }
+            match fs::hard_link(&staged_path, &committed_path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&staged_path);
+                }
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                    let _ = fs::remove_file(&staged_path);
+                }
+                Err(_) => return Err(Failure::INTERNAL),
+            }
+            meta.len()
+        };
+        resolved.push(SavedAttachment {
+            filename,
+            mime_type,
+            path: committed_path,
+            size_bytes,
+        });
+    }
+    Ok(resolved)
+}
+
+async fn upload_agent_attachment(
+    State(app): State<BridgeApp>,
+    Extension(DeviceKey(key)): Extension<DeviceKey>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    mut body: Body,
+) -> Result<Response, Failure> {
+    let now = app.now();
+    let version = proof::only_header(&headers, "mobile-grant-version");
+    let grant = app
+        .store
+        .lock()
+        .map_err(|_| Failure::INTERNAL)?
+        .versioned_grant(&key, version, now)?;
+    let Path(agent_id) = id?;
+    if !grant.agents.contains(&agent_id) {
+        return Err(Failure::NOT_FOUND);
+    }
+    let origin_id = proof::only_header(&headers, "mobile-origin-id")
+        .ok_or(Failure::INVALID)?
+        .to_owned();
+    if !valid_text(&origin_id, 128) {
+        return Err(Failure::INVALID);
+    }
+    let index: usize = proof::only_header(&headers, "mobile-attachment-index")
+        .ok_or(Failure::INVALID)?
+        .parse()
+        .map_err(|_| Failure::INVALID)?;
+    let raw_name =
+        proof::only_header(&headers, "mobile-attachment-name").ok_or(Failure::INVALID)?;
+    let decoded_name = decode_percent_utf8(raw_name)?;
+    let filename = sanitize_attachment_filename(&decoded_name)?;
+    let raw_mime =
+        proof::only_header(&headers, header::CONTENT_TYPE.as_str()).ok_or(Failure::INVALID)?;
+    let mime_type = valid_mime_type(raw_mime.split(';').next().unwrap_or(raw_mime))?;
+
+    let dir = app.config.state_dir.join("attachments");
+    let staging_dir = dir.join(".staging");
+    fs::create_dir_all(&staging_dir).map_err(|_| Failure::INTERNAL)?;
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
+            .map_err(|_| Failure::INTERNAL)?;
+        fs::set_permissions(&staging_dir, fs::Permissions::from_mode(0o700))
+            .map_err(|_| Failure::INTERNAL)?;
+    }
+    cleanup_stale_staging(&staging_dir);
+
+    let tmp_path = staging_dir.join(format!(".tmp-{}", Uuid::new_v4().simple()));
+    let mut open_opts = tokio::fs::OpenOptions::new();
+    open_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    open_opts.mode(0o600);
+    let mut file = open_opts
+        .open(&tmp_path)
+        .await
+        .map_err(|_| Failure::INTERNAL)?;
+    let guard = TempFileGuard(tmp_path.clone());
+
+    let mut digest_ctx = Context::new(&SHA256);
+    let mut total_bytes = 0u64;
+    while let Some(frame_res) = body.frame().await {
+        let frame = frame_res.map_err(|_| Failure::INVALID)?;
+        if let Ok(chunk) = frame.into_data()
+            && !chunk.is_empty()
+        {
+            digest_ctx.update(&chunk);
+            total_bytes = total_bytes
+                .checked_add(chunk.len() as u64)
+                .ok_or(Failure::INVALID)?;
+            file.write_all(&chunk)
+                .await
+                .map_err(|_| Failure::INTERNAL)?;
+        }
+    }
+    if total_bytes == 0 {
+        return Err(Failure::INVALID);
+    }
+    file.flush().await.map_err(|_| Failure::INTERNAL)?;
+    drop(file);
+
+    let finished = digest_ctx.finish();
+    let mut sha256_bytes = [0u8; 32];
+    sha256_bytes.copy_from_slice(finished.as_ref());
+    let sha256_hex = hex_encode(&sha256_bytes);
+    let prefix = deterministic_uploaded_prefix(&key, &agent_id, &origin_id, index, &sha256_bytes);
+    let stored_name = format!("{prefix}-{filename}");
+    let staged_path = staging_dir.join(&stored_name);
+    let committed_path = dir.join(&stored_name);
+    if staged_path.parent() != Some(staging_dir.as_path())
+        || committed_path.parent() != Some(dir.as_path())
+    {
+        return Err(Failure::INVALID);
+    }
+
+    if committed_path.exists() {
+        drop(guard);
+        let verify_path = committed_path.clone();
+        let (existing_sha, existing_len) =
+            tokio::task::spawn_blocking(move || sha256_file(&verify_path))
+                .await
+                .map_err(|_| Failure::INTERNAL)?
+                .map_err(|_| Failure::INTERNAL)?;
+        if existing_len != total_bytes || existing_sha != sha256_bytes {
+            return Err(Failure::INTERNAL);
+        }
+    } else {
+        let link_res = fs::hard_link(&tmp_path, &staged_path);
+        drop(guard);
+        match link_res {
+            Ok(()) => {}
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                let meta = fs::symlink_metadata(&staged_path).map_err(|_| Failure::INTERNAL)?;
+                if !meta.file_type().is_file() {
+                    return Err(Failure::INTERNAL);
+                }
+                let verify_path = staged_path.clone();
+                let (existing_sha, existing_len) =
+                    tokio::task::spawn_blocking(move || sha256_file(&verify_path))
+                        .await
+                        .map_err(|_| Failure::INTERNAL)?
+                        .map_err(|_| Failure::INTERNAL)?;
+                if existing_len != total_bytes || existing_sha != sha256_bytes {
+                    return Err(Failure::INTERNAL);
+                }
+            }
+            Err(_) => return Err(Failure::INTERNAL),
+        }
+    }
+
+    Ok(respond(
+        StatusCode::CREATED,
+        json!({
+            "attachment_id": stored_name,
+            "filename": filename,
+            "mime_type": mime_type,
+            "size_bytes": total_bytes,
+            "sha256": sha256_hex,
+        }),
+    ))
 }
 
 async fn get_agent_messages(
@@ -823,6 +1154,15 @@ struct AttachmentUpload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct UploadedAttachmentRef {
+    attachment_id: String,
+    filename: String,
+    mime_type: String,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SendAgentMessageRequest {
     #[serde(default)]
     text: String,
@@ -831,6 +1171,8 @@ struct SendAgentMessageRequest {
     channel_id: Option<String>,
     #[serde(default)]
     attachments: Vec<AttachmentUpload>,
+    #[serde(default)]
+    uploaded_attachments: Vec<UploadedAttachmentRef>,
 }
 
 async fn post_agent_message(
@@ -853,15 +1195,26 @@ async fn post_agent_message(
     }
     let Json(req) = body?;
     let origin_id = req.origin_id;
+    let has_attachments = !req.attachments.is_empty() || !req.uploaded_attachments.is_empty();
     if !valid_text(&origin_id, 128)
         || req.text.contains('\0')
-        || (req.text.trim().is_empty() && req.attachments.is_empty())
+        || (!req.attachments.is_empty() && !req.uploaded_attachments.is_empty())
+        || (req.text.trim().is_empty() && !has_attachments)
     {
         return Err(Failure::INVALID);
     }
     let channel_id = valid_optional_channel_id(req.channel_id.as_deref())?;
-    let saved_attachments =
-        persist_attachments(&app.config.state_dir, &origin_id, &req.attachments)?;
+    let saved_attachments = if !req.uploaded_attachments.is_empty() {
+        resolve_uploaded_attachments(
+            &app.config.state_dir,
+            &key,
+            &agent_id,
+            &origin_id,
+            &req.uploaded_attachments,
+        )?
+    } else {
+        persist_attachments(&app.config.state_dir, &origin_id, &req.attachments)?
+    };
     let delivered_text = if saved_attachments.is_empty() {
         req.text.clone()
     } else {
@@ -1656,9 +2009,17 @@ mod tests {
     }
 
     #[test]
-    fn message_body_limit_accommodates_five_ten_mib_base64_attachments() {
-        let five_base64 = 5 * (MAX_ATTACHMENT_BYTES.div_ceil(3) * 4);
-        assert!(MAX_MESSAGE_BODY_BYTES > five_base64 + 1024 * 1024);
-        assert_eq!(MAX_MESSAGE_BODY_BYTES, 72 * 1024 * 1024);
+    fn percent_decode_and_hex_validate_properly() {
+        assert_eq!(
+            decode_percent_utf8("hello%20world.pdf").unwrap(),
+            "hello world.pdf"
+        );
+        assert_eq!(
+            decode_percent_utf8("%EB%B3%B4%EA%B3%A0%EC%84%9C.png").unwrap(),
+            "보고서.png"
+        );
+        assert!(decode_percent_utf8("bad%2").is_err());
+        assert!(decode_hex_32(&"a".repeat(64)).is_ok());
+        assert!(decode_hex_32("short").is_err());
     }
 }

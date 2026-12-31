@@ -376,9 +376,7 @@
 "chatAttachMenuLabel" = "첨부 추가";
 "chatOfflineComposerPlaceholder" = "맥북에 다시 연결하면 보낼 수 있습니다";
 "chatRemoveAttachment" = "첨부 제거";
-"chatAttachmentLimitReached" = "한 번에 최대 5개까지 첨부할 수 있습니다.";
 "chatAttachmentReadFailed" = "첨부 파일을 읽지 못했습니다. 다른 파일을 골라 주세요.";
-"chatAttachmentTooLarge" = "파일 하나당 10MB 이하만 첨부할 수 있습니다.";
 "chatAttachmentPayloadTooLarge" = "첨부 파일 크기가 전송 한도를 넘었습니다. 파일을 줄여서 다시 보내세요.";
 "chatServerErrorNotice" = "서버에서 요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.";
 "bridgeSendConflict" = "같은 요청이 다른 내용으로 이미 접수되었습니다. 내용을 확인한 뒤 다시 보내세요.";
@@ -577,7 +575,7 @@
 "shareSaveDraft" = "작성창에 담기";
 "shareDeliveryHelp" = "두 방법 모두 Mobile Desk를 열어야 이어집니다. 작성창에 담으면 쓰던 글 뒤에 붙고, 직접 보내기 전까지 전송되지 않습니다.";
 "shareAttachmentHelp" = "Mobile Desk를 열고 맥에 연결되면 보냅니다. 사진과 파일은 작성창에 담을 수 없습니다.";
-"shareSkippedFiles %lld" = "파일 %lld개는 담지 못했습니다. 한 번에 5개, 파일마다 10MB까지 보낼 수 있습니다.";
+"shareSkippedFiles %lld" = "파일 %lld개는 담지 못했습니다.";
 "shareUnavailableTitle" = "공유 기능을 쓸 수 없습니다";
 "shareUnavailableBody" = "이 앱은 공유 저장 공간 없이 설치되었습니다. App Group을 넣어 다시 설치해야 합니다.";
 "shareNoAgentsTitle" = "에이전트 목록이 없습니다";

@@ -181,54 +181,84 @@ struct BridgePendingRetry: Codable, Sendable, Equatable {
     let attachmentDigests: [String]
 }
 
-struct BridgeAttachmentPayload: Codable, Sendable, Equatable, Identifiable {
+struct BridgeAttachmentPayload: Sendable, Equatable, Identifiable {
     static let maxFilenameUTF8Bytes = 120
     private static let maxPreservedExtensionUTF8Bytes = 24
+    private static let hashChunkSize = 64 * 1024
 
     let id: String
     let filename: String
     let mimeType: String
-    let dataBase64: String
+    let fileURL: URL?
+    let inlineData: Data?
+    let thumbnailData: Data?
     let sizeBytes: Int
     let sha256Hex: String
 
-    private enum CodingKeys: String, CodingKey {
-        case filename
-        case mimeType = "mime_type"
-        case dataBase64 = "data_base64"
-    }
-
-    init(id: String = UUID().uuidString, filename: String, mimeType: String, data: Data) throws {
+    init(
+        id: String = UUID().uuidString,
+        filename: String,
+        mimeType: String,
+        fileURL: URL,
+        thumbnailData: Data? = nil
+    ) throws {
         let safeName = try Self.sanitizedFilename(filename)
         let cleanMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanMime.isEmpty, cleanMime.contains("/"), !cleanMime.contains("\0"),
-              !data.isEmpty, data.count <= 10 * 1024 * 1024 else {
+        guard !cleanMime.isEmpty, cleanMime.contains("/"), !cleanMime.contains("\0") else {
+            throw BridgeError.invalidInput
+        }
+        let (size, digestHex) = try Self.streamHashAndSize(of: fileURL)
+        guard size > 0 else {
             throw BridgeError.invalidInput
         }
         self.id = id
         self.filename = safeName
         self.mimeType = cleanMime
-        self.dataBase64 = data.base64EncodedString()
+        self.fileURL = fileURL
+        self.inlineData = nil
+        self.thumbnailData = thumbnailData
+        self.sizeBytes = size
+        self.sha256Hex = digestHex
+    }
+
+    init(id: String = UUID().uuidString, filename: String, mimeType: String, data: Data) throws {
+        let safeName = try Self.sanitizedFilename(filename)
+        let cleanMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanMime.isEmpty, cleanMime.contains("/"), !cleanMime.contains("\0"), !data.isEmpty else {
+            throw BridgeError.invalidInput
+        }
+        self.id = id
+        self.filename = safeName
+        self.mimeType = cleanMime
+        self.fileURL = nil
+        self.inlineData = data
+        self.thumbnailData = cleanMime.lowercased().hasPrefix("image/") && data.count <= 256 * 1024 ? data : nil
         self.sizeBytes = data.count
         self.sha256Hex = Self.sha256Hex(of: data)
     }
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = UUID().uuidString
-        self.filename = try container.decode(String.self, forKey: .filename)
-        self.mimeType = try container.decode(String.self, forKey: .mimeType)
-        self.dataBase64 = try container.decode(String.self, forKey: .dataBase64)
-        let decoded = Data(base64Encoded: self.dataBase64)
-        self.sizeBytes = decoded?.count ?? 0
-        self.sha256Hex = Self.sha256Hex(of: decoded ?? Data(self.dataBase64.utf8))
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(filename, forKey: .filename)
-        try container.encode(mimeType, forKey: .mimeType)
-        try container.encode(dataBase64, forKey: .dataBase64)
+    private static func streamHashAndSize(of fileURL: URL) throws -> (Int, String) {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var total = 0
+        #if canImport(CryptoKit)
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: hashChunkSize) ?? Data()
+            if chunk.isEmpty { break }
+            total += chunk.count
+            hasher.update(data: chunk)
+        }
+        let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return (total, hex)
+        #else
+        while true {
+            let chunk = try handle.read(upToCount: hashChunkSize) ?? Data()
+            if chunk.isEmpty { break }
+            total += chunk.count
+        }
+        return (total, "\(total)")
+        #endif
     }
 
     private static func sha256Hex(of data: Data) -> String {
@@ -237,6 +267,12 @@ struct BridgeAttachmentPayload: Codable, Sendable, Equatable, Identifiable {
         #else
         "\(data.count)"
         #endif
+    }
+
+    static func percentEncodedHeaderFilename(_ filename: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return filename.addingPercentEncoding(withAllowedCharacters: allowed) ?? filename
     }
 
     private static func truncateUTF8(_ value: String, maxBytes: Int) -> String {
@@ -296,7 +332,14 @@ struct BridgeAttachmentPayload: Codable, Sendable, Equatable, Identifiable {
     }
 
     var rawData: Data? {
-        Data(base64Encoded: dataBase64)
+        thumbnailData ?? inlineData
+    }
+
+    var thumbnailBase64: String? {
+        guard isImage, let data = thumbnailData ?? (inlineData.flatMap { $0.count <= 256 * 1024 ? $0 : nil }) else {
+            return nil
+        }
+        return data.base64EncodedString()
     }
 }
 
@@ -1116,11 +1159,13 @@ struct BridgeProbePeer: Sendable, Hashable {
 
 final class BridgeClient: Sendable {
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    typealias FileUploadTransport = @Sendable (URLRequest, URL) async throws -> (Data, URLResponse)
     typealias NowProvider = @Sendable () -> Int64
 
     static let shared = BridgeClient()
 
     static let session = makeSession(resourceTimeout: 120)
+    static let uploadSession = makeSession(requestTimeout: 120, resourceTimeout: 0)
     static let streamSession = makeSession(requestTimeout: 300, resourceTimeout: 0)
 
     private static func makeSession(requestTimeout: TimeInterval = 60, resourceTimeout: TimeInterval) -> URLSession {
@@ -1138,6 +1183,8 @@ final class BridgeClient: Sendable {
     let store: BridgeLocalStore
     let keyStore: BridgeSigningKeyStore
     private let transport: Transport
+    private let fileUploadTransport: FileUploadTransport?
+    private let usesCustomTransport: Bool
     private let now: NowProvider
     private let retryDelay: Duration
 
@@ -1146,13 +1193,16 @@ final class BridgeClient: Sendable {
         keyStore: BridgeSigningKeyStore = KeychainBridgeKeyStore(),
         now: @escaping NowProvider = { Int64(Date().timeIntervalSince1970) },
         retryDelay: Duration = .seconds(2),
-        transport: @escaping Transport = { try await BridgeClient.session.data(for: $0) }
+        transport: Transport? = nil,
+        fileUploadTransport: FileUploadTransport? = nil
     ) {
         self.store = store
         self.keyStore = keyStore
         self.now = now
         self.retryDelay = retryDelay
-        self.transport = transport
+        self.usesCustomTransport = transport != nil
+        self.transport = transport ?? { try await BridgeClient.session.data(for: $0) }
+        self.fileUploadTransport = fileUploadTransport
     }
 
     static func normalizedBaseURL(_ raw: String) throws -> URL {
@@ -1781,6 +1831,101 @@ final class BridgeClient: Sendable {
         return page
     }
 
+    private struct UploadedAttachmentReceipt: Decodable {
+        let attachmentID: String
+        let filename: String
+        let mimeType: String
+        let sha256: String
+
+        private enum CodingKeys: String, CodingKey {
+            case attachmentID = "attachment_id"
+            case filename
+            case mimeType = "mime_type"
+            case sha256
+        }
+    }
+
+    private func uploadAttachment(
+        base: URL,
+        grantVersion: String,
+        agentID: String,
+        originID: String,
+        index: Int,
+        item: BridgeAttachmentPayload
+    ) async throws -> UploadedAttachmentReceipt {
+        let safeFilename = try BridgeAttachmentPayload.sanitizedFilename(item.filename)
+        let encodedName = BridgeAttachmentPayload.percentEncodedHeaderFilename(safeFilename)
+        let path = "/api/mobile/v1/agents/\(agentID)/attachments"
+        let retries = 3
+        for attempt in 0...retries {
+            try Task.checkCancellation()
+            var request = try buildRequest(
+                base: base,
+                method: "POST",
+                path: path,
+                grantVersion: grantVersion,
+                jsonBody: nil,
+                timeoutInterval: 120
+            )
+            request.setValue(item.mimeType, forHTTPHeaderField: "Content-Type")
+            request.setValue(originID, forHTTPHeaderField: "mobile-origin-id")
+            request.setValue(String(index), forHTTPHeaderField: "mobile-attachment-index")
+            request.setValue(encodedName, forHTTPHeaderField: "mobile-attachment-name")
+            request.setValue(String(item.sizeBytes), forHTTPHeaderField: "Content-Length")
+
+            let (data, response): (Data, URLResponse)
+            do {
+                if let fileURL = item.fileURL {
+                    if let fileUploadTransport {
+                        (data, response) = try await fileUploadTransport(request, fileURL)
+                    } else if usesCustomTransport {
+                        request.httpBodyStream = InputStream(url: fileURL)
+                        (data, response) = try await transport(request)
+                    } else {
+                        #if os(Linux)
+                        request.httpBodyStream = InputStream(url: fileURL)
+                        (data, response) = try await BridgeClient.uploadSession.data(for: request)
+                        #else
+                        (data, response) = try await BridgeClient.uploadSession.upload(for: request, fromFile: fileURL)
+                        #endif
+                    }
+                } else if let inlineData = item.inlineData {
+                    request.httpBody = inlineData
+                    (data, response) = try await transport(request)
+                } else {
+                    throw BridgeError.invalidInput
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                throw urlError
+            } catch let urlError as URLError where urlError.code == .timedOut || urlError.code == .networkConnectionLost {
+                throw BridgeError.timedOut
+            } catch {
+                throw BridgeError.unreachable
+            }
+            guard let http = response as? HTTPURLResponse else {
+                throw BridgeError.invalidResponse
+            }
+            if http.statusCode == 503 {
+                guard attempt < retries else { throw BridgeError.serviceUnavailable }
+                try await Task.sleep(for: retryDelay)
+                if await store.current().grantVersion != grantVersion {
+                    throw BridgeError.notPaired
+                }
+                continue
+            }
+            guard http.statusCode == 200 || http.statusCode == 201 else {
+                throw await handleFailure(status: http.statusCode, data: data)
+            }
+            guard let receipt = try? JSONDecoder().decode(UploadedAttachmentReceipt.self, from: data) else {
+                throw BridgeError.invalidResponse
+            }
+            return receipt
+        }
+        throw BridgeError.serviceUnavailable
+    }
+
     func sendMessage(
         agentID: String,
         text: String,
@@ -1800,17 +1945,25 @@ final class BridgeClient: Sendable {
             payload["channel_id"] = channelID
         }
         if !attachments.isEmpty {
-            var encodedAttachments: [[String: String]] = []
-            encodedAttachments.reserveCapacity(attachments.count)
-            for item in attachments {
-                _ = try BridgeAttachmentPayload.sanitizedFilename(item.filename)
-                encodedAttachments.append([
-                    "filename": item.filename,
-                    "mime_type": item.mimeType,
-                    "data_base64": item.dataBase64
+            var uploadedRefs: [[String: String]] = []
+            uploadedRefs.reserveCapacity(attachments.count)
+            for (index, item) in attachments.enumerated() {
+                let uploaded = try await uploadAttachment(
+                    base: base,
+                    grantVersion: grantVersion,
+                    agentID: agentID,
+                    originID: originID,
+                    index: index,
+                    item: item
+                )
+                uploadedRefs.append([
+                    "attachment_id": uploaded.attachmentID,
+                    "filename": uploaded.filename,
+                    "mime_type": uploaded.mimeType,
+                    "sha256": uploaded.sha256
                 ])
             }
-            payload["attachments"] = encodedAttachments
+            payload["uploaded_attachments"] = uploadedRefs
         }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let (data, status) = try await send(
@@ -1836,7 +1989,7 @@ final class BridgeClient: Sendable {
                 mimeType: item.mimeType,
                 sizeBytes: item.sizeBytes,
                 url: nil,
-                thumbnailBase64: item.isImage && item.sizeBytes <= 256 * 1024 ? item.dataBase64 : nil
+                thumbnailBase64: item.thumbnailBase64
             )
         }
         let optimistic = BridgeMessage(

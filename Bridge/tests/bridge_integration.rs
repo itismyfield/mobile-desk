@@ -5845,3 +5845,181 @@ async fn crate_server_without_device_status_keeps_local_pairing_calls_and_revoca
     assert_eq!(mock.lists, 0);
     assert!(mock.checked.is_empty() && mock.revoked.is_empty());
 }
+
+#[tokio::test]
+async fn streaming_attachments_support_large_and_many_files_idempotently() {
+    let (adk_url, _log, server_handle) = start_mock_adk_server().await;
+    let h = TestHarness::with_adk(
+        adk_url,
+        Some("adk-secret".to_owned()),
+        Some("987654321098765432".to_owned()),
+        true,
+    );
+    let phone = DeviceSigner::generate();
+    let grant = h.pair_and_grant(&phone, &["alpha", "beta"]).await;
+    let origin_id = "orig-stream-batch";
+
+    let upload_raw = |agent: &str, index: usize, name: &str, mime: &str, bytes: Vec<u8>| {
+        let app = h.app.device_router();
+        let path = format!("/api/mobile/v1/agents/{agent}/attachments");
+        let iat = h.now.load(Ordering::SeqCst);
+        let dpop = phone.proof("POST", &path, iat, Uuid::new_v4());
+        let grant = grant.clone();
+        let name = name.to_owned();
+        let mime = mime.to_owned();
+        async move {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(&path)
+                .header("dpop", dpop)
+                .header("mobile-grant-version", grant)
+                .header("mobile-origin-id", origin_id)
+                .header("mobile-attachment-index", index.to_string())
+                .header("mobile-attachment-name", name)
+                .header("content-type", mime)
+                .body(Body::from(bytes))
+                .unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            (status, json)
+        }
+    };
+
+    let big_bytes = vec![0x5Au8; 11 * 1024 * 1024 + 17];
+    let (st0, u0) = upload_raw(
+        "alpha",
+        0,
+        "video%20clip.bin",
+        "application/octet-stream",
+        big_bytes.clone(),
+    )
+    .await;
+    assert_eq!(st0, StatusCode::CREATED);
+    assert_eq!(u0["size_bytes"].as_u64(), Some(big_bytes.len() as u64));
+
+    let (st0_retry, u0_retry) = upload_raw(
+        "alpha",
+        0,
+        "video%20clip.bin",
+        "application/octet-stream",
+        big_bytes,
+    )
+    .await;
+    assert_eq!(st0_retry, StatusCode::CREATED);
+    assert_eq!(u0_retry["attachment_id"], u0["attachment_id"]);
+
+    let committed_before: Vec<_> = fs::read_dir(h.state_dir.join("attachments"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .collect();
+    assert_eq!(
+        committed_before.len(),
+        0,
+        "uncommitted uploads stay in staging until message POST"
+    );
+
+    let mut uploaded_refs = vec![json!({
+        "attachment_id": u0["attachment_id"],
+        "filename": u0["filename"],
+        "mime_type": u0["mime_type"],
+        "sha256": u0["sha256"],
+    })];
+    for i in 1..7 {
+        let payload = format!("attachment-body-{i}").into_bytes();
+        let name = format!("file-{i}.txt");
+        let (st, u) = upload_raw("alpha", i, &name, "text/plain", payload).await;
+        assert_eq!(st, StatusCode::CREATED);
+        uploaded_refs.push(json!({
+            "attachment_id": u["attachment_id"],
+            "filename": u["filename"],
+            "mime_type": u["mime_type"],
+            "sha256": u["sha256"],
+        }));
+    }
+
+    let (cross_agent_status, _, _) = h
+        .device_req(
+            &phone,
+            Method::POST,
+            "/api/mobile/v1/agents/beta/messages",
+            Some(&grant),
+            Some(json!({
+                "text": "cross-agent attempt",
+                "origin_id": origin_id,
+                "uploaded_attachments": uploaded_refs,
+            })),
+        )
+        .await;
+    assert_eq!(
+        cross_agent_status,
+        StatusCode::BAD_REQUEST,
+        "must reject attachment uploaded for another agent"
+    );
+
+    let (msg_status, _, msg_resp) = h
+        .device_req(
+            &phone,
+            Method::POST,
+            "/api/mobile/v1/agents/alpha/messages",
+            Some(&grant),
+            Some(json!({
+                "text": "seven files including >10MB",
+                "origin_id": origin_id,
+                "uploaded_attachments": uploaded_refs,
+            })),
+        )
+        .await;
+    assert_eq!(msg_status, StatusCode::ACCEPTED);
+    assert_eq!(msg_resp["attachments"].as_array().unwrap().len(), 7);
+
+    let disk_entries: Vec<_> = fs::read_dir(h.state_dir.join("attachments"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .collect();
+    assert_eq!(
+        disk_entries.len(),
+        7,
+        "retry must not duplicate attachment files on disk"
+    );
+
+    let (bad_status, _, _) = h
+        .device_req(
+            &phone,
+            Method::POST,
+            "/api/mobile/v1/agents/alpha/messages",
+            Some(&grant),
+            Some(json!({
+                "text": "forged ref",
+                "origin_id": "other-origin",
+                "uploaded_attachments": uploaded_refs,
+            })),
+        )
+        .await;
+    assert_eq!(bad_status, StatusCode::BAD_REQUEST);
+
+    let empty_stream_status = upload_raw(
+        "alpha",
+        9,
+        "empty.bin",
+        "application/octet-stream",
+        Vec::new(),
+    )
+    .await
+    .0;
+    assert_eq!(empty_stream_status, StatusCode::BAD_REQUEST);
+    let committed_after: Vec<_> = fs::read_dir(h.state_dir.join("attachments"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .collect();
+    assert_eq!(
+        committed_after.len(),
+        7,
+        "failed upload must leave no committed file"
+    );
+    server_handle.abort();
+}

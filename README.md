@@ -32,7 +32,7 @@ Mobile Desk is **not for App Store distribution**. Build it yourself from source
 
 The app itself runs on iOS 17 or later.
 
-**Sharing:** Send text, links, photos or files to an agent from another app. Mobile Desk sends them the next time you open it. You can attach up to 5 files, 10 MB each.
+**Sharing:** Send text, links, photos or files to an agent from another app. Mobile Desk sends them the next time you open it. There is no limit on the number or size of files you attach. Update the app and the bridge on your Mac together.
 
 **Widgets:** Home Screen and Lock Screen widgets show the last status the app saved, not live data. Decision titles can appear on the Lock Screen.
 
@@ -138,7 +138,7 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 
 앱은 iOS 17 이상에서 실행됩니다.
 
-**공유하기:** 다른 앱에서 글, 링크, 사진, 파일을 에이전트에게 보낼 수 있습니다. 공유한 내용은 다음에 Mobile Desk를 열 때 전송됩니다. 파일은 한 번에 5개, 하나에 10MB까지입니다.
+**공유하기:** 다른 앱에서 글, 링크, 사진, 파일을 에이전트에게 보낼 수 있습니다. 공유한 내용은 다음에 Mobile Desk를 열 때 전송됩니다. 파일 개수와 크기에는 제한이 없습니다. 앱과 Mac의 브리지는 함께 업데이트하세요.
 
 **위젯:** 홈 화면과 잠금 화면 위젯은 앱이 마지막으로 저장한 상태를 보여 줍니다. 실시간 정보가 아닙니다. 잠금 화면에 결정할 일의 제목이 보일 수 있습니다.
 

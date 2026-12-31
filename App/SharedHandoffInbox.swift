@@ -124,13 +124,18 @@ final class SharedHandoffInbox {
 
     private func send(_ item: SharedHandoffItem, to target: ChatNavigationTarget, client: BridgeClient) async -> Bool {
         do {
-            let attachments = try item.attachments.map { attachment in
-                try BridgeAttachmentPayload(
-                    filename: attachment.filename,
-                    mimeType: attachment.mimeType,
-                    data: Data(contentsOf: store.attachmentURL(attachment, in: item))
-                )
+            let fileSpecs = item.attachments.map { attachment in
+                (attachment.filename, attachment.mimeType, store.attachmentURL(attachment, in: item))
             }
+            let attachments = try await Task.detached(priority: .userInitiated) {
+                try fileSpecs.map { filename, mimeType, fileURL in
+                    try BridgeAttachmentPayload(
+                        filename: filename,
+                        mimeType: mimeType,
+                        fileURL: fileURL
+                    )
+                }
+            }.value
             _ = try await client.sendMessage(
                 agentID: target.agentID,
                 text: item.messageText,

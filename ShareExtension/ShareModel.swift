@@ -130,7 +130,7 @@ final class ShareModel {
         let type = provider.registeredTypeIdentifiers
             .compactMap { UTType($0) }
             .first { $0.conforms(to: .data) && !$0.conforms(to: .url) }
-        guard attachments.count < SharedAttachment.maxCount, let type,
+        guard let type,
               let staging = try? store.makeStagingDirectory(id: itemID) else {
             skippedCount += 1
             return
@@ -155,7 +155,7 @@ final class ShareModel {
     private nonisolated static func copy(_ source: URL?, to destination: URL, suggestedName: String?, type: UTType) -> String? {
         guard let source,
               let size = try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-              size > 0, size <= SharedAttachment.maxBytes,
+              size > 0,
               (try? FileManager.default.copyItem(at: source, to: destination)) != nil else { return nil }
         var name = (suggestedName?.nonBlank ?? source.lastPathComponent)
             .components(separatedBy: CharacterSet(charactersIn: "/\\").union(.controlCharacters))

@@ -96,9 +96,6 @@ struct SharedAgentStatusSnapshot: Codable, Sendable, Equatable {
 }
 
 struct SharedAttachment: Codable, Sendable, Hashable {
-    static let maxCount = 5
-    static let maxBytes = 10 * 1024 * 1024
-
     let filename: String
     let storedName: String
     let mimeType: String

@@ -376,9 +376,7 @@
 "chatAttachMenuLabel" = "Add attachment";
 "chatOfflineComposerPlaceholder" = "Reconnect to Mac to send messages";
 "chatRemoveAttachment" = "Remove attachment";
-"chatAttachmentLimitReached" = "You can attach up to 5 files at once.";
 "chatAttachmentReadFailed" = "Couldn’t read that attachment. Try another file.";
-"chatAttachmentTooLarge" = "Each attachment must be 10 MB or smaller.";
 "chatAttachmentPayloadTooLarge" = "Attachments exceed the upload size limit. Remove a file or choose smaller files and try again.";
 "chatServerErrorNotice" = "The server couldn’t complete this request. Try again in a moment.";
 "bridgeSendConflict" = "A different request with the same ID was already received. Review your message and try again.";
@@ -577,7 +575,7 @@
 "shareSaveDraft" = "Add to Draft";
 "shareDeliveryHelp" = "Both options continue when you open Mobile Desk. Add to Draft places this after any unsent text, and nothing is sent until you send it.";
 "shareAttachmentHelp" = "Sends when you open Mobile Desk and it connects to your Mac. Photos and files can’t be added to a draft.";
-"shareSkippedFiles %lld" = "Files not added: %lld. You can share up to 5 files, 10 MB each.";
+"shareSkippedFiles %lld" = "Files not added: %lld.";
 "shareUnavailableTitle" = "Sharing Isn’t Available";
 "shareUnavailableBody" = "This app was installed without shared storage. Reinstall it with an App Group.";
 "shareNoAgentsTitle" = "No Agents Yet";

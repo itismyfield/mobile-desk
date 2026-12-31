@@ -304,6 +304,29 @@ enum WidgetShareCheck {
         try check(saved.phase == .ready && saved.attachments.count == 1 && stagedCount() == 1, "uncancelled share still loads")
         saved.save(.sendOnOpen)
         try check(store.pendingHandoffs().map(\.grantVersion) == ["grant-1"], "share is tagged with its pairing")
+
+        let bigFile = root.appendingPathComponent("share-11mb.bin")
+        let bigChunk = Data(repeating: 0x33, count: 1024 * 1024)
+        FileManager.default.createFile(atPath: bigFile.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: bigFile)
+        for _ in 0..<11 {
+            try handle.write(contentsOf: bigChunk)
+        }
+        try handle.close()
+        let bigProvider = NSItemProvider()
+        bigProvider.registerFileRepresentation(forTypeIdentifier: UTType.data.identifier, fileOptions: [], visibility: .all) { completion in
+            completion(bigFile, false, nil)
+            return nil
+        }
+        let manyModel = ShareModel(store: store)
+        let manyItem = NSExtensionItem()
+        manyItem.attachments = [bigProvider] + (0..<6).map { _ in provider {} }
+        await manyModel.start([manyItem]).value
+        try check(
+            manyModel.phase == .ready && manyModel.attachments.count == 7 && manyModel.skippedCount == 0,
+            "share accepts >5 files and >10MB file without skipping"
+        )
+        manyModel.cancel()
     }
 
     private static func checkWidgetPrivacy(check: Check) throws {

@@ -1,4 +1,5 @@
 import AVFAudio
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -6,11 +7,26 @@ import UniformTypeIdentifiers
 import UIKit
 #endif
 
+private struct StagedPhotoFile: Transferable {
+    let fileURL: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .item) { received in
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("MobileDeskAttachments", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let ext = received.file.pathExtension
+            let name = ext.isEmpty ? UUID().uuidString : "\(UUID().uuidString).\(ext)"
+            let destination = dir.appendingPathComponent(name)
+            try FileManager.default.copyItem(at: received.file, to: destination)
+            return Self(fileURL: destination)
+        }
+    }
+}
+
 struct Chat: View {
-    private static let maxAttachments = 5
-    private static let maxAttachmentBytes = 10 * 1024 * 1024
     private static let bottomSentinelID = "chat-bottom-sentinel"
-    private static let scrollSpaceName = "chatScroll"
+    nonisolated private static let scrollSpaceName = "chatScroll"
     private static let nearBottomTolerance: CGFloat = 48
 
     private struct ConversationTarget: Equatable {
@@ -178,15 +194,11 @@ struct Chat: View {
     }
 
     private var canAttach: Bool {
-        connected && !isSendingCurrentConversation && !hasMissingSelection && pendingAttachments.count < Self.maxAttachments
+        connected && !isSendingCurrentConversation && !hasMissingSelection
     }
 
     private var showsFloatingScrollButton: Bool {
         connected && !messages.isEmpty && !isNearBottom && !(verticalSizeClass == .compact && editing)
-    }
-
-    private var remainingAttachmentSlots: Int {
-        max(0, Self.maxAttachments - pendingAttachments.count)
     }
 
     private var activeTurnAgentID: String? {
@@ -267,7 +279,7 @@ struct Chat: View {
             .photosPicker(
                 isPresented: $showingPhotoPicker,
                 selection: $selectedPhotoItems,
-                maxSelectionCount: max(1, remainingAttachmentSlots),
+                maxSelectionCount: nil,
                 matching: .images
             )
             .fileImporter(
@@ -550,6 +562,7 @@ struct Chat: View {
                 ), let day = ChatTimeline.dayLabel(message.createdAt, locale: locale) {
                     dateSeparator(day)
                 }
+                let viewportHeight = scrollViewportHeight
                 MessageRow(
                     message: message,
                     card: isDemo || crate?.cards == true ? cardSessions[message.id] : nil,
@@ -570,9 +583,9 @@ struct Chat: View {
                 .id(message.id)
                 .onGeometryChange(for: CGFloat?.self) { geo in
                     let frame = geo.frame(in: .named(Self.scrollSpaceName))
-                    guard scrollViewportHeight > 0,
+                    guard viewportHeight > 0,
                           frame.maxY > 0,
-                          frame.minY < scrollViewportHeight else {
+                          frame.minY < viewportHeight else {
                         return nil
                     }
                     return frame.midY
@@ -1177,6 +1190,7 @@ struct Chat: View {
                                 .frame(width: 44, height: 44, alignment: .topTrailing)
                         }
                         .buttonStyle(.plain)
+                        .disabled(isSendingCurrentConversation)
                         .accessibilityLabel(Text("chatRemoveAttachment"))
                     }
                 }
@@ -1389,7 +1403,11 @@ struct Chat: View {
     }
 
     private func removePendingAttachment(id: String) {
+        let removed = pendingAttachments.filter { $0.id == id }
         pendingAttachments.removeAll { $0.id == id }
+        for item in removed {
+            Self.removeStagedFileIfNeeded(item.fileURL)
+        }
         if let ids = activeConversationIDs {
             let key = BridgeClient.conversationKey(agentID: ids.agentID, channelID: ids.channelID)
             if pendingAttachments.isEmpty {
@@ -1410,6 +1428,43 @@ struct Chat: View {
         }
     }
 
+    nonisolated private static func makeThumbnailData(for fileURL: URL, isImage: Bool) -> Data? {
+        #if canImport(UIKit)
+        guard isImage,
+              let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 256
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.72)
+        #else
+        return nil
+        #endif
+    }
+
+    nonisolated private static func stagedAttachmentsDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MobileDeskAttachments", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    nonisolated private static func removeStagedFileIfNeeded(_ url: URL?) {
+        guard let url else { return }
+        let stagedRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MobileDeskAttachments", isDirectory: true)
+            .standardizedFileURL.path
+        if url.standardizedFileURL.path.hasPrefix(stagedRoot) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     private func importPhotoItems(_ items: [PhotosPickerItem]) async {
         let target = attachmentTargetConversation ?? currentConversationTarget
         attachmentTargetConversation = nil
@@ -1417,47 +1472,44 @@ struct Chat: View {
         let targetKey = target.key
         var added = 0
         for item in items {
-            let currentCount = attachmentsByConversation[targetKey]?.count
-                ?? (currentConversationKey == targetKey ? pendingAttachments.count : 0)
-            if currentCount >= Self.maxAttachments {
-                if currentConversationKey == targetKey {
-                    notice = "chatAttachmentLimitReached"
-                }
-                break
-            }
-            guard let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty else {
+            guard let staged = try? await item.loadTransferable(type: StagedPhotoFile.self) else {
                 if currentConversationKey == targetKey {
                     notice = "chatAttachmentReadFailed"
                 }
                 continue
             }
-            if data.count > Self.maxAttachmentBytes {
-                if currentConversationKey == targetKey {
-                    notice = "chatAttachmentTooLarge"
-                }
-                continue
-            }
             let contentType = item.supportedContentTypes.first { $0.conforms(to: .image) } ?? .jpeg
-            let ext = contentType.preferredFilenameExtension ?? "jpg"
-            let mime = contentType.preferredMIMEType ?? "image/jpeg"
+            let ext = staged.fileURL.pathExtension.isEmpty
+                ? (contentType.preferredFilenameExtension ?? "jpg")
+                : staged.fileURL.pathExtension
+            let mime = UTType(filenameExtension: ext)?.preferredMIMEType
+                ?? contentType.preferredMIMEType
+                ?? "image/jpeg"
             let filename = "photo-\(UUID().uuidString.prefix(8)).\(ext)"
-            do {
-                let payload = try BridgeAttachmentPayload(filename: filename, mimeType: mime, data: data)
+            let stagedURL = staged.fileURL
+            let payloadResult = await Task.detached(priority: .userInitiated) {
+                let thumb = Self.makeThumbnailData(for: stagedURL, isImage: true)
+                return Result {
+                    try BridgeAttachmentPayload(
+                        filename: filename,
+                        mimeType: mime,
+                        fileURL: stagedURL,
+                        thumbnailData: thumb
+                    )
+                }
+            }.value
+            switch payloadResult {
+            case .success(let payload):
                 var bucket = attachmentsByConversation[targetKey]
                     ?? (currentConversationKey == targetKey ? pendingAttachments : [])
-                guard bucket.count < Self.maxAttachments else {
-                    if currentConversationKey == targetKey {
-                        notice = "chatAttachmentLimitReached"
-                    }
-                    break
-                }
                 bucket.append(payload)
                 attachmentsByConversation[targetKey] = bucket
                 if currentConversationKey == targetKey {
                     pendingAttachments = bucket
                 }
                 added += 1
-            } catch {
+            case .failure:
+                Self.removeStagedFileIfNeeded(stagedURL)
                 if currentConversationKey == targetKey {
                     notice = "chatAttachmentReadFailed"
                 }
@@ -1489,50 +1541,50 @@ struct Chat: View {
             Task {
                 var added = 0
                 for url in urls {
-                    let currentCount = attachmentsByConversation[targetKey]?.count
-                        ?? (currentConversationKey == targetKey ? pendingAttachments.count : 0)
-                    if currentCount >= Self.maxAttachments {
-                        if currentConversationKey == targetKey {
-                            notice = "chatAttachmentLimitReached"
-                        }
-                        break
-                    }
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer {
-                        if scoped { url.stopAccessingSecurityScopedResource() }
-                    }
-                    guard let data = try? Data(contentsOf: url), !data.isEmpty else {
-                        if currentConversationKey == targetKey {
-                            notice = "chatAttachmentReadFailed"
-                        }
-                        continue
-                    }
-                    if data.count > Self.maxAttachmentBytes {
-                        if currentConversationKey == targetKey {
-                            notice = "chatAttachmentTooLarge"
-                        }
-                        continue
-                    }
                     let rawName = url.lastPathComponent
                     let ext = url.pathExtension
                     let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
-                    do {
-                        let payload = try BridgeAttachmentPayload(filename: rawName, mimeType: mime, data: data)
+                    let payloadResult = await Task.detached(priority: .userInitiated) { () -> Result<BridgeAttachmentPayload, Error> in
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer {
+                            if scoped { url.stopAccessingSecurityScopedResource() }
+                        }
+                        do {
+                            let stagedDir = try Self.stagedAttachmentsDirectory()
+                            let stagedName = ext.isEmpty ? UUID().uuidString : "\(UUID().uuidString).\(ext)"
+                            let stagedURL = stagedDir.appendingPathComponent(stagedName)
+                            do {
+                                try FileManager.default.copyItem(at: url, to: stagedURL)
+                                let thumb = Self.makeThumbnailData(
+                                    for: stagedURL,
+                                    isImage: mime.lowercased().hasPrefix("image/")
+                                )
+                                let payload = try BridgeAttachmentPayload(
+                                    filename: rawName,
+                                    mimeType: mime,
+                                    fileURL: stagedURL,
+                                    thumbnailData: thumb
+                                )
+                                return .success(payload)
+                            } catch {
+                                Self.removeStagedFileIfNeeded(stagedURL)
+                                return .failure(error)
+                            }
+                        } catch {
+                            return .failure(error)
+                        }
+                    }.value
+                    switch payloadResult {
+                    case .success(let payload):
                         var bucket = attachmentsByConversation[targetKey]
                             ?? (currentConversationKey == targetKey ? pendingAttachments : [])
-                        guard bucket.count < Self.maxAttachments else {
-                            if currentConversationKey == targetKey {
-                                notice = "chatAttachmentLimitReached"
-                            }
-                            break
-                        }
                         bucket.append(payload)
                         attachmentsByConversation[targetKey] = bucket
                         if currentConversationKey == targetKey {
                             pendingAttachments = bucket
                         }
                         added += 1
-                    } catch {
+                    case .failure:
                         if currentConversationKey == targetKey {
                             notice = "chatAttachmentReadFailed"
                         }
@@ -1603,6 +1655,14 @@ struct Chat: View {
         nextBefore = nil
         pendingTurns = []
         inFlightSendsByConversation = []
+        for item in pendingAttachments {
+            Self.removeStagedFileIfNeeded(item.fileURL)
+        }
+        for bucket in attachmentsByConversation.values {
+            for item in bucket {
+                Self.removeStagedFileIfNeeded(item.fileURL)
+            }
+        }
         pendingAttachments = []
         attachmentsByConversation = [:]
         attachmentTargetConversation = nil
@@ -2236,10 +2296,20 @@ struct Chat: View {
 
             offlineCache = false
             AppHaptics.shared.replySent()
-            attachmentsByConversation.removeValue(forKey: conversationKey)
+            let sentIDs = Set(attachmentsToSend.map(\.id))
+            let remainingAttachments = (attachmentsByConversation[conversationKey] ?? pendingAttachments)
+                .filter { !sentIDs.contains($0.id) }
+            if remainingAttachments.isEmpty {
+                attachmentsByConversation.removeValue(forKey: conversationKey)
+            } else {
+                attachmentsByConversation[conversationKey] = remainingAttachments
+            }
             if currentConversationKey == conversationKey {
                 draft = BridgeClient.draftAfterSending(text, from: draft)
-                pendingAttachments = []
+                pendingAttachments = remainingAttachments
+            }
+            for item in attachmentsToSend {
+                Self.removeStagedFileIfNeeded(item.fileURL)
             }
             await client.updateDraft(agentID: ids.agentID, channelID: ids.channelID) {
                 BridgeClient.draftAfterSending(text, from: $0)
@@ -2255,7 +2325,7 @@ struct Chat: View {
                     mimeType: item.mimeType,
                     sizeBytes: item.sizeBytes,
                     url: nil,
-                    thumbnailBase64: item.isImage ? item.dataBase64 : nil
+                    thumbnailBase64: item.thumbnailBase64
                 )
             }
             let userMessage = BridgeMessage(
@@ -2294,9 +2364,7 @@ struct Chat: View {
         pollTask = Task {
             defer {
                 if !Task.isCancelled {
-                    visibleMessageMidY = [:]
-        bottomSentinelMaxY = nil
-        waitingForReply = false
+                    waitingForReply = false
                 }
             }
             for attempt in 0..<30 {
