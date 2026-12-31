@@ -7,6 +7,9 @@ from subprocess import DEVNULL, PIPE, STDOUT, CalledProcessError, run
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE_SOURCES = tuple(sorted(str(path.relative_to(ROOT)) for path in (ROOT / "App/Bridge").glob("*.swift")))
+CHAT_MODEL_SOURCES = tuple(f"App/Chat/{name}.swift" for name in (
+    "ChatModel", "ChatModelConnection", "ChatModelSending", "ChatNavigation", "ChatScroll", "ChatTimeline",
+))
 
 
 def parse_strings_file(path):
@@ -410,9 +413,18 @@ def bridge_event_check():
     print(f"bridge event check passed ({len(sent)} events)")
 
 
+def chat_model_check():
+    check("swiftc", "-D", "DEBUG", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+          *BRIDGE_SOURCES, *CHAT_MODEL_SOURCES, "App/TunnelProtocol.swift", "App/SharedWidgetStore.swift",
+          "App/AgentCardSurface.swift", "Tools/ChatModelCheck.swift", "-o", "build/chat-model-check", output=None)
+    check("build/chat-model-check", output=None)
+
+
 def portable_swift_checks():
     localization_check()
     bridge_event_check()
+    if sys.platform == "darwin":
+        chat_model_check()
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/AgentCardSurface.swift", "Tools/AgentCardCheck.swift", "-o", "build/agent-card-check", output=None)
     check("build/agent-card-check", output=None)

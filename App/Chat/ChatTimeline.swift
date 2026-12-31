@@ -101,7 +101,7 @@ extension BridgeCacheSnapshot {
 extension BridgeClient {
     private static let latestMessagePageLimit = 3
 
-    func refreshLatestMessages(agentIDs: [String]) async throws -> BridgeCacheSnapshot {
+    func refreshLatestMessages(agentIDs: [String]) async throws {
         let latest = try await withThrowingTaskGroup(of: (String, BridgeMessage?).self) { group in
             for agentID in agentIDs {
                 group.addTask {
@@ -124,7 +124,6 @@ extension BridgeClient {
             guard state.grantVersion != nil else { return }
             state.latestMessageByAgent.merge(latest) { _, fresh in fresh }
         }
-        return await cachedSnapshot()
     }
 
     private func fetchLatestConversationMessage(agentID: String) async throws -> BridgeMessage? {

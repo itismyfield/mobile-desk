@@ -76,8 +76,11 @@ struct BridgeCacheSnapshot: Codable, Sendable, Equatable {
 }
 
 actor BridgeLocalStore {
+    nonisolated let state: BridgeState
     private let fileURL: URL
     private var snapshot: BridgeCacheSnapshot
+    private var revision = 0
+    private var hasUnsavedChanges = false
 
     init(directory: URL? = nil, fileName: String = "bridge-cache.json") {
         let dir: URL
@@ -95,15 +98,27 @@ actor BridgeLocalStore {
         } else {
             self.snapshot = BridgeCacheSnapshot()
         }
+        self.state = BridgeState(snapshot)
     }
 
     func current() -> BridgeCacheSnapshot {
         snapshot
     }
 
-    func update(_ mutate: @Sendable (inout BridgeCacheSnapshot) -> Void) throws {
-        mutate(&snapshot)
-        snapshot.updatedAt = Date()
+    func update(_ mutate: @Sendable (inout BridgeCacheSnapshot) -> Void) async throws {
+        var next = snapshot
+        mutate(&next)
+        guard next != snapshot || hasUnsavedChanges else { return }
+        next.updatedAt = Date()
+        snapshot = next
+        revision += 1
+        let result = Result { try save() }
+        hasUnsavedChanges = (try? result.get()) == nil
+        await state.receive(next, revision: revision)
+        try result.get()
+    }
+
+    private func save() throws {
         let dir = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(snapshot)
@@ -114,9 +129,9 @@ actor BridgeLocalStore {
         #endif
     }
 
-    func clearGrant() throws {
+    func clearGrant() async throws {
         defer { NotificationCenter.default.post(name: .bridgeGrantCleared, object: nil) }
-        try update { state in
+        try await update { state in
             state.grantVersion = nil
             state.agents = []
             state.selectedAgentID = nil

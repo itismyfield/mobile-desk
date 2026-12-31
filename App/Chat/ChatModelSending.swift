@@ -1,0 +1,360 @@
+import SwiftUI
+
+extension ChatModel {
+    func scheduleDraftPersist(_ text: String) {
+        guard !isDemo, let ids = activeConversationIDs else { return }
+        let key = BridgeClient.conversationKey(agentID: ids.agentID, channelID: ids.channelID)
+        let currentAttachments = attachmentsByConversation[key] ?? pendingAttachments
+        draftSaveTask?.cancel()
+        draftSaveTask = Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            await client.setDraft(text, agentID: ids.agentID, channelID: ids.channelID)
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let existing = await client.pendingRetry(agentID: ids.agentID, channelID: ids.channelID),
+               existing.text != trimmed || (!currentAttachments.isEmpty && existing.attachmentDigests != currentAttachments.map(\.fingerprint)) {
+                await client.setPendingRetry(nil, agentID: ids.agentID, channelID: ids.channelID)
+            }
+        }
+    }
+
+    func appendToDraft(_ addition: String, target: ChatNavigationTarget) async -> Bool {
+        guard !isDemo else { return false }
+        let key = BridgeClient.conversationKey(agentID: target.agentID, channelID: target.channelID)
+        if currentConversationKey == key {
+            draft = SharedHandoffItem.mergedDraft(existing: draft, adding: addition)
+            return await client.setDraft(draft, agentID: target.agentID, channelID: target.channelID)
+        }
+        let saved = await client.updateDraft(agentID: target.agentID, channelID: target.channelID) {
+            SharedHandoffItem.mergedDraft(existing: $0, adding: addition)
+        }
+        if saved, currentConversationKey == key {
+            draft = SharedHandoffItem.mergedDraft(existing: draft, adding: addition)
+        }
+        return saved
+    }
+
+    func sendDraft() {
+        guard !isDemo, let ids = activeConversationIDs else { return }
+        let conversationKey = BridgeClient.conversationKey(agentID: ids.agentID, channelID: ids.channelID)
+        guard !inFlightSendsByConversation.contains(conversationKey) else { return }
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attachmentsToSend = pendingAttachments
+        guard !text.isEmpty || !attachmentsToSend.isEmpty else { return }
+
+        onEvent(.endEditing)
+        onEvent(.stopVoice)
+        inFlightSendsByConversation.insert(conversationKey)
+        notice = nil
+
+        let priorAssistantIDs = Set(messages.filter { $0.role == "assistant" }.map(\.id))
+        let sendTaskID = UUID()
+        let sendGrantVersion = grantVersion
+
+        sendTasks[sendTaskID] = Task {
+            defer {
+                sendTasks.removeValue(forKey: sendTaskID)
+                inFlightSendsByConversation.remove(conversationKey)
+            }
+            let existingRetry = await client.pendingRetry(agentID: ids.agentID, channelID: ids.channelID)
+            let retryRecord = BridgeClient.resolveRetryOriginID(
+                existing: existingRetry,
+                text: text,
+                attachments: attachmentsToSend
+            )
+            await client.setPendingRetry(retryRecord, agentID: ids.agentID, channelID: ids.channelID)
+
+            let receipt: BridgeSendReceipt
+            do {
+                receipt = try await client.sendMessage(
+                    agentID: ids.agentID,
+                    text: text,
+                    originID: retryRecord.originID,
+                    channelID: ids.channelID,
+                    attachments: attachmentsToSend
+                )
+            } catch BridgeError.unauthorized {
+                onEvent(.sendFailed)
+                await clearLocalState(clearStore: true)
+                notice = "deviceDenied"
+                return
+            } catch BridgeError.forbidden, BridgeError.notFound {
+                onEvent(.sendFailed)
+                if currentConversationKey == conversationKey {
+                    clearInaccessibleConversation(agentID: ids.agentID, channelID: ids.channelID)
+                    notice = "bridgeSelectedAgentUnavailable"
+                }
+                return
+            } catch BridgeError.payloadTooLarge {
+                onEvent(.sendFailed)
+                if currentConversationKey == conversationKey {
+                    notice = "chatAttachmentPayloadTooLarge"
+                }
+                return
+            } catch BridgeError.invalidInput {
+                onEvent(.sendFailed)
+                if currentConversationKey == conversationKey {
+                    notice = "bridgeSendInvalid"
+                }
+                return
+            } catch BridgeError.conflict {
+                onEvent(.sendFailed)
+                if currentConversationKey == conversationKey {
+                    notice = "bridgeSendConflict"
+                }
+                return
+            } catch BridgeError.rateLimited {
+                onEvent(.sendFailed)
+                if currentConversationKey == conversationKey {
+                    notice = "bridgeRateLimited"
+                }
+                return
+            } catch BridgeError.timedOut, BridgeError.deliveryUnknown {
+                onEvent(.sendFailed)
+                if currentConversationKey == conversationKey {
+                    notice = "bridgeSendUnconfirmed"
+                }
+                return
+            } catch where Self.isCancellation(error) {
+                return
+            } catch {
+                onEvent(.sendFailed)
+                if Self.isTransportOffline(error) {
+                    offlineCache = true
+                }
+                if currentConversationKey == conversationKey {
+                    notice = "bridgeSendFailed"
+                }
+                return
+            }
+
+            offlineCache = false
+            onEvent(.sent)
+            let sentIDs = Set(attachmentsToSend.map(\.id))
+            let baseAttachments = currentConversationKey == conversationKey
+                ? pendingAttachments
+                : (attachmentsByConversation[conversationKey] ?? [])
+            let remainingAttachments = baseAttachments
+                .filter { !sentIDs.contains($0.id) }
+            if remainingAttachments.isEmpty {
+                attachmentsByConversation.removeValue(forKey: conversationKey)
+            } else {
+                attachmentsByConversation[conversationKey] = remainingAttachments
+            }
+            if currentConversationKey == conversationKey {
+                draft = BridgeClient.draftAfterSending(text, from: draft)
+                pendingAttachments = remainingAttachments
+            }
+            for item in attachmentsToSend {
+                Self.removeStagedFileIfNeeded(item.fileURL)
+            }
+            await client.updateDraft(agentID: ids.agentID, channelID: ids.channelID) {
+                BridgeClient.draftAfterSending(text, from: $0)
+            }
+            await client.setPendingRetry(nil, agentID: ids.agentID, channelID: ids.channelID)
+
+            let resolvedTurnID = receipt.turnID.flatMap { $0.isEmpty ? nil : $0 }
+            let bubbleTurnID = resolvedTurnID ?? receipt.originID
+            let displayAttachments = attachmentsToSend.map { item in
+                BridgeMessageAttachment(
+                    id: item.id,
+                    filename: item.filename,
+                    mimeType: item.mimeType,
+                    sizeBytes: item.sizeBytes,
+                    url: nil,
+                    thumbnailBase64: item.thumbnailBase64
+                )
+            }
+            let userMessage = BridgeMessage(
+                id: "\(bubbleTurnID):user",
+                turnID: bubbleTurnID,
+                role: "user",
+                text: text,
+                createdAt: ISO8601DateFormatter().string(from: Date()),
+                channelID: ids.channelID,
+                model: nil,
+                attachments: displayAttachments
+            )
+            let pending = PendingTurn(
+                agentID: ids.agentID,
+                channelID: ids.channelID,
+                originID: receipt.originID,
+                turnID: resolvedTurnID,
+                userMessage: userMessage,
+                priorAssistantIDs: priorAssistantIDs
+            )
+            guard !Task.isCancelled, grantVersion != nil, grantVersion == sendGrantVersion else {
+                return
+            }
+            pendingTurns.append(pending)
+            if currentConversationKey == conversationKey {
+                scroll.isNearBottom = true
+                scroll.hasUnreadBelow = false
+                messages = mergeMessages(messages, agentID: ids.agentID, channelID: ids.channelID)
+                scroll.request(to: ChatScroll.bottomID, anchor: .bottom, animated: true)
+                startReplyPolling(agentID: ids.agentID, channelID: ids.channelID, pending: pending)
+            }
+        }
+    }
+
+    func startReplyPolling(agentID: String, channelID: String?, pending: PendingTurn) {
+        pollTask?.cancel()
+        waitingForReply = true
+        let token = conversationSwitchToken
+        pollTask = Task {
+            defer {
+                if !Task.isCancelled {
+                    waitingForReply = false
+                }
+            }
+            for attempt in 0..<30 {
+                if attempt > 0 {
+                    try? await Task.sleep(for: replyPollInterval)
+                    if Task.isCancelled { return }
+                }
+                do {
+                    let page = try await client.fetchMessages(agentID: agentID, channelID: channelID)
+                    guard selectedAgentID == agentID,
+                          selectedChannelID == channelID,
+                          conversationSwitchToken == token else {
+                        return
+                    }
+                    offlineCache = false
+                    nextBefore = page.nextBefore
+                    if let reply = findNewAssistantReply(in: page.messages, pending: pending) {
+                        let merged = mergeMessages(
+                            page.messages,
+                            preservingOlderFrom: messages,
+                            agentID: agentID,
+                            channelID: channelID
+                        )
+                        applyUpdatedMessages(merged, preserveReadingPosition: true)
+                        notice = nil
+                        onEvent(.replyArrived(reply.text))
+                        return
+                    }
+                    let merged = mergeMessages(
+                        page.messages,
+                        preservingOlderFrom: messages,
+                        agentID: agentID,
+                        channelID: channelID
+                    )
+                    applyUpdatedMessages(merged, preserveReadingPosition: true)
+                } catch BridgeError.unauthorized {
+                    await clearLocalState(clearStore: true)
+                    notice = "deviceDenied"
+                    return
+                } catch BridgeError.forbidden, BridgeError.notFound {
+                    guard selectedAgentID == agentID,
+                          selectedChannelID == channelID,
+                          conversationSwitchToken == token else { return }
+                    clearInaccessibleConversation(agentID: agentID, channelID: channelID)
+                    notice = "bridgeSelectedAgentUnavailable"
+                    return
+                } catch where Self.isCancellation(error) {
+                    return
+                } catch {
+                    if Self.isTransportOffline(error) {
+                        offlineCache = true
+                    }
+                    notice = "bridgePostSendRefreshFailed"
+                    return
+                }
+            }
+            notice = "bridgeReplyPending"
+        }
+    }
+
+    func cancelWaiting() {
+        pollTask?.cancel()
+        pollTask = nil
+        scroll.stopSettling()
+        scroll.resetGeometry()
+        waitingForReply = false
+        notice = "bridgeReplyPending"
+    }
+
+    func removePendingAttachment(id: String) {
+        let removed = pendingAttachments.filter { $0.id == id }
+        pendingAttachments.removeAll { $0.id == id }
+        for item in removed {
+            Self.removeStagedFileIfNeeded(item.fileURL)
+        }
+        if let ids = activeConversationIDs {
+            let key = BridgeClient.conversationKey(agentID: ids.agentID, channelID: ids.channelID)
+            if pendingAttachments.isEmpty {
+                attachmentsByConversation.removeValue(forKey: key)
+            } else {
+                attachmentsByConversation[key] = pendingAttachments
+            }
+            let draftSnapshot = draft
+            let remaining = pendingAttachments
+            Task {
+                await invalidatePendingRetryIfPayloadChanged(
+                    agentID: ids.agentID,
+                    channelID: ids.channelID,
+                    draftText: draftSnapshot,
+                    attachments: remaining
+                )
+            }
+        }
+    }
+
+    func takeAttachmentTarget() -> ConversationTarget? {
+        defer { attachmentTargetConversation = nil }
+        return attachmentTargetConversation ?? currentConversationTarget
+    }
+
+    func addAttachment(_ payload: BridgeAttachmentPayload, to target: ConversationTarget) {
+        var bucket = attachmentsByConversation[target.key]
+            ?? (currentConversationKey == target.key ? pendingAttachments : [])
+        bucket.append(payload)
+        attachmentsByConversation[target.key] = bucket
+        if currentConversationKey == target.key {
+            pendingAttachments = bucket
+        }
+    }
+
+    func attachmentReadFailed(for target: ConversationTarget) {
+        if currentConversationKey == target.key {
+            notice = "chatAttachmentReadFailed"
+        }
+    }
+
+    func finishAttaching(to target: ConversationTarget) async {
+        let targetDraft = currentConversationKey == target.key
+            ? draft
+            : await client.draft(agentID: target.agentID, channelID: target.channelID)
+        await invalidatePendingRetryIfPayloadChanged(
+            agentID: target.agentID,
+            channelID: target.channelID,
+            draftText: targetDraft,
+            attachments: attachmentsByConversation[target.key] ?? []
+        )
+    }
+
+    func invalidatePendingRetryIfPayloadChanged(
+        agentID: String,
+        channelID: String?,
+        draftText: String,
+        attachments: [BridgeAttachmentPayload]
+    ) async {
+        let key = BridgeClient.conversationKey(agentID: agentID, channelID: channelID)
+        guard let existing = cachedSnapshot.pendingRetriesByConversation[key] else { return }
+        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digests = attachments.map(\.fingerprint)
+        if existing.text != trimmed || existing.attachmentDigests != digests {
+            await client.setPendingRetry(nil, agentID: agentID, channelID: channelID)
+        }
+    }
+
+    nonisolated static func removeStagedFileIfNeeded(_ url: URL?) {
+        guard let url else { return }
+        let stagedRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MobileDeskAttachments", isDirectory: true)
+            .standardizedFileURL.path
+        if url.standardizedFileURL.path.hasPrefix(stagedRoot) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+}

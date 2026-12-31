@@ -1,0 +1,323 @@
+import Foundation
+import SwiftUI
+
+private struct CheckFailure: Error { let message: String }
+
+@MainActor private var checks = 0
+
+@MainActor
+private func expect(_ condition: Bool, _ message: String, line: Int = #line) throws {
+    checks += 1
+    guard condition else { throw CheckFailure(message: "line \(line): \(message)") }
+}
+
+@MainActor
+private func eventually(_ message: String, line: Int = #line, _ done: () async -> Bool) async throws {
+    let limit = ContinuousClock.now + .seconds(5)
+    while await !done() {
+        guard ContinuousClock.now < limit else { throw CheckFailure(message: "line \(line): timed out: \(message)") }
+        try await Task.sleep(for: .milliseconds(2))
+    }
+}
+
+private actor Server {
+    private var pages: [String: [BridgeMessage]] = [:]
+    private var olderPages: [String: [BridgeMessage]] = [:]
+    private var statuses: [String: (code: Int, error: String)] = [:]
+    private var held: Set<String> = []
+    private var offline = false
+    private(set) var requests: [String: Int] = [:]
+    private(set) var origins: [String] = []
+
+    func setMessages(_ messages: [BridgeMessage], for key: String) { pages[key] = messages }
+    func setOlder(_ messages: [BridgeMessage], for key: String) { olderPages[key] = messages }
+    func setStatus(_ code: Int?, error: String = "failed", for route: String) {
+        statuses[route] = code.map { ($0, error) }
+    }
+    func hold(_ key: String) { held.insert(key) }
+    func release(_ key: String) { held.remove(key) }
+    func setOffline(_ value: Bool) { offline = value }
+    func resetCounts() { requests = [:] }
+
+    func respond(to request: URLRequest) async throws -> (Data, URLResponse) {
+        guard let url = request.url, let method = request.httpMethod,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
+        let segments = url.path.split(separator: "/").map(String.init)
+        let last = segments.last ?? ""
+        let route = "\(method) \(last == "redeem" || last == "messages" || last == "agents" ? last : "grant")"
+        requests[route, default: 0] += 1
+        if offline { throw URLError(.notConnectedToInternet) }
+        func reply(_ body: String, _ code: Int = 200) throws -> (Data, URLResponse) {
+            guard let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil) else {
+                throw URLError(.badServerResponse)
+            }
+            return (Data(body.utf8), response)
+        }
+        let agentID = segments.count >= 2 ? segments[segments.count - 2] : ""
+        let query = Dictionary(uniqueKeysWithValues: (parts.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let channel = query["channel_id"] ?? body?["channel_id"] as? String
+        let key = BridgeClient.conversationKey(agentID: agentID, channelID: channel)
+        while last == "messages", method == "GET", held.contains(key) {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        if last == "messages", method == "POST", let origin = body?["origin_id"] as? String { origins.append(origin) }
+        if let status = statuses[route] ?? statuses["\(route) \(key)"] {
+            return try reply(#"{"error":"\#(status.error)"}"#, status.code)
+        }
+        switch route {
+        case "GET agents", "POST redeem":
+            return try reply(#"{"agents":["alpha","beta"],"agent_details":[{"id":"alpha","name":"Alpha"},{"id":"beta","name":"Beta"}],"grant_version":"grant-1","expires_in":3600}"#)
+        case "GET messages":
+            let older = query["before"] != nil
+            let encoded = try JSONEncoder().encode((older ? olderPages : pages)[key] ?? [])
+            let next = !older && olderPages[key] != nil ? #""cursor-1""# : "null"
+            return try reply(#"{"agent_id":"\#(agentID)","messages":\#(String(decoding: encoded, as: UTF8.self)),"next_before":\#(next)}"#)
+        case "POST messages":
+            let origin = body?["origin_id"] as? String ?? ""
+            return try reply(#"{"ok":true,"agent_id":"\#(agentID)","origin_id":"\#(origin)","turn_id":"turn-new","delivery":"delivered","mirrored":false}"#)
+        default:
+            return try reply("{}")
+        }
+    }
+}
+
+private func message(_ id: String, _ role: String, _ text: String, minute: Int) -> BridgeMessage {
+    BridgeMessage(
+        id: "\(id):\(role)", turnID: id, role: role, text: text,
+        createdAt: "2027-01-01T00:\(minute < 10 ? "0" : "")\(minute):00Z", channelID: nil, model: nil
+    )
+}
+
+@MainActor
+private final class Fixture {
+    let server = Server()
+    let model: ChatModel
+    private(set) var events: [String] = []
+
+    init(_ folder: URL, paired: Bool = true, prepare: @escaping @Sendable (inout BridgeCacheSnapshot) -> Void = { _ in }) async throws {
+        let store = BridgeLocalStore(directory: folder.appendingPathComponent(UUID().uuidString))
+        try await store.update {
+            $0.bridgeURL = "https://bridge.example"
+            if paired {
+                $0.grantVersion = "grant-1"
+                $0.agents = [BridgeAgent(id: "alpha", name: "Alpha"), BridgeAgent(id: "beta", name: "Beta")]
+                $0.selectedAgentID = "alpha"
+            }
+            prepare(&$0)
+        }
+        let server = server
+        let client = BridgeClient(
+            store: store, keyStore: InMemoryBridgeKeyStore(), now: { 1_798_761_600 },
+            retryDelay: .milliseconds(1), transport: { try await server.respond(to: $0) }
+        )
+        model = ChatModel(client: client, navigationRouter: ChatNavigationRouter(), replyPollInterval: .milliseconds(10))
+        model.onEvent = { [weak self] event in
+            switch event {
+            case .closeSearch: break
+            case .stopVoice: self?.events.append("stopVoice")
+            case .endEditing: self?.events.append("endEditing")
+            case .sent: self?.events.append("sent")
+            case .sendFailed: self?.events.append("sendFailed")
+            case .replyArrived(let text): self?.events.append("reply:\(text)")
+            case .refreshUpdates: self?.events.append("refreshUpdates")
+            case .disconnected: self?.events.append("disconnected")
+            }
+        }
+    }
+
+    func open() async throws {
+        await model.load()
+        try await eventually("the first load ends") { !model.busy }
+    }
+
+    func count(_ event: String) -> Int { events.filter { $0 == event }.count }
+}
+
+@main
+@MainActor
+private enum ChatModelCheck {
+    static func main() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-model-check-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try await opening(folder)
+        try await switching(folder)
+        try await sending(folder)
+        try await failedSends(folder)
+        try await failures(folder)
+        try await readingPosition(folder)
+        try await olderMessages(folder)
+        try await attachments(folder)
+        try await connecting(folder)
+        print("ChatModelCheck passed (\(checks) checks)")
+    }
+
+    private static func opening(_ folder: URL) async throws {
+        let f = try await Fixture(folder) {
+            $0.messagesByAgent["alpha"] = [message("t1", "assistant", "saved", minute: 1)]
+            $0.draftsByConversation["alpha"] = "unsent"
+        }
+        await f.server.setMessages([message("t1", "assistant", "saved", minute: 1), message("t2", "assistant", "fresh", minute: 2)], for: "alpha")
+        await f.server.hold("alpha")
+        await f.model.load()
+        try expect(f.model.messages.map(\.text) == ["saved"] && f.model.draft == "unsent", "saved messages and the draft show before the server answers")
+        await f.server.release("alpha")
+        try await eventually("fresh messages arrive") { f.model.messages.map(\.text) == ["saved", "fresh"] && !f.model.busy }
+        let requests = await f.server.requests
+        try expect(requests == ["GET agents": 1, "GET messages": 1], "opening the chat makes one request each for agents and messages")
+        try expect(f.count("refreshUpdates") == 1, "opening the chat refreshes updates once")
+    }
+
+    private static func switching(_ folder: URL) async throws {
+        let f = try await Fixture(folder) { $0.draftsByConversation["beta"] = "for beta" }
+        await f.server.setMessages([message("a1", "assistant", "from alpha", minute: 1)], for: "alpha")
+        await f.server.setMessages([message("b1", "assistant", "from beta", minute: 1)], for: "beta")
+        await f.server.hold("alpha")
+        await f.model.load()
+        try await eventually("the first conversation is loading") { await f.server.requests["GET messages"] == 1 }
+        f.model.draft = "for alpha"
+        await f.server.resetCounts()
+        await f.model.switchConversation(toAgentID: "beta", channelID: nil)
+        try expect(f.model.messages.map(\.text) == ["from beta"] && f.model.draft == "for beta", "the other conversation shows its own messages and draft")
+        await f.server.release("alpha")
+        try await Task.sleep(for: .milliseconds(30))
+        try expect(f.model.messages.map(\.text) == ["from beta"], "a late answer never enters another conversation")
+        let requests = await f.server.requests
+        try expect(requests["GET messages"] == 1, "switching makes one message request")
+        await f.model.switchConversation(toAgentID: "alpha", channelID: nil)
+        try expect(f.model.draft == "for alpha" && f.model.messages.map(\.text) == ["from alpha"], "going back restores the draft")
+    }
+
+    private static func sending(_ folder: URL) async throws {
+        let f = try await Fixture(folder)
+        try await f.open()
+        f.model.draft = "  question "
+        await f.server.hold("alpha")
+        f.model.sendDraft()
+        try expect(f.model.isSendingCurrentConversation, "a second send is blocked while the first runs")
+        try await eventually("the message is delivered") { f.model.waitingForReply }
+        try expect(f.model.draft.isEmpty && f.model.messages.last?.text == "question" && f.count("sent") == 1, "the sent message shows at once and the draft clears")
+        try expect(f.model.isSelectedAgentWorking && f.model.activeTurnAgentID == "alpha", "the agent shows as working")
+        await f.server.setMessages([message("turn-new", "user", "question", minute: 3), message("turn-new", "assistant", "answer", minute: 4)], for: "alpha")
+        await f.server.release("alpha")
+        try await eventually("the reply arrives") { !f.model.waitingForReply }
+        try expect(f.model.messages.map(\.text) == ["question", "answer"] && f.model.pendingTurns.isEmpty, "the reply replaces the waiting state without a duplicate question")
+        try expect(f.events.contains("reply:answer"), "the reply is announced once")
+    }
+
+    private static func failedSends(_ folder: URL) async throws {
+        let cases: [(Int, String, LocalizedStringKey)] = [
+            (400, "invalid", "bridgeSendInvalid"), (409, "conflict", "bridgeSendConflict"), (413, "large", "chatAttachmentPayloadTooLarge"),
+            (429, "limited", "bridgeRateLimited"), (502, "delivery_unknown", "bridgeSendUnconfirmed"), (502, "send_failed", "bridgeSendFailed")
+        ]
+        for (code, error, notice) in cases {
+            let f = try await Fixture(folder)
+            try await f.open()
+            await f.server.setStatus(code, error: error, for: "POST messages")
+            f.model.draft = "keep me"
+            f.model.sendDraft()
+            try await eventually("the send fails") { f.count("sendFailed") == 1 && !f.model.isSendingCurrentConversation }
+            try expect(f.model.notice == notice && f.model.draft == "keep me", "a \(code) \(error) answer explains itself and keeps the draft")
+            await f.server.setStatus(nil, for: "POST messages")
+            f.model.sendDraft()
+            try await eventually("the retry is delivered") { f.count("sent") == 1 }
+            let origins = await f.server.origins
+            try expect(origins.count == 2 && origins[0] == origins[1], "sending the same text again reuses its number, so it is not delivered twice")
+            f.model.stop()
+        }
+    }
+
+    private static func failures(_ folder: URL) async throws {
+        let saved: @Sendable (inout BridgeCacheSnapshot) -> Void = {
+            $0.messagesByAgent["alpha"] = [message("t1", "assistant", "saved", minute: 1)]
+            $0.draftsByConversation["alpha"] = "draft"
+        }
+        let offline = try await Fixture(folder, prepare: saved)
+        await offline.server.setOffline(true)
+        try await offline.open()
+        try expect(offline.model.offlineCache && offline.model.messages.map(\.text) == ["saved"], "saved messages stay visible offline")
+
+        let denied = try await Fixture(folder, prepare: saved)
+        await denied.server.setStatus(401, for: "GET agents")
+        try await denied.open()
+        try expect(!denied.model.connected && denied.model.messages.isEmpty && denied.model.draft.isEmpty, "a refused device clears the chat")
+        try expect(denied.count("disconnected") == 1 && denied.model.notice == "deviceDenied", "a refused device is explained")
+        let cleared = await denied.model.client.cachedSnapshot()
+        try expect(cleared.grantVersion == nil && cleared.messagesByAgent.isEmpty, "a refused device clears saved messages")
+
+        let lost = try await Fixture(folder, prepare: saved)
+        await lost.server.setStatus(403, for: "GET messages alpha")
+        try await lost.open()
+        try expect(lost.model.connected && lost.model.messages.isEmpty && lost.model.draft.isEmpty, "losing one agent clears only its conversation")
+        try expect(lost.model.notice == "bridgeSelectedAgentUnavailable", "losing one agent is explained")
+        await lost.server.setMessages([message("b1", "assistant", "from beta", minute: 1)], for: "beta")
+        await lost.model.switchConversation(toAgentID: "beta", channelID: nil)
+        try expect(lost.model.messages.map(\.text) == ["from beta"], "the other agent still works")
+    }
+
+    private static func readingPosition(_ folder: URL) async throws {
+        let f = try await Fixture(folder)
+        await f.server.setMessages([message("t1", "assistant", "one", minute: 1)], for: "alpha")
+        try await f.open()
+        f.model.scroll.isNearBottom = false
+        let token = f.model.scroll.requestToken
+        await f.server.setMessages([message("t1", "assistant", "one", minute: 1), message("t2", "assistant", "two", minute: 2)], for: "alpha")
+        f.model.refreshAll()
+        try await eventually("the new reply loads") { f.model.messages.count == 2 }
+        try expect(f.model.scroll.hasUnreadBelow && f.model.scroll.requestToken == token, "a new reply does not move someone who is reading above")
+
+        f.model.scroll.viewportHeight = 100
+        f.model.scroll.setVisible("t1:assistant", midY: 48)
+        f.model.scroll.setVisible("t2:assistant", midY: 90)
+        try expect(f.model.scroll.visibleAnchorMessageID == "t1:assistant", "the message nearest the middle is the reading position")
+        await f.model.switchConversation(toAgentID: "beta", channelID: nil)
+        let saved = f.model.cachedSnapshot.scrollAnchorByConversation["alpha"]
+        try expect(saved == "t1:assistant" && !f.model.scroll.hasUnreadBelow, "leaving a conversation saves the reading position")
+        await f.model.switchConversation(toAgentID: "alpha", channelID: nil)
+        try expect(f.model.scroll.takePendingTarget() == "t1:assistant" && !f.model.scroll.isNearBottom, "returning goes back to the reading position")
+    }
+
+    private static func olderMessages(_ folder: URL) async throws {
+        let f = try await Fixture(folder)
+        await f.server.setMessages([message("t2", "assistant", "two", minute: 2)], for: "alpha")
+        await f.server.setOlder([message("t1", "assistant", "one", minute: 1), message("t2", "assistant", "two", minute: 2)], for: "alpha")
+        try await f.open()
+        var restored: [String] = []
+        f.model.loadOlderMessages { restored.append($0) }
+        try await eventually("older messages load") { !f.model.loadingOlder }
+        try expect(f.model.messages.map(\.text) == ["one", "two"] && f.model.nextBefore == nil, "older messages go on top without duplicates")
+        try expect(restored == ["t2:assistant"], "loading older messages keeps the reading position")
+    }
+
+    private static func attachments(_ folder: URL) async throws {
+        let f = try await Fixture(folder)
+        try await f.open()
+        let file = folder.appendingPathComponent("note.txt")
+        try Data("note".utf8).write(to: file)
+        let payload = try BridgeAttachmentPayload(filename: "note.txt", mimeType: "text/plain", fileURL: file, thumbnailData: nil)
+        f.model.attachmentTargetConversation = f.model.currentConversationTarget
+        await f.model.switchConversation(toAgentID: "beta", channelID: nil)
+        guard let target = f.model.takeAttachmentTarget() else { throw CheckFailure(message: "attachment target") }
+        f.model.addAttachment(payload, to: target)
+        await f.model.finishAttaching(to: target)
+        try expect(target.agentID == "alpha" && f.model.pendingAttachments.isEmpty, "a file chosen for one agent does not appear in another conversation")
+        await f.model.switchConversation(toAgentID: "alpha", channelID: nil)
+        try expect(f.model.pendingAttachments.map(\.filename) == ["note.txt"] && f.model.hasDraftOrAttachments, "the file waits in its own conversation")
+        f.model.removePendingAttachment(id: payload.id)
+        try expect(f.model.pendingAttachments.isEmpty, "a file can be removed before sending")
+        try expect(FileManager.default.fileExists(atPath: file.path), "removing an attachment keeps the original file")
+    }
+
+    private static func connecting(_ folder: URL) async throws {
+        let f = try await Fixture(folder, paired: false)
+        await f.model.load()
+        try expect(!f.model.connected && f.model.bridgeAddress == "https://bridge.example", "an unpaired app keeps the address")
+        await f.server.setMessages([message("t1", "assistant", "hello", minute: 1)], for: "alpha")
+        f.model.redeem(BridgePairing(pairingID: "pairing", displayCode: "123456", expiresIn: 300, approved: true))
+        try await eventually("pairing ends") { !f.model.busy }
+        try expect(f.model.connected && f.model.selectedAgentID == "alpha" && f.model.messages.map(\.text) == ["hello"], "pairing opens the first agent")
+        f.model.disconnectBridge()
+        try await eventually("disconnecting ends") { !f.model.busy }
+        try expect(!f.model.connected && f.model.messages.isEmpty && f.model.notice == "deviceRevoked", "disconnecting clears the chat")
+    }
+}

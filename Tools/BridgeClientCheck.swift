@@ -501,6 +501,47 @@ private func message(_ id: String, _ role: String, _ text: String, _ createdAt: 
     BridgeMessage(id: id, turnID: id, role: role, text: text, createdAt: createdAt, channelID: nil, model: nil)
 }
 
+private func checkSharedState(in directory: URL) async throws {
+    let folder = directory.appendingPathComponent("shared-state")
+    let file = folder.appendingPathComponent("bridge-cache.json")
+    let store = BridgeLocalStore(directory: folder)
+    try await store.update { $0.agents = [BridgeAgent(id: "alpha", name: "Alpha")] }
+    let shared = await store.state.snapshot
+    let stored = await store.current()
+    try expect(shared == stored && shared.agents.map(\.id) == ["alpha"], "a change reaches the shared state before update returns")
+
+    try FileManager.default.removeItem(at: file)
+    try await store.update { $0.agents = [BridgeAgent(id: "alpha", name: "Alpha")] }
+    try expect(!FileManager.default.fileExists(atPath: file.path), "an unchanged value is not written again")
+    try await store.update { $0.draftsByConversation["alpha"] = "draft" }
+    try expect(FileManager.default.fileExists(atPath: file.path), "a changed value is written")
+    let reopened = await BridgeLocalStore(directory: folder).state.snapshot
+    try expect(reopened.draftsByConversation["alpha"] == "draft", "a reopened store starts with the saved state")
+
+    let blocked = directory.appendingPathComponent("blocked-state")
+    try Data().write(to: blocked)
+    let blockedStore = BridgeLocalStore(directory: blocked)
+    do {
+        try await blockedStore.update { $0.selectedAgentID = "alpha" }
+        throw CheckFailure(message: "a failed save must be reported")
+    } catch is CheckFailure {
+        throw CheckFailure(message: "a failed save must be reported")
+    } catch {}
+    try FileManager.default.removeItem(at: blocked)
+    try await blockedStore.update { $0.selectedAgentID = "alpha" }
+    let recovered = await BridgeLocalStore(directory: blocked).current()
+    try expect(recovered.selectedAgentID == "alpha", "a failed save is tried again with the next update")
+
+    for index in 0..<40 {
+        async let first: Void = store.update { $0.draftsByConversation["a"] = "\(index)" }
+        async let second: Void = store.update { $0.draftsByConversation["b"] = "\(index)" }
+        _ = try await (first, second)
+    }
+    let latest = await store.state.snapshot
+    let final = await store.current()
+    try expect(latest == final, "overlapping updates leave the newest state")
+}
+
 private func checkLatestMessage() throws {
     let closedDecision = CatchUpItem(
         id: "decision:r1", kind: .completed, agentID: "theta", title: "닫힌 결정 제목", summary: "",
@@ -1022,14 +1063,17 @@ struct BridgeClientCheck {
         try checkLatestMessage()
         try checkUnread()
         try checkTimeline()
-        let refreshedSnapshot = try await client.refreshLatestMessages(agentIDs: ["delta", "unreachable-agent"])
+        try await checkSharedState(in: tempDir)
+        try await client.refreshLatestMessages(agentIDs: ["delta", "unreachable-agent"])
+        let refreshedSnapshot = await client.cachedSnapshot()
         let latest = refreshedSnapshot.latestMessage(for: "delta")
         try expect(latest?.text == "빌드가 끝났습니다." && latest?.createdAt == "2026-12-31T08:23:30Z",
                    "refresh skips the closed decision and keeps the reply with its own time")
         try expect(refreshedSnapshot.latestMessage(for: "unreachable-agent") == nil, "failed refresh leaves no message")
         try expect(refreshedSnapshot.messagesByAgent == offlineSnap.messagesByAgent, "refresh leaves cached conversations alone")
 
-        let pagedSnapshot = try await client.refreshLatestMessages(agentIDs: ["epsilon", "zeta"])
+        try await client.refreshLatestMessages(agentIDs: ["epsilon", "zeta"])
+        let pagedSnapshot = await client.cachedSnapshot()
         try expect(pagedSnapshot.latestMessage(for: "epsilon")?.text == "결정 이전 답",
                    "refresh pages past closed decisions to the last conversation message")
         try expect(pagedSnapshot.latestMessage(for: "zeta") == nil, "decision-only history yields no message")
@@ -1051,7 +1095,7 @@ struct BridgeClientCheck {
         )
         await mock.setForceUnauthorized(true)
         do {
-            _ = try await deniedClient.refreshLatestMessages(agentIDs: ["delta", "epsilon"])
+            try await deniedClient.refreshLatestMessages(agentIDs: ["delta", "epsilon"])
             throw CheckFailure(message: "a 401 during refresh must throw unauthorized")
         } catch BridgeError.unauthorized {}
         await mock.setForceUnauthorized(false)
