@@ -36,6 +36,7 @@ struct MenuPickerField<Options: View>: View {
                     .font(.caption.weight(.semibold))
                     .accessibilityHidden(true)
             }
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
         .accessibilityLabel(Text(title))
