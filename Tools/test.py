@@ -6,7 +6,7 @@ from subprocess import DEVNULL, PIPE, STDOUT, CalledProcessError, run
 
 
 def check(*command, output=DEVNULL):
-    return run(command, check=True, stdout=output, stderr=DEVNULL if output == PIPE else STDOUT).stdout
+    return run(command, check=True, stdout=output, stderr=PIPE if output == PIPE else STDOUT).stdout
 
 
 def call_runtime_check():
@@ -334,4 +334,7 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         sys.exit(130)
     except CalledProcessError as error:
+        for log in (error.stdout, error.stderr):
+            if log:
+                print(log.decode(errors="replace")[-4000:], file=sys.stderr)
         sys.exit(f"{error.cmd[0]} failed")

@@ -15,6 +15,14 @@ private func expect(_ condition: @autoclosure () -> Bool, _ message: String, lin
     guard condition() else { throw CheckFailure(message: message, line: line) }
 }
 
+@MainActor
+private func wait(_ condition: () async -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !(await condition()), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+
 private final class MemoryKeychain: SkydiveKeychainBox, @unchecked Sendable {
     struct ReadError: Error {}
     private let lock = NSLock()
@@ -697,7 +705,7 @@ enum CallAISelectorCheck {
         dictation.triggerAutoFinish()
         try expect(dictation.latestSession?.finishedCount == 1, "autoFinish calls finish() on active dictation session")
         dictation.emit(.final("29 말고 39로 바꿔줘"))
-        try await Task.sleep(for: .milliseconds(50))
+        try await wait { dictation.startCount == 2 && !spoken.isEmpty }
 
         try expect(dictation.startCount == 2, "continuous dictation restarts after final utterance")
         try expect(spoken == ["39로 바꿀게요."], "immediate ack_text spoken right from /turns response")
@@ -721,14 +729,14 @@ enum CallAISelectorCheck {
             "",
             ""
         ].joined(separator: "\n"))
-        try await Task.sleep(for: .milliseconds(80))
+        try await wait { spoken.count == 2 && runtime.goalText == "계산기에서 47×39 입력 중" }
 
         try expect(runtime.goalText == "계산기에서 47×39 입력 중", "SSE goal updates runtime goalText")
         try expect(runtime.liveActivityText == "계산기에서 47×39 입력 중", "SSE goal updates Live Activity text")
         try expect(spoken == ["39로 바꿀게요.", "1833입니다."], "duplicate SSE ack/steered deduplicated, final answer spoken")
 
         dictation.emit(.partial("멈춰"))
-        try await Task.sleep(for: .milliseconds(80))
+        try await wait { await server.recordedPaths().filter { $0.0 == "POST" && $0.1.hasSuffix("/stop") }.count == 1 }
         let stopCount = await server.recordedPaths().filter { $0.0 == "POST" && $0.1 == "/api/mobile/v1/calls/call1234/stop" }.count
         try expect(stopCount == 1, "partial 멈춰 immediately triggers POST /stop without waiting for AI")
 
@@ -974,7 +982,7 @@ enum CallAISelectorCheck {
             "",
             ""
         ].joined(separator: "\n"))
-        try await Task.sleep(for: .milliseconds(50))
+        try await wait { runtime.inkText?.contains("결과를 확인했습니다") == true }
 
         dictation.emit(.final("계산기에서 결과를 확인했습니다"))
         try await Task.sleep(for: .milliseconds(40))
@@ -987,7 +995,7 @@ enum CallAISelectorCheck {
         try expect(turnsAfterNoise.isEmpty, "single-syllable noise is dropped while agent is speaking")
 
         dictation.emit(.final("아니 39로 바꿔줘"))
-        try await Task.sleep(for: .milliseconds(50))
+        try await wait { await server.recordedTurnTexts().count == 1 }
         let turnsAfterBargeIn = await server.recordedTurnTexts()
         try expect(turnsAfterBargeIn == ["아니 39로 바꿔줘"], "real user barge-in while speaking is accepted")
 
@@ -998,11 +1006,11 @@ enum CallAISelectorCheck {
             "",
             ""
         ].joined(separator: "\n"))
-        try await Task.sleep(for: .milliseconds(40))
+        try await wait { runtime.inkText?.contains("바꿨습니다") == true }
 
         runtime.bridgeSpeechPlaybackDidFinish()
         dictation.emit(.final("네"))
-        try await Task.sleep(for: .milliseconds(50))
+        try await wait { await server.recordedTurnTexts().count == 2 }
         let turnsAfterIdleYes = await server.recordedTurnTexts()
         try expect(turnsAfterIdleYes == ["아니 39로 바꿔줘", "네"], "real user 네 while idle is never dropped")
 
@@ -1044,7 +1052,7 @@ enum CallAISelectorCheck {
                 "",
                 ""
             ].joined(separator: "\n"))
-            try await Task.sleep(for: .milliseconds(80))
+            try await wait { !runtime.hasSession && !spoken.isEmpty }
 
             try expect(!runtime.isPCAgentCallActive && !runtime.hasSession, "\(reason) ends PC call")
             try expect(runtime.state == .ended(.remoteEnded), "\(reason) sets state to ended(.remoteEnded)")
@@ -1080,7 +1088,7 @@ enum CallAISelectorCheck {
             )
 
             try await runtime.startCall()
-            try await Task.sleep(for: .milliseconds(80))
+            try await wait { !runtime.hasSession && !spoken.isEmpty }
 
             try expect(!runtime.isPCAgentCallActive && runtime.state == .ended(.remoteEnded), "SSE \(status) terminates active PC call")
             try expect(runtime.setupNotice != nil && !spoken.isEmpty, "SSE \(status) displays and speaks end notice")
@@ -1182,17 +1190,18 @@ enum CallAISelectorCheck {
             "",
             ""
         ].joined(separator: "\n"))
-        try await Task.sleep(for: .milliseconds(50))
+        try await wait { spoken.count > spokenBeforeError }
         try expect(runtime.inkText?.contains("runner crashed") == true, "bridge server error surfaced visually")
         try expect(spoken.count > spokenBeforeError && spoken.last?.contains("runner crashed") == true, "bridge server error spoken")
 
         let spokenBeforeDictFail = spoken.count
         dictation.emit(.failure)
-        try await Task.sleep(for: .milliseconds(35))
+        try await wait { dictation.startCount == 2 }
         dictation.emit(.failure)
-        try await Task.sleep(for: .milliseconds(35))
+        try await wait { dictation.startCount == 3 }
         dictation.emit(.failure)
-        try await Task.sleep(for: .milliseconds(60))
+        try await wait { spoken.count > spokenBeforeDictFail && runtime.setupNotice != nil }
+        try await Task.sleep(for: .milliseconds(30))
         try expect(dictation.startCount == 3, "dictation stops retrying after bounded failures (1 initial + 2 retries)")
         try expect(spoken.count > spokenBeforeDictFail && runtime.setupNotice != nil, "dictation stop surfaces visual and spoken error")
         await runtime.stop()
@@ -1246,7 +1255,7 @@ enum CallAISelectorCheck {
         try await runtime.startCall()
 
         dictation.emit(.final("취소해줘"))
-        try await Task.sleep(for: .milliseconds(50))
+        try await wait { await server.recordedTurnTexts().count == 1 }
         let turnsAfterIdle1 = await server.recordedTurnTexts()
         try expect(turnsAfterIdle1 == ["취소해줘"], "idle 취소해줘 forwarded to /turns")
         let stopsAfterIdle1 = await server.recordedPaths().filter { $0.0 == "POST" && $0.1.hasSuffix("/stop") }.count
@@ -1259,23 +1268,23 @@ enum CallAISelectorCheck {
             "",
             ""
         ].joined(separator: "\n"))
-        try await Task.sleep(for: .milliseconds(40))
+        try await wait { runtime.inkText?.contains("완료했습니다") == true }
         runtime.bridgeSpeechPlaybackDidFinish()
 
         dictation.emit(.final("하지 마"))
-        try await Task.sleep(for: .milliseconds(50))
+        try await wait { await server.recordedTurnTexts().count == 2 }
         let turnsAfterIdle2 = await server.recordedTurnTexts()
         try expect(turnsAfterIdle2 == ["취소해줘", "하지 마"], "idle 하지 마 forwarded to /turns")
 
         let activeDictationSession = dictation.latestSession
         dictation.emit(.partial("취소"))
-        try await Task.sleep(for: .milliseconds(40))
+        try await wait { await server.recordedPaths().filter { $0.0 == "POST" && $0.1.hasSuffix("/stop") }.count == 1 }
         try expect(activeDictationSession?.cancelledCount == 0, "partial 취소 must NOT cancel dictation session")
         let stopsAfterPartial = await server.recordedPaths().filter { $0.0 == "POST" && $0.1.hasSuffix("/stop") }.count
         try expect(stopsAfterPartial == 1, "partial 취소 during active turn sends /stop immediately")
 
         dictation.emit(.final("취소 버튼 눌러줘"))
-        try await Task.sleep(for: .milliseconds(60))
+        try await wait { await server.recordedTurnTexts().count == 3 }
         let turnsAfterNonStopFinal = await server.recordedTurnTexts()
         try expect(
             turnsAfterNonStopFinal == ["취소해줘", "하지 마", "취소 버튼 눌러줘"],
@@ -1283,7 +1292,7 @@ enum CallAISelectorCheck {
         )
 
         dictation.emit(.partial("멈춰"))
-        try await Task.sleep(for: .milliseconds(40))
+        try await wait { await server.recordedPaths().filter { $0.0 == "POST" && $0.1.hasSuffix("/stop") }.count == 2 }
         dictation.emit(.final("멈춰"))
         try await Task.sleep(for: .milliseconds(50))
         let stopsAfterRealStop = await server.recordedPaths().filter { $0.0 == "POST" && $0.1.hasSuffix("/stop") }.count
