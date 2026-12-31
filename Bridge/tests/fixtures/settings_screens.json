@@ -1,0 +1,41 @@
+{
+  "receiver_bundle_id": "com.apple.Preferences",
+  "screens": [
+    { "name": "bluetooth", "url": "prefs:root=Bluetooth" },
+    { "name": "wifi", "url": "prefs:root=WIFI" },
+    { "name": "cellular", "url": "prefs:root=MOBILE_DATA_SETTINGS_ID" },
+    { "name": "hotspot", "url": "prefs:root=INTERNET_TETHERING" },
+    { "name": "battery", "url": "prefs:root=BATTERY_USAGE" },
+    { "name": "display", "url": "prefs:root=DISPLAY" },
+    { "name": "sounds", "url": "prefs:root=Sounds" },
+    { "name": "notifications", "url": "prefs:root=NOTIFICATIONS_ID" },
+    { "name": "focus", "url": "prefs:root=DO_NOT_DISTURB" },
+    { "name": "general", "url": "prefs:root=General" },
+    { "name": "storage", "url": "prefs:root=General&path=STORAGE_MGMT" },
+    { "name": "software_update", "url": "prefs:root=General&path=SOFTWARE_UPDATE_LINK" },
+    { "name": "about", "url": "prefs:root=General&path=About" },
+    { "name": "accessibility", "url": "prefs:root=ACCESSIBILITY" },
+    { "name": "location", "url": "prefs:root=Privacy&path=LOCATION" },
+    { "name": "wallpaper", "url": "prefs:root=Wallpaper" },
+    { "name": "control_center", "url": "prefs:root=ControlCenter" },
+    { "name": "siri", "url": "prefs:root=SIRI" },
+    { "name": "root", "url": "prefs:root=ROOT" },
+    { "name": "appearance", "url": "settings-navigation://com.apple.Settings.Appearance" }
+  ],
+  "rejected_names": [
+    "",
+    "Bluetooth",
+    " wifi",
+    "passwords",
+    "face_id",
+    "account",
+    "prefs:root=WIFI",
+    "App-Prefs:root=WIFI",
+    "settings-navigation://com.apple.Settings.Appearance",
+    "https://example.org/"
+  ],
+  "rejected_urls": [
+    "prefs:root=WIFI",
+    "settings-navigation://com.apple.Settings.Appearance"
+  ]
+}

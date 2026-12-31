@@ -1,0 +1,128 @@
+# 통합 조작 터널 명세
+
+> 상태: 엔진, 앱, 확장 배선(§8)이 모두 구현됨. 기능 플래그는 기본값이 꺼짐이고, 실기기 검증(§7) 전이다.
+
+## 1. 목적
+
+iOS 기기의 원격 조작 세션(`CDTunnel`)을 확장(`MobileDeskRoute.appex`) 하나만 소유한다. 앱 안 통화의 화면 조작과 Mac의 조작은 둘 다 이 터널에 붙는다. 앱이 통화마다 두 번째 `RemotePairing`과 `CDTunnel`을 열지 않게 하는 것이 목적이다. 셀룰러 통화의 사전 연결 실패는 이 직접 연결 경로에서 나온다.
+
+```
+앱 (LiveControlDriver → ControlEngine)            Mac (Bridge → ControlEngine)
+      │ TCP 10.7.0.2 → 10.7.0.1:49202                    │ TCP Tailscale:49202
+      │ utun → RouteEnginePushLocalPacket                │
+      ▼                                                  ▼
+ LocalDialer 리스너 (ServeLocal)                 tsnet 리스너 (Serve)
+      └──────────────► proxy.Relay ◄─────────────────────┘
+                     소유자 1명 · 내부 CDTunnel 1개
+                              │
+                              ▼
+                     iOS RemotePairing / RSD
+```
+
+## 2. 로컬 연결과 토큰
+
+- 리스너는 확장 안 gVisor 스택의 `10.7.0.1:49202`에만 열린다. Mac용 리스너와 처리 함수가 다르며 `{"op":"attach","token":"…"}`만 받는다. HTTP, 권한 요청, 상태 조회는 모두 `{"error":"unauthorized"}`로 닫는다.
+- 토큰은 256비트 난수의 16진 문자열이다. `RouteEngineIssueLocalAttach`가 발급하고, `NEPacketTunnelProvider`의 앱 메시지 응답으로만 앱에 전달한다.
+- 토큰은 한 번 쓰면 폐기된다. 새로 발급하면 이전 토큰은 무효가 되고, `Clear`와 `Close`도 토큰을 지운다. 신뢰 정보가 없으면 발급하지 않는다.
+- `10.7.0.1`에는 기기의 다른 앱도 연결할 수 있으므로 출발지 주소는 인증 근거로 쓰지 않는다.
+- 토큰은 로그, 상태 응답, 저장소에 남기지 않는다.
+
+IPC 형식은 다음과 같다.
+
+| 방향 | JSON |
+|---|---|
+| 앱 → 확장 | `{"issueLocalAttach":{}}` |
+| 확장 → 앱 | `{"localAttachIssued":{"_0":{"port":49202,"token":"…"}}}` 또는 `{"rejected":{"_0":"unavailable"}}` |
+
+## 3. 소유권
+
+소유자는 `(종류, 원격 IP)`로 구분한다. 종류는 `app` 또는 `mac`이다.
+
+| 현재 소유자 | 새 연결 | 결과 |
+|---|---|---|
+| 없음 | 누구나 | 연결 |
+| 최근 30초 안에 프레임을 보낸 다른 소유자 | 앱 또는 Mac | `{"error":"busy","owner":"app"}` 또는 `"owner":"mac"` |
+| 30초 넘게 조용한 다른 소유자 | 앱 또는 Mac | 이전 연결을 닫고 교체 |
+| 같은 소유자 | 같은 소유자 | 이전 연결을 닫고 교체 |
+
+- 판정과 소유권 이전은 한 잠금 안에서 끝내고, 그 뒤에 응답 헤더를 보낸다. 동시에 붙어도 한쪽만 성공한다.
+- 앱이 통화를 끝내면 세션을 닫고, 소켓이 닫히는 즉시 소유권이 풀린다.
+- Mac 조작 일시 중지와 Mac 권한 해제는 Mac 연결만 끊는다.
+- `Status.attached_owner`가 현재 소유자를 알려 준다.
+- 같은 Mac에서 실행한 두 프로세스는 같은 소유자라 서로 교체한다. 이 경합은 Mac 쪽 파일 잠금으로 막아야 하며 이 명세 범위 밖이다.
+
+## 4. 프레임과 하트비트
+
+- 프레임은 4바이트 빅엔디언 길이와 IPv6 패킷 하나다. 길이는 40~65,575바이트이고 IPv6 헤더의 길이와 같아야 한다.
+- 길이가 0인 프레임은 하트비트다. ControlEngine이 10초마다 보내며, 릴레이는 소유자의 마지막 활동 시각만 갱신하고 기기로 넘기지 않는다.
+- 하트비트는 프레임 사이에서만 보낸다. 보낼 데이터가 밀려 있으면 그 데이터를 먼저 내보내고, 다 나간 뒤에 하트비트를 보낸다.
+- Bridge의 Mac 클라이언트는 아직 하트비트를 보내지 않는다. 30초 넘게 조작이 없는 Mac 연결은 앱이 교체할 수 있다.
+
+## 5. ControlEngine
+
+- `proxy::attach_proxy_stream`이 연결 요청과 응답을 처리하고 `ProxyPacketStream`을 돌려준다. 이후 RSD, DDI, 입력 단계는 직접 연결과 같은 `Session::open`을 쓴다.
+- C ABI 버전은 1 그대로이고 종류 `MD_CONTROL_ATTACH = 7`만 더했다.
+
+| 필드 | 값 |
+|---|---|
+| `socket_fd` | `10.7.0.1:49202`에 연결된 소켓 |
+| `trust_record` | 토큰 바이트 |
+| `input` | `{"purpose":"control"}`, 선택 항목 `ddi_path` |
+| 후속 소켓 | 없음 |
+
+| 상황 | 상태 | 상세 |
+|---|---|---|
+| 다른 소유자가 사용 중 | `Blocked` | `attach_busy:app`, `attach_busy:mac` |
+| 내부 터널 없음 | `Transport` | `attach_inner_unavailable` |
+| 토큰 거절 | `Transport` | `attach_unauthorized` |
+| 응답 형식 오류 | `Protocol` | `attach_header` |
+
+토큰 거절을 신뢰 거절로 돌려주지 않는다. 신뢰 거절은 앱이 페어링을 잃은 것으로 처리하는 신호이기 때문이다.
+
+## 6. 앱 배선과 폴백
+
+`UserDefaults`의 `unifiedControlTunnel`이 켜져 있을 때만 새 경로를 쓴다. 기본값은 꺼짐이다. 개발 빌드에서는 실행 인자 `-unifiedControlTunnel YES`로 켤 수 있다.
+
+1. `LiveControlDriver`가 연결을 시도할 때마다 새 토큰을 요청한다. 제한 시간은 2초다.
+2. 토큰을 받으면 `prepareAttached`로 붙는다. 반사 창과 후속 포트 허가는 쓰지 않는다.
+3. 결과에 따라 다음과 같이 처리한다.
+
+| 결과 | 처리 |
+|---|---|
+| 성공 | 그대로 사용 |
+| 토큰 발급 실패, 소켓 연결 실패, `attach_transport`, `attach_header`, `attach_unauthorized`, `attach_inner_unavailable` | 기존 직접 연결로 폴백 |
+| `attach_busy` | 폴백하지 않고 조작 불가로 끝냄 |
+| `ddi_*` | 기존 DDI 재시도 흐름에서 다시 붙음 |
+| 취소, 시간 초과, 내부 오류, 붙은 뒤의 RSD·입력 준비 실패 | 폴백하지 않고 끝냄 |
+
+사용 중일 때 폴백하면 두 번째 `CDTunnel`이 열려 상대의 조작과 경합한다. 그래서 폴백하지 않는다.
+
+## 7. 실제 기기 확인
+
+실기기에서 플래그를 끈 통화와 켠 통화를 같은 조건으로 번갈아 측정한다.
+
+| 항목 | 확인할 것 |
+|---|---|
+| 사전 연결 | 셀룰러와 Wi-Fi에서 성공률, 걸린 시간, 폴백 횟수 |
+| `LocalPacketReflector` | 붙어 있는 동안 `10.7.0.1:49202` 패킷이 로컬 스택으로 가는지, 직접 연결용 반사 창과 함께 있을 때 서로 간섭하지 않는지 |
+| `AVAudioSession` | 연결, 해제, 폴백 순간에 경로 변경이나 인터럽션이 생기는지 |
+| WebRTC | 조작 중 RTT, 손실, 음성 끊김이 플래그를 껐을 때와 같은지 |
+| 메모리 | 확장의 현재·최대 사용량이 한도 안인지 |
+| 소유권 | 통화 중 Mac 연결이 `busy`를 받는지, 통화를 끝낸 직후 Mac이 붙는지 |
+| 생존 | 앱이 30초 넘게 멈췄다가 돌아왔을 때 다시 붙는지 |
+
+플래그 기본값은 이 실험을 통과한 뒤 바꾼다.
+
+## 8. 확장 배선
+
+확장 배선은 적용됐다. 플래그를 켜면 앱이 확장에서 토큰을 받아 로컬 리스너에 붙는다. 플래그 기본값은 §7의 실제 기기 확인을 통과할 때까지 꺼짐으로 둔다.
+
+| 위치 | 역할 |
+|---|---|
+| `App/TunnelProtocol.swift` | 앱과 확장이 함께 쓰는 `LocalAttachCredential`, `TunnelCommand.issueLocalAttach`, `TunnelReply.localAttachIssued` |
+| `App/TunnelIPC.swift` | `issueLocalAttach()`가 2초 안에 응답을 받고 포트와 토큰 형식을 확인 |
+| `Route/Extension/PacketTunnelProvider.swift` | 경로 오류가 있으면 그 사유로 거절하고, 발급에 실패하면 `unavailable`로 거절 |
+| `Route/Extension/FlowBridge.swift` | `RouteEngineIssueLocalAttach`를 부르고 받은 버퍼를 해제 |
+| `Route/Engine/cmd/archive/bridge.go` | `RouteEngineIssueLocalAttach`가 `{"port":…,"token":"…"}`를 돌려줌 |
+
+이 배선이 없는 이전 확장은 토큰 요청을 `invalidGrant`로 거절하고, 앱은 기존 직접 연결로 폴백한다.

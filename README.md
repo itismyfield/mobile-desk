@@ -1,0 +1,207 @@
+# Mobile Desk
+
+[English](#english) · [한국어](#한국어)
+
+## English
+
+Use your iPhone or iPad to call ChatGPT directly or talk to an AI agent on your Mac. Each agent has its own chat. Review decisions on Catch-Up cards, send a choice or an opinion, and manage scheduled or event-driven automations. A separately signed device build adds an on-device Tailscale VPN and, when you turn it on at build time, remote control.
+
+### Read this before you pair a device
+
+**A paired device can make this Mac read and change files and run commands.** Agents started by the bridge run without per-command permission prompts. Restricting the agent list with `--agents` does **not** reduce this access. Pair only devices that you personally control.
+
+To disconnect a paired device, open the agent chat in Mobile Desk, open **Chat settings**, and tap **Disconnect**. This revokes the device's access on the Mac. If the app cannot confirm the revocation, or you no longer have the device, [revoke it from the Mac](#revoke-a-device-from-the-mac). Pairings also expire after 30 days by default.
+
+**Install only on devices you own and control.** Screen sharing and remote control can expose screen contents and perform actions on your device. Starting Mobile Desk VPN can replace your active VPN. It stays on after the call ends. To switch back, select your previous VPN in Settings. See [network behavior](Docs/Network.md).
+
+**Mobile Desk VPN receives Taildrop files by default.** Devices that your tailnet allows can send files to it. You can list and delete received files, but you cannot open them in Mobile Desk or Files yet. To stop receiving, open **Settings** > **Tailscale VPN** in the app. See [Taildrop](Docs/TaildropPlan.md).
+
+### Choose a build
+
+Mobile Desk is **not for App Store distribution**. Build it yourself from source.
+
+| | Default build (simulator) | Self-signed device build |
+| --- | --- | --- |
+| Project | `project.yml` | `Tools/device_project.yml` |
+| Apple Developer account | Not needed | Your own account, registered device and profiles |
+| Mac agent chat and calls, Catch-Up, automations | Included | Included |
+| Share extension and agent status widgets | Included | Included; both need an App Group |
+| Live ChatGPT calls | Off | Only if you supply a WebRTC framework |
+| Screen sharing, device control and enrollment | **Off** | **Off by default.** Needs iOS 27 and a [control-enabled build](Docs/DeviceBuild.md) |
+| Tailscale VPN with Taildrop, Live Activity | Off | Included |
+
+The app itself runs on iOS 17 or later.
+
+**Sharing:** Send text, links, photos or files to an agent from another app. Mobile Desk sends them the next time you open it. You can attach up to 5 files, 10 MB each.
+
+**Widgets:** Home Screen and Lock Screen widgets show the last status the app saved, not live data. Decision titles can appear on the Lock Screen.
+
+**Off, unfinished or untested:**
+
+- Agent cards in chat show sample data in debug builds only. Real messages and button presses are not connected.
+- Freefall is a ChatGPT mode that looks at screenshots and controls the device one step at a time. You can choose it instead of the default, Skydive, when you pick the AI for calls. It uses your ChatGPT plan, so you allow that once when you sign in. If the same action would run a third time on an unchanged screen, it stops and asks you what to do. We have not tested it with a real ChatGPT account yet.
+- Sending control through the VPN's existing connection is off by default while it is being tested on devices.
+- Connecting a device directly to an AgentDesk server, and answering agent cards from the app, is off by default. The server side is still in development. When you turn it on with `--device-status-base-url`, a call ends if the bridge cannot check for revoked devices for 10 minutes.
+
+**Device verification:** Automated checks use synthetic data and do not prove behavior on physical hardware. We have used live ChatGPT calls, enrollment, screen sharing and control on our own iPads, including one over cellular. On an iPad, we also received a 300 MB Taildrop file and a notification while the app was closed. Treat these as **unverified on device**: every feature on iPhone, Korean text entry in other apps, sharing, widgets, Live Activity on a locked device, Bluetooth audio, and the battery and memory use of agent icons.
+
+### Build for the simulator
+
+Use a Mac with Xcode (tested with 27.3), XcodeGen and Python 3. From the repository root, run the following commands. To launch, open the generated project, choose an iOS simulator and press Run. This unsigned build omits the device VPN extension and live WebRTC framework.
+
+```sh
+xcodegen generate
+xcodebuild build -scheme MobileDesk -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+open MobileDesk.xcodeproj
+```
+
+### Connect a Mac agent
+
+You need a Mac running `mobile-call-bridge`, stable Rust, AgentDesk or a compatible local bridge, and an agent catalog in AgentDesk YAML format. The local call runner uses the Claude CLI by default. Sign in separately with the provider you choose. Set `ADK_CONFIG` to the catalog path and `BRIDGE_HOST` to your Mac's full tailnet DNS name. Use a tailnet with HTTPS enabled.
+
+```sh
+cd Bridge
+cargo build --release
+export PATH="$PWD/target/release:$PATH"
+mobile-call-bridge --adk-config "${ADK_CONFIG:?}" --adk-url http://127.0.0.1:8791 \
+  --device-bind 127.0.0.1:8447 --owner-bind 127.0.0.1:18447 \
+  --public-origin "https://${BRIDGE_HOST:?}:8446"
+```
+
+Keep the server running. In a second terminal at the repository root, use a TLS front end such as Tailscale Serve for the device listener only. Keep port 18447 on loopback. If the upstream requires a token, supply it to the server through `MOBILE_CALL_BRIDGE_ADK_TOKEN`. For owner actions, complete the AgentDesk approval prompted by login.
+
+```sh
+tailscale serve --bg --https=8446 http://127.0.0.1:8447
+cd Bridge
+./target/release/mobile-call-bridge owner-session login
+```
+
+Enter the exact HTTPS origin in Mobile Desk and start pairing. On the Mac, run `./target/release/mobile-call-bridge approve <code>` with the code shown on your device. Add `--agents alpha,beta` to choose which agents appear on the device. This does not limit file or command access on the Mac. Omitting the flag grants all agents. See the [mobile contract](Docs/MobileAccess.md).
+
+### Revoke a device from the Mac
+
+Run these commands on the Mac while the bridge is running. The first request lists paired devices. Replace `<grant_version>` with the value for the device you want to remove. Revoking also ends that device's active calls. Work that an agent already completed is not undone.
+
+```sh
+owner_api() {
+  printf 'X-Owner-Token: %s\n' "$(cat "$HOME/.local/state/mobile-call-bridge/owner-token")" |
+    curl -fsS -H @- "$@"
+}
+owner_api http://127.0.0.1:18447/api/mobile-owner/v1/grants
+owner_api -X DELETE "http://127.0.0.1:18447/api/mobile-owner/v1/grants/<grant_version>"
+```
+
+If you started the bridge with `--state-dir` or a different `--owner-bind`, change the path or address to match.
+
+### Build for your device
+
+Use your own Apple Developer account, a registered device, and signing profiles for the app, packet tunnel, widgets and share extension. Register an App Group for the app, widgets and share extension. Install Go matching [go.mod](Route/Engine/go.mod) and run `rustup target add aarch64-apple-ios`. Supply an arm64 iOS WebRTC framework for live ChatGPT calls. Follow the [device build guide](Docs/DeviceBuild.md) for dependency preparation, private signing variables and installation. Generate the separate device project with `xcodegen --spec Tools/device_project.yml --project Tools`. Device control stays off unless you build the control engine with the option in that guide.
+
+### How the screens are made
+
+The screens are written in SwiftUI from this project's own specifications. See [UI references](Docs/UIReference.md). Agent icons use BotAvatarsKit under the MIT License.
+
+Mobile Desk is an independent project. It is not affiliated with, endorsed by, or sponsored by OpenAI, Anthropic, Google, Apple, or Tailscale.
+
+## 한국어
+
+iPhone이나 iPad에서 ChatGPT에 직접 전화를 걸거나 Mac에서 실행 중인 AI 에이전트와 통화할 수 있습니다. 에이전트마다 채팅방이 따로 있습니다. Catch-Up 카드에서 결정할 일을 확인하고 선택이나 의견을 보내세요. 시간이나 이벤트에 따라 실행할 자동 작업도 관리할 수 있습니다. 직접 서명한 기기용 빌드에는 Tailscale VPN이 들어 있고, 빌드할 때 켜면 기기 원격 조작도 쓸 수 있습니다.
+
+### 기기를 연결하기 전에
+
+**기기를 연결하면 그 기기로 이 Mac의 파일을 읽고 바꾸고 명령을 실행할 수 있습니다.** 브리지가 실행하는 에이전트는 명령마다 허락을 묻지 않습니다. `--agents`로 에이전트 목록을 제한해도 이 권한은 **줄지 않습니다**. 직접 관리하는 기기만 연결하세요.
+
+연결을 끊으려면 Mobile Desk의 에이전트 채팅에서 **대화 설정**을 열고 **연결 해제**를 누르세요. Mac에서도 그 기기의 권한이 사라집니다. 앱에서 권한 회수를 확인하지 못했거나 기기가 손에 없으면 [Mac에서 권한을 회수하세요](#mac에서-기기-권한-회수하기). 연결 권한은 기본으로 30일 뒤에 만료됩니다.
+
+**본인이 소유하고 직접 관리하는 기기에만 설치하세요.** 화면을 공유하면 화면 내용이 상대에게 보이고, 원격 조작을 허용하면 상대가 기기에서 작업할 수 있습니다. Mobile Desk VPN을 켜면 기존 VPN 연결이 바뀔 수 있습니다. 통화를 마쳐도 VPN은 켜져 있습니다. 이전 VPN을 다시 쓰려면 설정에서 직접 선택하세요. [VPN 동작 안내](Docs/Network.md)
+
+**Mobile Desk VPN을 켜면 Taildrop 파일 받기도 기본으로 켜집니다.** 내 tailnet에서 허용한 기기가 파일을 보낼 수 있습니다. 받은 파일은 목록에서 보고 지울 수 있지만, 아직 Mobile Desk나 파일 앱에서 열 수는 없습니다. 받지 않으려면 앱의 **설정** > **Tailscale VPN**에서 끄세요. [Taildrop 안내](Docs/TaildropPlan.md)
+
+### 빌드 고르기
+
+Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 빌드하세요.
+
+| | 기본 빌드(시뮬레이터) | 직접 서명한 기기용 빌드 |
+| --- | --- | --- |
+| 프로젝트 | `project.yml` | `Tools/device_project.yml` |
+| Apple Developer 계정 | 필요 없음 | 본인 계정, 등록한 기기, 서명 프로파일 필요 |
+| Mac 에이전트 채팅과 통화, Catch-Up, 자동 작업 | 포함 | 포함 |
+| 다른 앱에서 공유하기, 에이전트 현황 위젯 | 포함 | 포함(App Group 필요) |
+| ChatGPT 실시간 통화 | 꺼짐 | WebRTC를 따로 넣어야 사용 가능 |
+| 화면 공유, 기기 조작과 등록 | **꺼짐** | **기본은 꺼짐.** iOS 27과 [조작을 켠 빌드](Docs/DeviceBuild.md) 필요 |
+| Tailscale VPN과 Taildrop, 실시간 현황 | 꺼짐 | 포함 |
+
+앱은 iOS 17 이상에서 실행됩니다.
+
+**공유하기:** 다른 앱에서 글, 링크, 사진, 파일을 에이전트에게 보낼 수 있습니다. 공유한 내용은 다음에 Mobile Desk를 열 때 전송됩니다. 파일은 한 번에 5개, 하나에 10MB까지입니다.
+
+**위젯:** 홈 화면과 잠금 화면 위젯은 앱이 마지막으로 저장한 상태를 보여 줍니다. 실시간 정보가 아닙니다. 잠금 화면에 결정할 일의 제목이 보일 수 있습니다.
+
+**꺼져 있거나, 완성되지 않았거나, 시험하지 않은 기능:**
+
+- 대화 속 에이전트 카드는 디버그 빌드에서 견본만 보여 줍니다. 실제 메시지와 버튼은 아직 연결되지 않았습니다.
+- Freefall은 ChatGPT가 화면 사진을 보고 한 단계씩 조작하는 방식입니다. 통화할 AI를 고를 때 기본값인 Skydive 대신 선택할 수 있습니다. ChatGPT 구독 사용량을 쓰므로 로그인할 때 한 번 허용해야 합니다. 화면이 그대로인데 같은 조작을 세 번째 하려고 하면 멈추고 어떻게 할지 묻습니다. 실제 ChatGPT 계정으로는 아직 시험하지 않았습니다.
+- VPN의 기존 연결로 조작 명령을 보내는 기능은 기기에서 시험하는 동안 기본으로 꺼 둡니다.
+- 기기를 AgentDesk 서버에 직접 연결하는 기능과 앱에서 카드에 답하는 기능은 기본으로 꺼져 있습니다. 서버 쪽은 아직 만들고 있습니다. `--device-status-base-url`로 켜면, 브리지가 연결이 끊긴 기기 목록을 10분 동안 확인하지 못할 때 통화를 끝냅니다.
+
+**실제 기기 확인 상태:** 자동 시험은 가상 데이터로 실행하므로 실제 기기에서 잘 된다는 뜻은 아닙니다. ChatGPT 실시간 통화, 기기 등록, 화면 공유와 조작은 저희 iPad에서 써 봤고, 한 대에서는 셀룰러로도 확인했습니다. iPad에서 Taildrop으로 300MB 파일을 받는 것과 앱이 꺼져 있을 때 알림이 오는 것도 확인했습니다. 다음은 **실제 기기에서 확인하기 전**입니다. iPhone에서의 모든 기능, 다른 앱에 한글 입력, 공유하기, 위젯, 잠긴 기기의 실시간 현황, 블루투스 오디오, 에이전트 아이콘의 배터리와 메모리 사용량.
+
+### 시뮬레이터에서 실행하기
+
+Mac에 Xcode(27.3에서 확인), XcodeGen, Python 3을 설치합니다. 저장소 최상위 폴더에서 아래 명령을 실행하고 Xcode에서 iOS 시뮬레이터를 선택한 뒤 실행 버튼을 누릅니다. 서명 없이 빌드하며 기기용 VPN 확장과 실시간 통화용 WebRTC는 포함하지 않습니다.
+
+```sh
+xcodegen generate
+xcodebuild build -scheme MobileDesk -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+open MobileDesk.xcodeproj
+```
+
+### Mac 에이전트 연결하기
+
+Mac에서 `mobile-call-bridge`를 실행하려면 Rust 안정판, AgentDesk 또는 호환되는 로컬 브리지, AgentDesk 형식의 에이전트 YAML 파일이 필요합니다. Mac 통화에는 기본으로 Claude CLI를 씁니다. 사용할 서비스에 먼저 로그인하세요. `ADK_CONFIG`에는 YAML 파일 경로를, `BRIDGE_HOST`에는 HTTPS를 켠 Tailscale 네트워크에서 쓰는 Mac의 전체 DNS 이름을 지정합니다.
+
+```sh
+cd Bridge
+cargo build --release
+export PATH="$PWD/target/release:$PATH"
+mobile-call-bridge --adk-config "${ADK_CONFIG:?}" --adk-url http://127.0.0.1:8791 \
+  --device-bind 127.0.0.1:8447 --owner-bind 127.0.0.1:18447 \
+  --public-origin "https://${BRIDGE_HOST:?}:8446"
+```
+
+서버를 켜 둔 채 새 터미널을 열고 저장소 최상위 폴더에서 기기용 포트에만 TLS를 설정합니다. 아래 예시는 Tailscale Serve를 씁니다. 소유자용 포트 18447은 Mac 안에서만 접속할 수 있게 두세요. AgentDesk가 토큰을 요구하면 서버를 시작할 때 환경 변수 `MOBILE_CALL_BRIDGE_ADK_TOKEN`으로 전달합니다. 소유자 권한이 필요한 작업은 로그인 명령을 실행한 뒤 AgentDesk 안내에 따라 승인하세요.
+
+```sh
+tailscale serve --bg --https=8446 http://127.0.0.1:8447
+cd Bridge
+./target/release/mobile-call-bridge owner-session login
+```
+
+앱에 `--public-origin`과 같은 HTTPS 주소를 입력하고 페어링을 시작합니다. Mac에서 `./target/release/mobile-call-bridge approve <code>`의 `<code>` 자리에 기기에 표시된 코드를 넣어 실행합니다. `--agents alpha,beta`를 붙이면 지정한 에이전트만 기기에 표시합니다. Mac의 파일과 명령에 대한 권한은 줄지 않습니다. 생략하면 모든 에이전트를 허용합니다. [모바일 API 안내](Docs/MobileAccess.md)
+
+### Mac에서 기기 권한 회수하기
+
+브리지가 켜져 있을 때 Mac에서 아래 명령을 실행합니다. 첫 번째 요청은 연결된 기기 목록을 보여 줍니다. `<grant_version>` 자리에 끊을 기기의 값을 넣으세요. 권한을 회수하면 그 기기의 통화도 끝납니다. 에이전트가 이미 끝낸 작업은 되돌리지 않습니다.
+
+```sh
+owner_api() {
+  printf 'X-Owner-Token: %s\n' "$(cat "$HOME/.local/state/mobile-call-bridge/owner-token")" |
+    curl -fsS -H @- "$@"
+}
+owner_api http://127.0.0.1:18447/api/mobile-owner/v1/grants
+owner_api -X DELETE "http://127.0.0.1:18447/api/mobile-owner/v1/grants/<grant_version>"
+```
+
+브리지를 켤 때 `--state-dir`이나 `--owner-bind`를 바꿨다면 경로와 주소도 맞춰 바꾸세요.
+
+### 기기용 빌드 만들기
+
+본인의 Apple Developer 계정에 기기를 등록하고 앱, 패킷 터널, 위젯, 공유 확장의 서명 프로파일을 준비합니다. 앱, 위젯, 공유 확장이 함께 쓸 App Group도 등록합니다. [go.mod](Route/Engine/go.mod)에 맞는 Go를 설치하고 `rustup target add aarch64-apple-ios`를 실행합니다. ChatGPT와 실시간으로 통화하려면 iOS arm64용 WebRTC가 필요합니다. [기기용 빌드 안내](Docs/DeviceBuild.md)에 따라 의존성과 서명 변수를 준비하고 `xcodegen --spec Tools/device_project.yml --project Tools`로 별도 프로젝트를 만든 뒤 설치하세요. 기기 조작은 같은 안내의 옵션으로 조작 엔진을 빌드해야 켜집니다.
+
+### 화면을 만든 방법
+
+화면은 이 프로젝트의 자체 명세를 바탕으로 SwiftUI로 만들었습니다. [화면 참고 자료](Docs/UIReference.md)를 보세요. 에이전트 아이콘은 MIT 라이선스인 BotAvatarsKit을 씁니다.
+
+Mobile Desk는 독립 프로젝트입니다. OpenAI, Anthropic, Google, Apple, Tailscale과 제휴 관계가 없으며 이들 회사의 보증이나 후원을 받지 않습니다.
+
+[MIT License](LICENSE) · [Third-party notices / 외부 소프트웨어 고지](THIRD_PARTY_NOTICES.md)

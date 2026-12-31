@@ -1,0 +1,140 @@
+import Foundation
+
+@main
+@MainActor
+enum ControlLiveActivityCheck {
+    private struct Failure: Error, CustomStringConvertible {
+        let description: String
+        init(_ description: String) { self.description = description }
+    }
+
+    static func main() async throws {
+        var checks = 0
+        func check(_ passed: Bool, _ name: String) throws {
+            guard passed else { throw Failure(name) }
+            checks += 1
+        }
+
+        try check(ControlActivitySource.voiceCall.displayTitle == "Mobile Desk", "voiceCall title")
+        try check(ControlActivitySource.homeAgent.displayTitle == "집 에이전트", "homeAgent title")
+        try check(ControlActivitySource.voiceCall.symbolName == "hand.tap.fill", "voiceCall icon")
+        try check(ControlActivitySource.homeAgent.symbolName == "house.fill", "homeAgent icon")
+
+        try check(ControlLiveActivityFormatting.maxGoalBytes == 2048, "maxGoalBytes restored to 2048")
+        try check(
+            ControlLiveActivityFormatting.normalizeGoal("  디스코드\n\t채널   찾는 중  ") == "디스코드 채널 찾는 중",
+            "normalizeGoal flattens whitespace"
+        )
+        let longKorean = String(repeating: "가", count: 800)
+        let boundedKorean = ControlLiveActivityFormatting.normalizeGoal(longKorean)
+        try check(boundedKorean.utf8.count <= ControlLiveActivityFormatting.maxGoalBytes, "UTF-8 <= 2048B")
+        try check(boundedKorean.count == 682, "multi-byte Korean preserves grapheme boundaries at 2048B")
+        let longEmoji = String(repeating: "🔍", count: 600)
+        let boundedEmoji = ControlLiveActivityFormatting.normalizeGoal(longEmoji)
+        try check(boundedEmoji.utf8.count <= ControlLiveActivityFormatting.maxGoalBytes, "emoji UTF-8 <= 2048B")
+        try check(boundedEmoji.count == 512, "4-byte emoji count exact at 2048B")
+
+        try check(
+            ControlLiveActivityFormatting.makeCompactGoal(from: "화면 찾는 중") == "화면 찾는 중",
+            "short goal unchanged"
+        )
+        try check(
+            ControlLiveActivityFormatting.makeCompactGoal(from: "디스코드 채널 찾는 중") == "디스코드 채널 찾는 중",
+            "compactGoal does not pre-truncate at 10 chars"
+        )
+        try check(ControlLiveActivityFormatting.makeCompactGoal(from: "   \n  ").isEmpty, "blank compact empty")
+
+        let defaultSnapshot = ControlLiveActivitySnapshot(active: true, goalText: "   \n ")
+        try check(defaultSnapshot.goalText == "화면 조작 중", "blank goal falls back to default")
+        try check(defaultSnapshot.compactGoal == "화면 조작 중", "default compact goal")
+        try check(defaultSnapshot.source == .voiceCall, "default source voiceCall")
+
+        let homeSnapshot = ControlLiveActivitySnapshot(
+            active: true,
+            goalText: "디스코드 채널 찾는 중",
+            source: .homeAgent
+        )
+        try check(homeSnapshot.goalText == "디스코드 채널 찾는 중", "homeAgent goal")
+        try check(homeSnapshot.compactGoal == "디스코드 채널 찾는 중", "homeAgent compact full")
+        try check(homeSnapshot.source == .homeAgent, "homeAgent source")
+
+        let legacyJSON = Data(#"{"active":true,"statusText":"화면 조작 중"}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(ControlLiveActivitySnapshot.self, from: legacyJSON)
+        try check(decodedLegacy.active == true, "legacy active decoded")
+        try check(decodedLegacy.goalText == "화면 조작 중", "legacy statusText mapped to goalText")
+        try check(decodedLegacy.compactGoal == "화면 조작 중", "legacy statusText mapped to compactGoal")
+        try check(decodedLegacy.source == .voiceCall, "legacy source defaults to voiceCall")
+
+        let encodedHome = try JSONEncoder().encode(homeSnapshot)
+        let encodedText = String(decoding: encodedHome, as: UTF8.self)
+        try check(!encodedText.contains("statusText"), "encoded snapshot uses modern keys only")
+        let decodedHome = try JSONDecoder().decode(ControlLiveActivitySnapshot.self, from: encodedHome)
+        try check(decodedHome == homeSnapshot, "modern snapshot round-trips cleanly")
+
+        var delivered = [ControlLiveActivitySnapshot]()
+        var firstGate: CheckedContinuation<Void, Never>?
+        var gateArmed = false
+
+        let coalescer = ControlLiveActivityCoalescer { snapshot in
+            delivered.append(snapshot)
+            if gateArmed {
+                gateArmed = false
+                await withCheckedContinuation { continuation in
+                    firstGate = continuation
+                }
+            }
+        }
+
+        let s1 = ControlLiveActivitySnapshot(active: true, goalText: "화면 조작 중")
+        let s2 = ControlLiveActivitySnapshot(active: true, goalText: "디스코드 채널 찾는 중")
+        let s3 = ControlLiveActivitySnapshot(active: true, goalText: "메시지 입력 중")
+        let s4 = ControlLiveActivitySnapshot(active: true, goalText: "화면 찾는 중")
+
+        coalescer.seed(s1)
+        try check(!coalescer.enqueue(s1), "dedupe seeded snapshot")
+        try check(delivered.isEmpty, "no delivery on dedupe")
+
+        gateArmed = true
+        try check(coalescer.enqueue(s2), "first distinct enqueue accepted")
+        for _ in 0..<20 where firstGate == nil {
+            await Task.yield()
+        }
+        try check(firstGate != nil && delivered == [s2], "first delivery started in-flight")
+        try check(!coalescer.enqueue(s2), "dedupe same snapshot while in-flight")
+        try check(coalescer.enqueue(s3), "intermediate update queued")
+        try check(coalescer.enqueue(s4), "latest update overwrites intermediate")
+        try check(!coalescer.enqueue(s4), "dedupe identical pending update")
+
+        firstGate?.resume()
+        firstGate = nil
+        for _ in 0..<50 where coalescer.isUpdating {
+            await Task.yield()
+        }
+        try check(!coalescer.isUpdating, "coalescer drained")
+        try check(delivered == [s2, s4], "latest-wins dropped intermediate s3")
+        try check(!coalescer.enqueue(s4), "dedupe after delivery")
+
+        gateArmed = true
+        try check(coalescer.enqueue(s3), "start s3 delivery")
+        for _ in 0..<20 where firstGate == nil {
+            await Task.yield()
+        }
+        try check(coalescer.enqueue(s4), "queue s4 while s3 in-flight")
+        try check(coalescer.enqueue(s3), "queue back to s3 while s3 in-flight")
+        firstGate?.resume()
+        firstGate = nil
+        for _ in 0..<50 where coalescer.isUpdating {
+            await Task.yield()
+        }
+        try check(delivered == [s2, s4, s3], "reverting pending back to lastSubmitted avoids duplicate delivery")
+
+        coalescer.reset()
+        try check(coalescer.enqueue(s3), "reset clears dedupe cache")
+        for _ in 0..<50 where coalescer.isUpdating {
+            await Task.yield()
+        }
+        try check(delivered == [s2, s4, s3, s3], "post-reset delivery succeeds")
+
+        print("ControlLiveActivityCheck passed \(checks) checks")
+    }
+}

@@ -1,0 +1,2913 @@
+#if CALL_RUNTIME_CHECK
+import Foundation
+import Observation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(os)
+import os
+#else
+import Synchronization
+#endif
+
+private struct Failure: Error {
+    let scenario: String
+    let line: Int
+}
+
+private final class Keychain: SkydiveKeychainBox {
+    #if canImport(os)
+    private let storage = OSAllocatedUnfairLock(initialState: (data: Data?.none, locked: false))
+    #else
+    private let storage = Mutex((data: Data?.none, locked: false))
+    #endif
+    func read(account: String) throws -> Data? {
+        try storage.withLock {
+            if $0.locked { throw SkydiveAuthError.storage }
+            return $0.data
+        }
+    }
+    func setLocked(_ locked: Bool) { storage.withLock { $0.locked = locked } }
+    func save(_ data: Data, account: String) { storage.withLock { $0.data = data } }
+    func delete(account: String) { storage.withLock { $0.data = nil } }
+}
+
+private struct Peer: SkydivePeerConnection {
+    let devices: Devices
+    let video: Bool
+    let receive: @Sendable (Data) async -> Void
+    let disconnect: @Sendable () async -> Void
+
+    func createAudioOnlyOffer() async throws -> String {
+        await devices.open(self)
+        return "v=0\r\ns=offer\r\n"
+    }
+
+    func applyRemoteAnswer(_ sdp: String) async throws {
+        guard sdp == "v=0\r\ns=answer\r\n" else { throw WebRTCPeerError.negotiationFailed }
+    }
+
+    func sendDataChannelMessage(_ data: Data) async throws {
+        if await devices.failDataChannelSend {
+            throw WebRTCPeerError.negotiationFailed
+        }
+        await devices.sent(data)
+    }
+    func setMicrophoneIsolated(_ isolated: Bool) async { await devices.isolate(isolated) }
+    func close() async { await devices.closed() }
+}
+
+@MainActor
+private final class Capture: ScreenShareSession {
+    var callbacks: ScreenShareCapture.Callbacks?
+    var layout: ScreenVideoLayout?
+    private(set) var stops = 0
+
+    func start(_ callbacks: ScreenShareCapture.Callbacks) async throws -> any ScreenShareSession {
+        self.callbacks = callbacks
+        return self
+    }
+
+    func ready(_ layout: ScreenVideoLayout) {
+        self.layout = layout
+        callbacks?.ready(layout)
+    }
+
+    var timestamps: [ContinuousClock.Instant] = []
+    var currentFrameInfo: ScreenFrameInfo? {
+        guard let layout else { return nil }
+        return .init(layout: layout, capturedAt: timestamps.isEmpty ? .now : timestamps.removeFirst())
+    }
+    private(set) var snapshots = 0
+    func currentJPEG() -> Data? {
+        snapshots += 1
+        return Data([1, 2, 3])
+    }
+    func discardFrames() { layout = nil }
+    func stop() {
+        stops += 1
+        discardFrames()
+        callbacks?.ended(.stopped)
+    }
+}
+
+private final class DeviceEngine: @unchecked Sendable {
+    private let lock = NSLock()
+    private var log = [String]()
+    private var releasedSeeds = 0
+    @MainActor var missingTrust = false
+    var seedCloseCount: Int { lock.withLock { releasedSeeds } }
+    private var requests = [ControlEngineBridge.Request]()
+    private let generation = UUID()
+
+    var events: [String] { lock.withLock { log } }
+    var steps: [Data] { lock.withLock { requests.filter { $0.kind == .runStep }.map(\.input) } }
+
+    private func record(_ event: String) {
+        lock.withLock { log.append(event) }
+    }
+
+    func bind(_ endpoint: ControlRouteEndpoint) throws -> ControlEngineSocket {
+        .init(fd: Int32(endpoint.port), localAddress: { (NetworkPlan.local, endpoint.port + 10) },
+              establish: { _ in }, closeSocket: { [self] in
+                  if endpoint.port == 49152 { lock.withLock { releasedSeeds += 1 } }
+              })
+    }
+
+    @MainActor
+    func ipc(ports: @escaping (UUID) -> TunnelPorts?) -> TunnelIPC {
+        TunnelIPC(ports: ports) { [self] data in
+            let reply = try exchange(JSONDecoder().decode(TunnelCommand.self, from: data))
+            return try JSONEncoder().encode(reply)
+        }
+    }
+
+    @MainActor
+    func tunnel() -> ConnectedTunnel {
+        ConnectedTunnel(bind: bind, discover: discover) { [self] ports in
+            ipc(ports: ports)
+        }
+    }
+
+    private func exchange(_ command: TunnelCommand) throws -> TunnelReply {
+        switch command {
+        case .setMacControlPaused(true):
+            record("pauseMac")
+            return .macControlUpdated
+        case .status:
+            return .status(.init(state: "ready", tailscaleIPs: [], peers: 0, ready: true, armed: false,
+                                 subnetConflict: false, txPackets: 0, rxPackets: 0, reflectedPackets: 0,
+                                 footprint: 0, peakFootprint: 0))
+        case .capabilities:
+            return .capabilities(.init(version: 2, generation: generation, purposes: [.deviceControl],
+                                       supportsDiscovery: true, supportsFollowUp: true))
+        case .reflection(let request):
+            let outcome: TunnelReflectionOutcome
+            switch request.action {
+            case .open(.deviceControl, let ports) where ports == TunnelPorts(client: 49162, service: 49152):
+                record("open")
+                outcome = .applied(purpose: .deviceControl, ports: ports)
+            case .beginDiscovery:
+                record("discover")
+                outcome = .applied(purpose: .deviceControl, ports: nil)
+            case .endDiscovery:
+                record("identified")
+                outcome = .applied(purpose: .deviceControl, ports: nil)
+            case .selectPrimary(let ports) where ports.service == 50000:
+                record("primary")
+                outcome = .applied(purpose: .deviceControl, ports: ports)
+            case .selectFollowUp(50000, _, let ports) where ports.service == 51000:
+                record("followUp")
+                outcome = .applied(purpose: .deviceControl, ports: ports)
+            case .release:
+                record("disarm")
+                outcome = .released
+            default: throw Failure(scenario: "reflection", line: #line)
+            }
+            return .reflection(.init(version: 2, generation: generation, grantID: request.grantID,
+                                     requestID: request.requestID, sequence: request.sequence, outcome: outcome))
+        default: throw Failure(scenario: "tunnel", line: #line)
+        }
+    }
+
+    @MainActor
+    func discover(_ channel: TunnelIPC, _ grant: UUID, _ expiry: ContinuousClock.Instant) async throws -> LiveControlDriver.Connection {
+        if missingTrust { throw ControlTrustError.missing }
+        let id = UUID()
+        try await channel.reflect(.beginDiscovery(discoveryID: id, deadline: expiry), grantID: grant)
+        try await channel.reflect(.endDiscovery(discoveryID: id), grantID: grant)
+        let engine = ControlEngineBridge(version: ControlEngineBridge.abiVersion, start: start)
+        let trust = ControlConnectionTrust(record: .init(bytes: Data([1]), m2Verified: true), store: .init())
+        let session = ControlPairingSession(grant: grant, deadline: expiry)
+        let wire = session.transport(panel: .init(width: 1488, height: 2266, rotation: 270),
+                                     channel: channel, trust: trust, engine: engine, bind: bind)
+        return .init(transport: wire, primaryPort: 50000, trust: trust)
+    }
+
+    private func start(
+        _ request: ControlEngineBridge.Request, _ fd: Int32, _ trust: Data, _ callback: @escaping ControlEngineBridge.Callback
+    ) -> Result<ControlEngineBridge.Handle, ControlEngineBridge.Status> {
+        lock.withLock { requests.append(request) }
+        @Sendable func finish(_ outcome: ControlDeliveryOutcome) {
+            callback(.completed(.init(operationID: request.operationID, stepID: request.stepID, status: .ok,
+                                      delivery: outcome, acceptedCount: outcome == .accepted ? 1 : 0)))
+        }
+        switch request.kind {
+        case .connect:
+            guard fd == 50000, trust == Data([1]) else { return .failure(.invalidRequest) }
+            record("connect")
+            callback(.followUp(operationID: request.operationID, generation: generation, port: 51000))
+        case .observe:
+            let apps = Data(#"[{"bundle_id":"com.apple.mobilesafari","name":"Safari","path":"/Applications/Safari.app"},{"bundle_id":"com.apple.calculator","name":"Calculator","path":"/Applications/Calculator.app"}]"#.utf8)
+            callback(.completed(.init(operationID: request.operationID, stepID: request.stepID, status: .ok,
+                                      delivery: .notSent, acceptedCount: 0, payload: apps)))
+        case .runStep:
+            record("run")
+            finish(.accepted)
+        case .close:
+            record("close")
+            finish(.notSent)
+        }
+        return .success(.init(supply: { [generation] id, port, fd in
+            guard generation == id, port == 51000, fd == 51000 else { return .invalidRequest }
+            finish(.notSent)
+            return .ok
+        }, cancel: {}, release: {}))
+    }
+}
+
+@MainActor
+private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTransport, ControlActionDriver {
+    let keychain = Keychain()
+    lazy var auth = SkydiveAuthStore(keychain: keychain) { [weak self] _ in
+        await MainActor.run { self?.refresh() }
+        return SkydiveAuthSession(accessToken: "renewed", accountID: nil, expiresAt: nil)
+    }
+    var browserCount = 0
+    var exchanges = 0
+    var refreshCount = 0
+    var posts: [Data] = []
+    var postErrors: [Error] = []
+    var peers: [Peer] = []
+    var replies: [Data] = []
+    var failDataChannelSend = false
+    var isolation: [Bool] = []
+    func isolate(_ isolated: Bool) { isolation.append(isolated) }
+    var actions: [ControlStep] = []
+    var delivery = ControlDeliveryOutcome.accepted
+    var policies: [CallAudioRouteMode] = []
+    var deactivated: [CallAudioRouteMode] = []
+    var armed: [UUID] = []
+    var disarmed: [UUID] = []
+    var duringArm: (() async -> Void)?
+    var duringInput: (() async -> Void)?
+    var injectedConnections = 0
+    var micRequests = 0
+    var micAllowed = true
+    var invalidState = false
+    var context: CallRuntime.Context = (
+        CallProfile(systemPrompt: "차분하게", skills: [
+            CallSkill(title: "날씨", steps: "기온 확인", enabled: true),
+            CallSkill(title: "disabled", steps: "skip", enabled: false)
+        ]),
+        [.init(text: "서울", approved: true), .init(text: "private", approved: false)]
+    )
+
+    var noSideEffects: Bool {
+        browserCount == 0 && exchanges == 0 && refreshCount == 0 && posts.isEmpty && peers.isEmpty &&
+            policies.isEmpty && armed.isEmpty && disarmed.isEmpty &&
+            micRequests == 0 && injectedConnections == 0
+    }
+
+    func runtime(
+        live: Bool = true, direct: Bool = false, engine: DeviceEngine? = nil,
+        useAsyncMemories: Bool = false,
+        loadMemories: (@Sendable () async -> [CallInstructionAssembler.MemoryNote]?)? = nil,
+        saveMemory: (@Sendable (MementoNote, String) async throws -> Void)? = nil,
+        recallQuery: (@Sendable (String) async throws -> MementoQueryResult)? = nil,
+        defaults: UserDefaults? = nil,
+        memoryGraceTimeout: Duration = .milliseconds(500),
+        memoryNoticeDuration: Duration = .seconds(6),
+        idleTimeout: Duration = CallIdleMonitor.defaultTimeout,
+        idleGracePeriod: Duration = CallIdleMonitor.defaultGracePeriod,
+        idleSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        idleNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+        isMicrophoneActive: (@MainActor () -> Bool)? = nil,
+        screenShareReconnectDelays: [Duration] = [.seconds(1), .seconds(3)],
+        bridgeSession: @escaping @Sendable () -> any BridgeCallSessionProtocol = { BridgeCallSession() },
+        onSpeak: (@MainActor (String) -> Void)? = nil
+    ) -> CallRuntime {
+        let account = SkydiveAccountClient(tokenProvider: auth) { request in
+            try await self.exchange(request, oauth: false)
+        }
+        let media = CallRuntime.Media(account: account, audio: self) { video, receive, disconnect in
+            Peer(devices: self, video: video, receive: receive, disconnect: disconnect)
+        }
+        let tunnel: any TunnelControlMessenger = engine.map { $0.tunnel() as any TunnelControlMessenger } ?? self
+        let contextLoader: (@Sendable () async throws -> CallRuntime.Context)? = useAsyncMemories
+            ? nil
+            : { @Sendable in await self.context }
+        let profileLoader: @Sendable () throws -> CallProfile = {
+            CallProfile(systemPrompt: "차분하게", skills: [
+                CallSkill(title: "날씨", steps: "기온 확인", enabled: true)
+            ])
+        }
+        let memoryLoader: @Sendable () async -> [CallInstructionAssembler.MemoryNote]? = loadMemories ?? { [] }
+        let memorySaver: @Sendable (MementoNote, String) async throws -> Void = saveMemory ?? { _, _ in }
+        let memoryLookup: @Sendable (String) async throws -> MementoQueryResult = recallQuery ?? { _ in
+            MementoQueryResult(notes: [], filteredSensitiveCount: 0, elapsedMilliseconds: 0)
+        }
+        return CallRuntime(
+            authStore: auth, transport: direct ? self : nil,
+            media: media, keychain: keychain,
+            oauth: SkydiveOAuthClient { request in try await self.exchange(request, oauth: true) },
+            browser: { pkce in
+                self.browserCount += 1
+                let state = self.invalidState ? "wrong" : pkce.state
+                return URL(string: SkydivePKCE.redirect + "?code=fixture&state=" + state)!
+            },
+            microphone: {
+                self.micRequests += 1
+                return self.micAllowed
+            },
+            defaults: defaults,
+            isLiveCallSupported: live, tunnel: tunnel, controlDriver: engine == nil ? self : nil,
+            loadContext: contextLoader,
+            loadProfile: profileLoader,
+            loadMemories: memoryLoader,
+            saveMemory: memorySaver,
+            recallQuery: memoryLookup,
+            memoryGraceTimeout: memoryGraceTimeout,
+            memoryNoticeDuration: memoryNoticeDuration,
+            idleTimeout: idleTimeout,
+            idleGracePeriod: idleGracePeriod,
+            idleSleep: idleSleep,
+            idleNow: idleNow,
+            isMicrophoneActive: isMicrophoneActive,
+            screenShareReconnectDelays: screenShareReconnectDelays,
+            bridgeCallSessionFactory: bridgeSession,
+            bridgeAudioActivator: self,
+            onBridgeSpeak: onSpeak
+        )
+    }
+
+    func exchange(_ request: URLRequest, oauth: Bool) throws -> (Data, URLResponse) {
+        guard let url = request.url, let body = request.httpBody, request.httpMethod == "POST",
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
+        else { throw SkydiveAccountError.invalidRequest }
+        if oauth {
+            guard url.path == "/oauth/token", String(decoding: body, as: UTF8.self).contains("code_verifier=")
+            else { throw SkydiveOAuthError.invalidResponse }
+            exchanges += 1
+            return (Data(#"{"access_token":"fixture","refresh_token":"saved","expires_in":3600}"#.utf8), response)
+        }
+        guard url.path == "/realtime/sd" else { throw SkydiveAccountError.invalidRequest }
+        if !postErrors.isEmpty {
+            throw postErrors.removeFirst()
+        }
+        posts.append(body)
+        return (Data(#"{"transport":{"sdp":"v=0\r\ns=answer\r\n"}}"#.utf8), response)
+    }
+
+    func refresh() { refreshCount += 1 }
+    func open(_ peer: Peer) { peers.append(peer) }
+    func sent(_ data: Data) { replies.append(data) }
+    var closeCount = 0
+    func closed() { closeCount += 1 }
+    func execute(_ step: ControlStep, stepID: UUID, screenRevision: Int, deadline: ContinuousClock.Instant) async -> ControlStepDelivery {
+        actions.append(step)
+        await duringInput?()
+        return .init(stepID: stepID, outcome: delivery, reason: nil)
+    }
+    func activate(policy: CallAudioPolicy) async throws { policies.append(policy.routeMode) }
+    func deactivate(policy: CallAudioPolicy) async { deactivated.append(policy.routeMode) }
+    func arm(grantID: UUID, expiresAt: ContinuousClock.Instant) async throws {
+        armed.append(grantID)
+        await duringArm?()
+    }
+    func disarm(grantID: UUID) async { disarmed.append(grantID) }
+    func connect(request: CallStartRequest, connectionID: Int) async throws { injectedConnections += 1 }
+    func disconnect(connectionID: Int) async {}
+}
+
+@MainActor
+private final class FreefallVoice: DictationBackend {
+    final class Session: DictationBackendSession {
+        func finish() {}
+        func cancel() {}
+    }
+    nonisolated let kind = DictationBackendKind.custom
+    var emit: (@MainActor (DictationEvent) -> Void)?
+    var spoken = [String]()
+    var requests = 0
+    var revoked = false
+    var release: CheckedContinuation<Void, Never>?
+
+    func start(configuration: DictationBackendConfiguration,
+               onEvent: @escaping @MainActor (DictationEvent) -> Void,
+               onAutoFinish: @escaping @MainActor () -> Void) -> any DictationBackendSession {
+        emit = onEvent
+        return Session()
+    }
+
+    func respond(_ request: URLRequest) async throws -> FreefallHTTPResponse {
+        if request.url?.path == "/.well-known/openid-configuration" {
+            let origin = "https:" + "/" + "/auth.openai.com"
+            let metadata = ["issuer": origin, "revocation_endpoint": origin + "/revoke"]
+            return .init(status: 200, data: try JSONEncoder().encode(metadata))
+        }
+        if request.url?.path == "/revoke" {
+            let body = String(decoding: request.httpBody!, as: UTF8.self)
+            revoked = request.httpMethod == "POST" && body.contains("token=mock") &&
+                body.contains("token_type_hint=refresh_token") && body.contains("client_id=fixture")
+            return .init(status: 503, data: Data())
+        }
+        precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer mock")
+        if request.url?.path == "/v1/models" {
+            return .init(status: 200, data: Data(#"{"models":[{"slug":"mock","visibility":"list"}]}"#.utf8))
+        }
+        precondition(request.url?.path == "/v1/responses")
+        let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+        precondition(body["model"] as? String == "mock" && body["stream"] as? Bool == true)
+        let input = body["input"] as! [[String: Any]]
+        let content = input[0]["content"] as! [[String: String]]
+        let message = content[0]["text"]!
+        precondition(message.contains("late approved") && !message.contains("unapproved note"))
+        precondition(content[1]["image_url"] == "data:image/jpeg;base64,AQID")
+        requests += 1
+        let commands: String
+        switch requests {
+        case 1: commands = #"{"type":"goal","text":"Open home"},{"type":"key","name":"home"}"#
+        case 2: commands = #"{"type":"answer","text":"Done"}"#
+        case 3:
+            await withCheckedContinuation { release = $0 }
+            commands = #"{"type":"key","name":"home"}"#
+        default: throw FreefallError.invalidResponse
+        }
+        let part = ["type": "output_text", "text": "{\"commands\":[\(commands)]}"]
+        let item: [String: Any] = ["type": "message", "content": [part]]
+        let response: [String: Any] = ["status": "completed", "output": [item]]
+        let data = try JSONSerialization.data(withJSONObject: ["type": "response.completed", "response": response])
+        return .init(status: 200, data: Data("data: ".utf8) + data + Data("\n\n".utf8))
+    }
+}
+
+@main
+@MainActor
+private enum CallRuntimeCheck {
+    private static var count = 0
+
+    private static func check(_ condition: Bool, _ scenario: String, line: Int = #line) throws {
+        guard condition else { throw Failure(scenario: scenario, line: line) }
+        count += 1
+    }
+
+    static func main() async throws {
+        try await freefall()
+        try await revocationTimeout()
+        try await preview()
+        try await authAndMedia()
+        try await control()
+        try await catalog()
+        try await screenControl()
+        try await upgrade()
+        try await commands()
+        try await nonBlockingMemento()
+        try await proactiveAutoRemember()
+        try await onDemandRecall()
+        try await injectedMemoriesTracking()
+        try await liveControlDriverDDI()
+        try await idleAutoHangup()
+        try await questionWaitsForOwner()
+        try await notificationTextReply()
+        #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+        try await synthetic()
+        #endif
+        try await failures()
+        print("CallRuntimeCheck passed \(count) scenarios")
+    }
+
+    private static func freefall() async throws {
+        let devices = Devices()
+        let voice = FreefallVoice()
+        let capture = Capture()
+        let gate = MemoryGate()
+        let box = Keychain()
+        let credentials = FreefallCredentials(box: box)
+        let runtime = CallRuntime(authStore: devices.auth, transport: devices, keychain: devices.keychain,
+                                  screenShareCapture: capture.start, isLiveCallSupported: true,
+                                  tunnel: devices, controlDriver: devices, loadProfile: { CallProfile() },
+                                  loadMemories: { await gate.wait() }, memoryGraceTimeout: .zero,
+                                  screenShareReconnectDelays: [.milliseconds(10)], dictationBackend: voice, bridgeAudioActivator: devices,
+                                  onBridgeSpeak: { voice.spoken.append($0) }, freefallCredentials: credentials,
+                                  freefallSend: { try await voice.respond($0) })
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        box.setLocked(true)
+        do {
+            try await runtime.restoreAccount()
+            throw Failure(scenario: "locked Freefall Keychain", line: #line)
+        } catch SkydiveAuthError.storage {}
+        try check(!runtime.restoredAccount, "locked Keychain allows restore retry")
+        box.setLocked(false)
+        try credentials.save(.init(clientID: "fixture", subject: "mock", access: "mock",
+                                   refresh: "mock", expiresAt: .distantFuture))
+        try await runtime.restoreAccount()
+        try check(!runtime.isSignedIn, "Freefall tokens do not sign Skydive in")
+        runtime.updateCallAISelection(.init(chatGPTMode: .freefall))
+        try check(runtime.isSignedIn, "Freefall credentials restored")
+        try await runtime.startCall()
+        capture.ready(ScreenVideoLayout(screenWidth: 1024, screenHeight: 768)!)
+        try await eventually("Freefall dictation") { voice.emit != nil }
+        try check(runtime.canControl && !runtime.isPCAgentCallActive && devices.injectedConnections == 0,
+                  "Freefall uses local control without a PC or WebRTC")
+        await gate.waitUntilStarted()
+        await gate.resolve([.init(text: "late approved", approved: true), .init(text: "unapproved note", approved: false)])
+        try await eventually("Freefall late memories") { runtime.injectedMemoryState == .loaded(1) }
+        let stale = ContinuousClock.now
+        capture.timestamps = [stale, stale, stale]
+        voice.emit?(.final("go home"))
+        try await eventually("Freefall response") { !voice.spoken.isEmpty }
+        try check(voice.spoken == ["Done"] && runtime.liveActivityText == "Open home", "goal and TTS")
+        try check(capture.snapshots == 2 && devices.actions == [.home], "capture, control, recapture")
+        try check(capture.timestamps.isEmpty, "Freefall waits past stale frames before encoding")
+        let cutoff = ContinuousClock.now
+        capture.timestamps = [cutoff, cutoff + .seconds(1)]
+        let fresh = try await capture.snapshot(after: cutoff)
+        try check(fresh.info.capturedAt > cutoff && capture.timestamps.isEmpty, "equal timestamps are stale")
+        capture.timestamps = [cutoff]
+        let fallback = try await capture.snapshot(after: cutoff, timeout: .zero)
+        try check(fallback.info.capturedAt == cutoff, "static screen returns latest frame at deadline")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        voice.emit?(.final("open settings"))
+        try await eventually("delayed SSE") { voice.release != nil }
+        voice.emit?(.partial("그만해"))
+        try await eventually("voice stop") { runtime.activeBridgeCall?.hasActiveTurn == false }
+        voice.emit?(.final("그만해"))
+        voice.release?.resume()
+        voice.release = nil
+        try check(await runtime.sendText("stop"), "stop is local")
+        try check(voice.requests == 3 && devices.actions == [.home] && runtime.hasSession, "late commands discarded")
+        runtime.updateCallAISelection(.init(chatGPTMode: .skydive))
+        let firstID = runtime.connectionID!
+        voice.emit = nil
+        await runtime.interrupted(connectionID: firstID, routeLost: false)
+        try check(runtime.isSignedIn, "Freefall reconnect uses active account")
+        try await eventually("Freefall dictation resumes after selector change") {
+            runtime.connectionID != firstID && runtime.activeBridgeCall?.freefall != nil && voice.emit != nil
+        }
+        guard case .completed = await runtime.execute(.home) else { throw Failure(scenario: "resumed control", line: #line) }
+        await runtime.stopControl()
+        try check(!runtime.canControl && runtime.hasSession && devices.disarmed == devices.armed, "stop releases Freefall control")
+        try await runtime.signOut()
+        try check(capture.stops == 1 && devices.deactivated.count == 2 && !runtime.hasSession, "Freefall teardown")
+        try check(voice.revoked, "mid-call sign-out attempts Freefall revocation despite selector change")
+        try check(!runtime.isSignedIn && (try? credentials.load()) == nil, "Freefall sign-out clears credentials")
+    }
+
+    private static func revocationTimeout() async throws {
+        let english = "Ended the call because Mac connection couldn't be verified."
+        for (language, notice, reconnect) in [
+            ("ko", "맥과 연결을 확인하지 못해 통화를 마칩니다", false),
+            ("en", english, false),
+            ("en", english, true)
+        ] {
+            let suite = UUID().uuidString
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.set(language, forKey: "language")
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+            defer {
+                defaults.removePersistentDomain(forName: suite)
+                try? FileManager.default.removeItem(at: dir)
+            }
+            let store = BridgeLocalStore(directory: dir)
+            try await store.update {
+                $0.bridgeURL = "https://bridge.example.test"
+                $0.grantVersion = "grant"
+            }
+            let devices = Devices()
+            var deletes = 0
+            var audioReleased = false
+            let client = BridgeClient(store: store, keyStore: InMemoryBridgeKeyStore(), transport: { request in
+                let body = #"{"call_id":"one","agent_id":"alpha","status":"active"}"#
+                let status = await MainActor.run {
+                    if request.httpMethod == "POST" { return 201 }
+                    deletes += 1
+                    audioReleased = !devices.policies.isEmpty && devices.deactivated == devices.policies
+                    return 503
+                }
+                return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status,
+                                                         httpVersion: nil, headerFields: nil)!)
+            })
+            let (bytes, output) = AsyncThrowingStream<UInt8, Error>.makeStream()
+            #if canImport(os)
+            let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+            #else
+            let clock = Mutex(ContinuousClock.now)
+            #endif
+            var opens = 0
+            var recoverNext = false
+            var spoken = [String]()
+            let runtime = devices.runtime(defaults: defaults, bridgeSession: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(5), now: { clock.withLock { $0 } }) { _ in
+                    let status = await MainActor.run {
+                        opens += 1
+                        if recoverNext {
+                            recoverNext = false
+                            return 200
+                        }
+                        return reconnect && opens > 1 ? 503 : 200
+                    }
+                    return (status, bytes)
+                }
+            }, onSpeak: { spoken.append($0) })
+            runtime.enteredForeground()
+            runtime.screenUnlocked()
+            runtime.setPCBridgeStatus(.reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha")]))
+            runtime.updateCallAISelection(.init(backend: .pcAgent, pcAgentID: "alpha"))
+            try await runtime.startCall()
+            try check(runtime.isPCAgentCallActive, "PC call before timeout")
+            if reconnect {
+                output.finish()
+                try await eventually("persistent SSE outage") { opens >= 3 }
+                clock.withLock { $0 += .seconds(599) }
+                recoverNext = true
+                let previous = opens
+                try await eventually("recovery and another outage") { opens >= previous + 3 }
+                try check(runtime.isPCAgentCallActive && spoken.isEmpty, "call survives 599 seconds of 503")
+                clock.withLock { $0 += .seconds(599) }
+                let afterRecovery = opens
+                try await eventually("new deadline after recovery") { opens > afterRecovery }
+                try check(runtime.isPCAgentCallActive && spoken.isEmpty, "successful SSE resets 503 deadline")
+                clock.withLock { $0 += .seconds(1) }
+            } else {
+                let event = #"data: {"reason":"revocation_check_timeout"}"#
+                for byte in ("id: 1\nevent: stopped\n" + event + "\n\n").utf8 { output.yield(byte) }
+            }
+            try await eventually("timeout notice") { !spoken.isEmpty }
+            try check(runtime.setupNotice == notice && runtime.inkText == notice, "visible timeout reason")
+            try check(spoken == [notice] && runtime.spokenInkText == notice, "spoken timeout reason")
+            try check(!runtime.hasSession && runtime.state == .ended(.remoteEnded) && runtime.canStart,
+                      "ready for another call")
+            try await runtime.startCall()
+            try check(runtime.isPCAgentCallActive && runtime.setupNotice == nil && runtime.inkText == nil, "dial after timeout")
+            let stop = Task { await runtime.stop() }
+            defer { stop.cancel() }
+            try await eventually("hang up without waiting for 503 retries") {
+                deletes > 0 && !runtime.stopping && !runtime.hasSession
+            }
+            await stop.value
+            try check(audioReleased && deletes == 1, "audio released before single DELETE")
+            try check(runtime.state == .ended(.ownerStop) && runtime.canStart, "503 does not block redial")
+            try await runtime.startCall()
+            try check(runtime.isPCAgentCallActive, "dial after failed DELETE")
+            await runtime.stop()
+            output.finish()
+        }
+    }
+
+    private static func preview() async throws {
+        let d = Devices()
+        let runtime = d.runtime(live: CallRuntime.webRTCLinked)
+        try check(d.noSideEffects, "initialization does not open browser, microphone, transport or VPN")
+        try await runtime.restoreAccount()
+        try await runtime.refreshSummary()
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try check(d.noSideEffects && !runtime.isSignedIn, "local preview only")
+        #if !canImport(WebRTC)
+        try check(!runtime.isLiveCallSupported && !runtime.canStart, "unlinked preview")
+        try await runtime.signIn()
+        do {
+            try await runtime.startCall()
+            throw Failure(scenario: "unlinked dial", line: #line)
+        } catch CallRuntime.Failure.unavailable {}
+        try check(d.posts.isEmpty && d.micRequests == 0, "sign-in cannot enable absent WebRTC")
+        #endif
+        let saved = Devices()
+        try await saved.auth.signIn(session: .init(
+            accessToken: "expired", refreshToken: "saved", accountID: nil, expiresAt: .distantPast
+        ))
+        let restored = saved.runtime(direct: true)
+        try await restored.restoreAccount()
+        try check(restored.isSignedIn && saved.noSideEffects, "restore expired local session without refresh")
+        try await restored.startCall()
+        try check(saved.refreshCount == 1 && saved.injectedConnections == 1, "refresh only on dial")
+        try await restored.signOut()
+        try check(!restored.isSignedIn && restored.state == .ended(.ownerStop) && saved.keychain.read(account: "session") == nil,
+                  "logout stops call and erases keychain")
+    }
+
+    private static func authAndMedia() async throws {
+        let d = Devices()
+        let runtime = d.runtime()
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        do {
+            try await runtime.startCall()
+            throw Failure(scenario: "anonymous call", line: #line)
+        } catch SkydiveAuthError.unauthorized {}
+        try check(d.noSideEffects && runtime.state == .idle, "anonymous dial rejected")
+        try await runtime.signIn()
+        try check(d.browserCount == 1 && d.exchanges == 1 && runtime.canStart && d.posts.isEmpty,
+                  "explicit PKCE login without dialing")
+        try await runtime.refreshSummary()
+        let expected = try CallContextLoader.remainingBudgetBytes(
+            baseRules: CallRuntime.baseRules, profile: d.context.profile, memories: d.context.memories
+        )
+        try check(runtime.summary?.remainingBudgetBytes == expected && runtime.summary?.skills == 1 &&
+                  runtime.summary?.memories == 1 && runtime.summary?.hasPrompt == true, "12 KiB instruction budget")
+        #if canImport(os)
+        let changed = OSAllocatedUnfairLock(initialState: false)
+        #else
+        let changed = Mutex(false)
+        #endif
+        withObservationTracking {
+            _ = runtime.state
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        try await runtime.startCall()
+        guard case .live(let live) = runtime.state, let first = d.peers.first, let post = d.posts.first,
+              let firstID = runtime.connectionID else { throw Failure(scenario: "live call", line: #line) }
+        try check(changed.withLock { $0 } && d.posts.count == 1 && d.policies == [.a2dpMediaCoexistence] &&
+                  d.armed.isEmpty && !runtime.canControl, "observable live audio without control")
+        let payload = String(decoding: post, as: UTF8.self)
+        try check(payload.contains("기온 확인") && payload.contains("서울") && !payload.contains("private") &&
+                  !payload.contains("disabled") && live.request.packet.instructions.utf8.count + expected == 12288,
+                  "sent packet matches displayed budget")
+        await first.receive(Data(#"{"type":"turn.completed"}"#.utf8))
+        guard case .live(let next) = runtime.state else { throw Failure(scenario: "turn", line: #line) }
+        try check(next.turn == live.turn + 1, "channel events reach coordinator")
+        await first.receive(Data(#"{"type":"computer.confirm","id":"ask","summary":"Continue?"}"#.utf8))
+        try await eventually("no screen") { d.replies.count == 1 }
+        try check(!runtime.canControl && runtime.ownerConsent == nil && d.armed.isEmpty,
+                  "audio-only call has no control")
+        runtime.updateCallAISelection(.init(chatGPTMode: .freefall))
+        try check(runtime.isSignedIn, "Skydive keeps its active account when selection changes")
+        await first.disconnect()
+        guard case .reconnecting(_, 0) = runtime.state else { throw Failure(scenario: "ICE failure", line: #line) }
+        try check(runtime.connectionID == nil && d.posts.count == 1 && d.deactivated == d.policies,
+                  "ICE failure tears down media and waits for owner")
+        try await runtime.startCall(audioMode: .bluetoothHandsFree, resume: true)
+        try check(runtime.connectionID != nil && runtime.connectionID != firstID && d.policies.last == .bluetoothHandsFree,
+                  "owner resume applies current HFP policy")
+        runtime.updateCallAISelection(.init(chatGPTMode: .skydive))
+        await first.disconnect()
+        try check(runtime.connectionID != nil && d.posts.count == 2, "stale ICE event ignored")
+        await runtime.stop()
+        try check(runtime.state == .ended(.ownerStop) && d.deactivated == d.policies, "stop releases matching audio policy")
+    }
+
+    private static func control() async throws {
+        let d = Devices()
+        let runtime = d.runtime()
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.signIn()
+        try await runtime.startCall()
+        try check(d.armed.isEmpty, "no route before screen sharing")
+        try check(!runtime.canControl, "voice only")
+        try await runtime.startCall(computerVideoSize: (400, 800))
+        guard case .completed = await runtime.execute(.tap(x: 0.3, y: 0.5)), let grant = d.armed.first else {
+            throw Failure(scenario: "immediate input", line: #line)
+        }
+        try check(runtime.ownerConsent == nil && d.actions.count == 1, "no startup question")
+        await runtime.screenLocked()
+        try check(!runtime.canControl && d.disarmed == [grant] && !runtime.hasSession &&
+                  runtime.state == .ended(.ownerStop) && runtime.connectionID == nil &&
+                  d.deactivated == d.policies && d.closeCount == 2, "lock ends voice and control")
+        runtime.screenUnlocked()
+        try check(!runtime.canControl && !runtime.hasSession, "unlock cannot resume")
+    }
+
+    private static func eventually(_ name: String, _ done: () -> Bool) async throws {
+        let limit = ContinuousClock.now + .seconds(2)
+        while !done() {
+            guard ContinuousClock.now < limit else { throw Failure(scenario: name, line: #line) }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    private static func catalog() async throws {
+        let installed: [InstalledAppEntry] = [
+            .init(bundleID: "com.apple.calculator", name: "Calculator", path: ""),
+            .init(bundleID: "com.apple.mobilesafari", name: "Safari", path: ""),
+            .init(bundleID: "com.apple.mobilenotes", name: "Notes", path: ""),
+            .init(bundleID: "com.apple.mobilecal", name: "Calendar", path: ""),
+            .init(bundleID: "com.apple.reminders", name: "Reminders", path: ""),
+            .init(bundleID: "com.apple.Maps", name: "Maps", path: ""),
+            .init(bundleID: "com.apple.Preferences", name: "Settings", path: ""),
+            .init(bundleID: "org.example.notion", name: "Notion", path: ""),
+            .init(bundleID: "org.example.MobileDesk", name: "Mobile Desk", path: "")
+        ]
+        let catalog = ControlAppCatalog(ownBundleID: "org.example.MobileDesk", installedApps: installed)
+        for (english, korean, bundle) in [
+            ("Calculator", "계산기", "com.apple.calculator"), ("Safari", "사파리", "com.apple.mobilesafari"),
+            ("Notes", "메모", "com.apple.mobilenotes"), ("Calendar", "캘린더", "com.apple.mobilecal"),
+            ("Reminders", "미리 알림", "com.apple.reminders"), ("Maps", "지도", "com.apple.Maps"),
+            ("Settings", "설정", "com.apple.Preferences"), ("Notion", "notion", "org.example.notion"),
+            ("Mobile Desk", "모바일 데스크", "org.example.MobileDesk")
+        ] {
+            try check(catalog.bundleID(for: english.uppercased()) == bundle &&
+                      catalog.bundleID(for: korean) == bundle, english)
+        }
+        try check(catalog.bundleID(for: "자체 앱") == catalog.ownBundleID && catalog.bundleID(for: "Unknown") == nil,
+                  "self and missing app")
+    }
+
+    private static func screenControl() async throws {
+        let devices = Devices()
+        let engine = DeviceEngine()
+        let runtime = devices.runtime(engine: engine)
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.signIn()
+        try await runtime.startCall()
+        let cancelled = Capture()
+        await runtime.startScreenShare(capture: cancelled.start)
+        cancelled.callbacks?.ended(.cancelled)
+        try check(cancelled.stops == 1 && runtime.screenShareError == .cancelled && runtime.hasSession,
+                  "picker cancellation keeps voice")
+        let capture = Capture()
+        await runtime.startScreenShare(capture: capture.start)
+        guard var layout = ScreenVideoLayout(screenWidth: 2048, screenHeight: 1536) else {
+            throw Failure(scenario: "layout", line: #line)
+        }
+        cancelled.ready(layout)
+        try check(runtime.screenSharePending && devices.peers.count == 1, "wait for current selection")
+        capture.ready(layout)
+        try await eventually("screen connected") { devices.peers.count == 2 && !runtime.connecting }
+        guard case .live(let live) = runtime.state, let peer = devices.peers.last else {
+            throw Failure(scenario: "screen upgrade", line: #line)
+        }
+        try check(runtime.isScreenSharing && devices.peers.map(\.video) == [false, true] &&
+                  live.request.packet.instructions.contains("1536x1152"), "screen offer after ready")
+        layout.contentRect(forScreenWidth: 1536, height: 2048)
+        let frame = ScreenFrameInfo(layout: layout, capturedAt: .now)
+        let buffer = ScreenFrameBuffer<ScreenFrameInfo> { capture.callbacks?.sent($0) }
+        buffer.capture(frame, at: frame.capturedAt)
+        buffer.sendIfDue()
+        func send(_ id: String, _ command: [String: Any]) async throws {
+            let update: [String: Any] = ["op": "ready", "command_id": id, "command": command]
+            await peer.receive(try JSONSerialization.data(withJSONObject: ["type": "computer.commands", "updates": [update]]))
+        }
+        func reply(_ count: Int, _ success: Bool) async throws {
+            try await eventually("response") { devices.replies.count == count }
+            let body = try JSONSerialization.jsonObject(with: devices.replies[count - 1]) as? [String: Any]
+            let results = body?["results"] as? [[String: Any]]
+            try check(results?.first?["status"] as? String == (success ? "succeeded" : "failed"), "reply")
+        }
+        try await send("first", ["type": "computer.inspect"])
+        try await reply(1, true)
+        try await send("move", ["type": "computer.move", "x": 640, "y": 480])
+        try await reply(2, true)
+        try check(runtime.ownerConsent == nil && engine.events.isEmpty, "inspect without tunnel")
+        try await send("bar", ["type": "computer.click", "x": 100, "y": 576])
+        try await reply(3, false)
+        try check(engine.steps.isEmpty, "letterbox rejected")
+        try await send("old", ["type": "computer.click", "x": 552, "y": 576, "input_video_capture_ntp_ms": frame.ntpMilliseconds - 1])
+        try await reply(4, true)
+        try await send("home", ["type": "computer.press", "name": "home"])
+        try await reply(5, true)
+        let prepared = ["open", "discover", "identified", "primary", "connect", "followUp", "run", "run"]
+        try check(engine.events == prepared, "prepare once then run twice")
+        let input = try JSONSerialization.jsonObject(with: engine.steps[0]) as? [String: Any]
+        let step = input?["step"] as? [String: Any]
+        try check(step?["x"] as? Double == 0.25 && step?["y"] as? Double == 0.5, "rotated frame mapping")
+        await runtime.stopControl()
+        try check(!engine.events.dropFirst(prepared.count).contains("pauseMac"),
+                  "internal stopControl (used by hangup) must not pause the Mac relay")
+        await runtime.stopControlAndPauseMac()
+        let stopped = engine.events
+        try check(stopped.filter { $0 != "pauseMac" } == prepared + ["close", "disarm"] && runtime.isScreenSharing,
+                  "revoke closes before release")
+        try check(stopped.dropFirst(prepared.count).contains("pauseMac") && !runtime.macControlPauseFailed,
+                  "explicit stopControlAndPauseMac also pauses the Mac relay")
+        try await send("launch", ["type": "computer.text", "text": "[[mobiledesk:open_app:사파리]]"])
+        try await reply(6, false)
+        try check(engine.events == stopped, "stop remains in force")
+        capture.callbacks?.ended(.outputTimeout)
+        try await eventually("capture timeout") { !runtime.hasSession && !runtime.stopping }
+        try check(runtime.screenShareError == .outputTimeout && !runtime.isScreenSharing && capture.stops == 1 &&
+                  engine.events == stopped && runtime.ownerConsent == nil, "end clears engine")
+        let next = Capture()
+        final class Flag { var value = true }
+        let interactiveNow = Flag()
+        await runtime.startScreenShare(canInteract: { interactiveNow.value }, capture: next.start)
+        interactiveNow.value = false
+        next.ready(layout)
+        try await eventually("direct screen call while inactive") { runtime.hasSession && !runtime.connecting }
+        engine.missingTrust = true
+        let denied = await runtime.execute(.home)
+        guard case .blocked(.trustRejected, let report) = denied else {
+            throw Failure(scenario: "missing trust", line: #line)
+        }
+        try check(report.lastDelivery?.outcome == .notSent && engine.events.suffix(2) == ["open", "disarm"] &&
+                  runtime.canControl && engine.seedCloseCount == 2, "failed setup releases seed")
+        engine.missingTrust = false
+        guard case .completed = await runtime.execute(.home) else { throw Failure(scenario: "reconnect", line: #line) }
+        try check(engine.events.suffix(2) == ["followUp", "run"], "next action reconnects")
+        await runtime.screenLocked()
+        try check(!runtime.hasSession && !runtime.isScreenSharing && next.stops == 1, "lock stops capture once")
+        runtime.screenUnlocked()
+        let last = Capture()
+        await runtime.startScreenShare(capture: last.start)
+        last.ready(layout)
+        await runtime.stopScreenShare()
+        try check(!runtime.isScreenSharing && last.stops == 1 && !runtime.hasSession, "stop before dialing")
+
+        let dropDevices = Devices()
+        let dropRuntime = dropDevices.runtime(screenShareReconnectDelays: [.milliseconds(20), .milliseconds(20)])
+        dropRuntime.enteredForeground()
+        dropRuntime.screenUnlocked()
+        try await dropRuntime.signIn()
+        let dropCap = Capture()
+        await dropRuntime.startScreenShare(capture: dropCap.start)
+        dropCap.ready(layout)
+        try await eventually("drop test live") { dropRuntime.hasSession && !dropRuntime.connecting && dropRuntime.isScreenSharing }
+        guard let dropPeer = dropDevices.peers.last else { throw Failure(scenario: "drop peer", line: #line) }
+        dropDevices.postErrors = [URLError(.notConnectedToInternet), URLError(.notConnectedToInternet)]
+        await dropPeer.disconnect()
+        guard case .reconnecting = dropRuntime.state else { throw Failure(scenario: "drop reconnecting", line: #line) }
+        try check(dropRuntime.isScreenSharing && dropCap.stops == 0, "reconnecting keeps screen share alive")
+        try await eventually("drop gave up and cleared screen share") {
+            dropRuntime.state == .ended(.connectionFailed) && !dropRuntime.isScreenSharing && dropCap.stops == 1
+        }
+        try check(!dropRuntime.hasSession && dropRuntime.screenShareError == .captureFailed,
+                  "ended after reconnect give-up stops screen share and mic")
+
+        let recoverDevices = Devices()
+        let recoverRuntime = recoverDevices.runtime(screenShareReconnectDelays: [.milliseconds(20), .milliseconds(20)])
+        recoverRuntime.enteredForeground()
+        recoverRuntime.screenUnlocked()
+        try await recoverRuntime.signIn()
+        let recoverCap = Capture()
+        await recoverRuntime.startScreenShare(capture: recoverCap.start)
+        recoverCap.ready(layout)
+        try await eventually("recover test live") { recoverRuntime.hasSession && !recoverRuntime.connecting && recoverRuntime.isScreenSharing }
+        guard let recPeer = recoverDevices.peers.last else { throw Failure(scenario: "recover peer", line: #line) }
+        await recPeer.disconnect()
+        try check(recoverRuntime.isScreenSharing && recoverCap.stops == 0, "screen share stays active while reconnecting")
+        try await eventually("auto-reconnect recovered live call") {
+            if case .live = recoverRuntime.state, recoverDevices.peers.count == 2 { return true }
+            return false
+        }
+        try check(recoverRuntime.isScreenSharing && recoverCap.stops == 0, "recovered call keeps screen share without re-prompt")
+        await recoverRuntime.stop()
+        try check(!recoverRuntime.isScreenSharing && recoverCap.stops == 1, "owner stop ends recovered screen share")
+    }
+
+    private static func upgrade() async throws {
+        let d = Devices()
+        let runtime = d.runtime()
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.signIn()
+        try await runtime.startCall()
+        let old = runtime.connectionID
+        let voice = d.peers[0]
+        await voice.receive(Data(#"{"type":"memory.update","update":{"update_id":"u1","base_revision":0}}"#.utf8))
+        try await runtime.startCall(computerVideoSize: (640, 960))
+        guard let post = d.posts.last, let body = try JSONSerialization.jsonObject(with: post) as? [String: Any],
+              let session = body["session"] as? [String: Any],
+              let snapshot = session["state_snapshot"] as? [String: Any] else {
+            throw Failure(scenario: "upgrade snapshot", line: #line)
+        }
+        try check(old != runtime.connectionID && d.peers.map(\.video) == [false, true] && d.posts.count == 2 &&
+                  session["computer"] != nil && session["history"] != nil && snapshot["revision"] as? Int == 1,
+                  "fresh peer, retained history and computer request")
+        await voice.disconnect()
+        try check(runtime.connectionID != nil && d.armed.isEmpty, "old disconnect ignored after upgrade")
+        await runtime.stop()
+    }
+
+    private static func commands() async throws {
+        let d = Devices()
+        let runtime = d.runtime()
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.signIn()
+        try await runtime.startCall(computerVideoSize: (400, 800))
+        guard let peer = d.peers.first, let connection = runtime.connectionID,
+              let layout = ScreenVideoLayout(screenWidth: 400, screenHeight: 800),
+              case .live(let live) = runtime.state else { throw Failure(scenario: "video call", line: #line) }
+        try check(live.request.packet.instructions.contains("송출 영상 크기: 400x800") &&
+                  String(decoding: d.posts[0], as: UTF8.self).contains("computer"), "opt-in offer")
+        func send(_ id: String, _ kind: String, _ fields: [String: Any] = [:]) async throws {
+            var command = fields
+            command["type"] = "computer." + kind
+            let update: [String: Any] = ["op": "ready", "command_id": id, "command": command]
+            await peer.receive(try JSONSerialization.data(withJSONObject: ["type": "computer.commands", "updates": [update]]))
+        }
+        func result(_ id: String, _ success: Bool, count: Int = 1) async throws {
+            func replies() -> [[String: Any]] {
+                d.replies.compactMap { data in
+                    guard let outer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          outer["type"] as? String == "computer.command.results",
+                          let values = outer["results"] as? [[String: Any]],
+                          let item = values.first, item["command_id"] as? String == id else { return nil }
+                    return item
+                }
+            }
+            try await eventually(id) { replies().count == count }
+            try check(replies().allSatisfy { $0["status"] as? String == (success ? "succeeded" : "failed") }, id)
+        }
+        runtime.computerFrameSent(connectionID: connection, layout: layout, capturedAt: .now, ntpMilliseconds: 0)
+        try await send("first", "click", ["x": 200, "y": 400])
+        try await result("first", true)
+        try check(runtime.ownerConsent == nil && d.actions == [.tap(x: 0.5, y: 0.5)], "immediate tap")
+        await runtime.enteredBackground()
+        try await send("ask", "text", ["text": "[[mobiledesk:ask:10,000원 결제할까요?]]"])
+        try await eventually("background question") { runtime.ownerConsent != nil }
+        guard let first = runtime.ownerConsent else { throw Failure(scenario: "question", line: #line) }
+        try check(first.text == "10,000원 결제할까요?", "exact question")
+        try await send("pending", "press", ["key": "home"])
+        await peer.receive(Data(#"{"type":"turn.completed"}"#.utf8))
+        try check(d.actions.count == 1 && runtime.ownerConsent?.id == first.id, "queue while waiting")
+        runtime.respond(to: first.id, allow: true)
+        try await result("ask", true)
+        try await result("pending", true)
+        try check(d.actions == [.tap(x: 0.5, y: 0.5), .home], "approved step follows answer")
+        runtime.enteredForeground()
+        try await send("deny", "confirm", ["summary": "이대로 보낼까요?"])
+        try await eventually("question") { runtime.ownerConsent != nil }
+        runtime.respond(to: first.id, allow: true)
+        guard let next = runtime.ownerConsent, next.text == "이대로 보낼까요?" else {
+            throw Failure(scenario: "stale answer", line: #line)
+        }
+        runtime.respond(to: next.id, allow: false)
+        try await result("deny", false)
+        try await send("new", "text", ["text": "다음 작업"])
+        try await result("new", true)
+        try check(d.actions.last == .typeText(text: "다음 작업", field: "focused") && d.armed.count == 1, "reuse")
+        try await send("cancel", "confirm", ["prompt": "계속할까요?"])
+        try await eventually("cancel") { runtime.ownerConsent != nil }
+        try await send("cancel-now", "confirm.cancel")
+        try await result("cancel", false)
+        try await result("cancel-now", true)
+        try await send("q", "confirm", ["prompt": "계속할까요?"])
+        try await eventually("stop") { runtime.ownerConsent != nil }
+        await runtime.stopControl()
+        try await result("q", false)
+        try check(runtime.ownerConsent == nil && !runtime.canControl && d.disarmed == d.armed, "stop clears")
+        await runtime.stop()
+        try await runtime.startCall(computerVideoSize: (400, 800))
+        guard let last = d.peers.last else { throw Failure(scenario: "last", line: #line) }
+        guard case .completed = await runtime.execute(.home) else { throw Failure(scenario: "route", line: #line) }
+        await last.receive(Data(#"{"type":"computer.confirm","id":"end","question":"통화 종료?"}"#.utf8))
+        try await eventually("end") { runtime.ownerConsent != nil }
+        await runtime.stop()
+        try await result("end", false)
+        try check(runtime.ownerConsent == nil, "call ended")
+    }
+
+    private actor MemoryGate {
+        private var continuation: CheckedContinuation<[CallInstructionAssembler.MemoryNote], Never>?
+        private var startedContinuation: CheckedContinuation<Void, Never>?
+        private var started = false
+        private(set) var cancelled = false
+
+        func wait() async -> [CallInstructionAssembler.MemoryNote] {
+            started = true
+            startedContinuation?.resume()
+            startedContinuation = nil
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    self.continuation = continuation
+                }
+            } onCancel: {
+                Task { await self.cancel() }
+            }
+        }
+
+        func waitUntilStarted() async {
+            if started { return }
+            await withCheckedContinuation { startedContinuation = $0 }
+        }
+
+        func resolve(_ notes: [CallInstructionAssembler.MemoryNote]) {
+            continuation?.resume(returning: notes)
+            continuation = nil
+        }
+
+        func cancel() {
+            cancelled = true
+            continuation?.resume(returning: [])
+            continuation = nil
+        }
+    }
+
+    private static func nonBlockingMemento() async throws {
+        func textInputs(in replies: [Data]) -> [String] {
+            replies.compactMap { data in
+                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      obj["type"] as? String == "input.text.append",
+                      let text = obj["text"] as? String else { return nil }
+                return text
+            }
+        }
+
+        let summaryGate = MemoryGate()
+        let dSummary = Devices()
+        let summaryRuntime = dSummary.runtime(
+            useAsyncMemories: true,
+            loadMemories: { await summaryGate.wait() },
+            memoryGraceTimeout: .milliseconds(50)
+        )
+        summaryRuntime.enteredForeground()
+        summaryRuntime.screenUnlocked()
+        try await summaryRuntime.signIn()
+        let refreshStart = ContinuousClock.now
+        try await summaryRuntime.refreshSummary()
+        try check(ContinuousClock.now - refreshStart < .milliseconds(200) &&
+                  summaryRuntime.summary != nil && summaryRuntime.canStart &&
+                  summaryRuntime.summary?.memories == 0,
+                  "refreshSummary publishes local summary immediately without waiting for slow Memento")
+        await summaryGate.waitUntilStarted()
+        await summaryGate.resolve([.init(text: "캐시된 기억", approved: true)])
+        try await eventually("summary updated with fetched memory count") {
+            summaryRuntime.summary?.memories == 1
+        }
+        let cachedStart = ContinuousClock.now
+        try await summaryRuntime.startCall()
+        try check(ContinuousClock.now - cachedStart < .milliseconds(200), "cached memories dial with zero wait")
+        guard let cachedPost = dSummary.posts.first, let cachedPeer = dSummary.peers.first else {
+            throw Failure(scenario: "cached call", line: #line)
+        }
+        try check(String(decoding: cachedPost, as: UTF8.self).contains("캐시된 기억"),
+                  "cached memories placed directly in session.context")
+        await cachedPeer.receive(Data(#"{"type":"session.created"}"#.utf8))
+        try await Task.sleep(for: .milliseconds(20))
+        try check(textInputs(in: dSummary.replies).isEmpty, "cached call needs no input.text.append")
+        await summaryRuntime.stop()
+
+        let gate = MemoryGate()
+        let savedLock = NSLock()
+        let savedNotes = Box<[(note: MementoNote, origin: String)]>([])
+        let d = Devices()
+        let runtime = d.runtime(
+            useAsyncMemories: true,
+            loadMemories: { await gate.wait() },
+            saveMemory: { note, origin in
+                savedLock.withLock { savedNotes.value.append((note, origin)) }
+            },
+            memoryGraceTimeout: .milliseconds(50)
+        )
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.signIn()
+
+        let start = ContinuousClock.now
+        try await runtime.startCall()
+        let elapsed = ContinuousClock.now - start
+        try check(elapsed < .seconds(1), "slow Memento does not block startCall")
+        guard let peer = d.peers.first, let post = d.posts.first else {
+            throw Failure(scenario: "async call start", line: #line)
+        }
+        let initialPayload = String(decoding: post, as: UTF8.self)
+        try check(initialPayload.contains("차분하게") && initialPayload.contains("[[mobiledesk:remember:주제|내용]]"),
+                  "local profile and remember rule sent immediately")
+
+        await gate.waitUntilStarted()
+        await peer.receive(Data(#"{"type":"session.created"}"#.utf8))
+        try check(d.replies.isEmpty, "no memory text sent before Memento resolves")
+
+        await gate.resolve([
+            .init(text: "커피는 아메리카노 선호", approved: true),
+            .init(text: "미승인 메모", approved: false),
+            .init(text: "서울 거주", approved: true)
+        ])
+        try await eventually("memory injected after session.created") {
+            !textInputs(in: d.replies).isEmpty
+        }
+        let texts = textInputs(in: d.replies)
+        try check(texts.count == 1 &&
+                  texts[0].hasPrefix(CallRuntime.lateMemoryPrefix) &&
+                  texts[0].contains("대답하지 말고 참고 사실로만 활용") &&
+                  texts[0].contains("커피는 아메리카노 선호") &&
+                  texts[0].contains("서울 거주") &&
+                  !texts[0].contains("미승인 메모"), "late memories injected over data channel with non-reply prefix")
+
+        let rememberCmd: [String: Any] = [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "rem-ok", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember:선호|차는 보리차 선호]]"
+                ]],
+                ["op": "ready", "command_id": "rem-secret", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember:보안|비밀번호는 1234]]"
+                ]]
+            ]
+        ]
+        await peer.receive(try JSONSerialization.data(withJSONObject: rememberCmd))
+        func commandStatus(_ id: String) -> String? {
+            for data in d.replies {
+                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      obj["type"] as? String == "computer.command.results",
+                      let list = obj["results"] as? [[String: Any]] else { continue }
+                if let item = list.first(where: { $0["command_id"] as? String == id }) {
+                    return item["status"] as? String
+                }
+            }
+            return nil
+        }
+        try await eventually("remember results") {
+            commandStatus("rem-ok") != nil && commandStatus("rem-secret") != nil
+        }
+        try check(commandStatus("rem-ok") == "succeeded" && commandStatus("rem-secret") == "failed",
+                  "audio-only remember succeeds for normal note and rejects sensitive note")
+        let captured = savedLock.withLock { savedNotes.value }
+        try check(captured.count == 1 && captured[0].note.topic == "선호" &&
+                  captured[0].note.content == "차는 보리차 선호" &&
+                  captured[0].origin == "user_stated" &&
+                  runtime.memoryNotice == "기억했어요 · 선호",
+                  "only non-sensitive note reached Memento with user_stated origin")
+        await runtime.stop()
+
+        let dFast = Devices()
+        let fastRuntime = dFast.runtime(
+            useAsyncMemories: true,
+            loadMemories: { [.init(text: "빠른 기억", approved: true)] },
+            memoryGraceTimeout: .milliseconds(500)
+        )
+        fastRuntime.enteredForeground()
+        fastRuntime.screenUnlocked()
+        try await fastRuntime.signIn()
+        try await fastRuntime.startCall()
+        guard let fastPost = dFast.posts.first, let fastPeer = dFast.peers.first else {
+            throw Failure(scenario: "fast peer", line: #line)
+        }
+        try check(String(decoding: fastPost, as: UTF8.self).contains("빠른 기억"),
+                  "fast Memento within grace window included directly in session.context")
+        await fastPeer.receive(Data(#"{"type":"session.created"}"#.utf8))
+        try await Task.sleep(for: .milliseconds(20))
+        try check(textInputs(in: dFast.replies).isEmpty, "fast Memento needs no input.text.append")
+        await fastRuntime.stop()
+
+        let bufferGate = MemoryGate()
+        let d2 = Devices()
+        let bufferedRuntime = d2.runtime(
+            useAsyncMemories: true,
+            loadMemories: { await bufferGate.wait() },
+            memoryGraceTimeout: .milliseconds(30)
+        )
+        bufferedRuntime.enteredForeground()
+        bufferedRuntime.screenUnlocked()
+        try await bufferedRuntime.signIn()
+        try await bufferedRuntime.startCall()
+        guard let peer2 = d2.peers.first else { throw Failure(scenario: "buffered peer", line: #line) }
+        await bufferGate.waitUntilStarted()
+        await bufferGate.resolve([.init(text: "선도착 기억", approved: true)])
+        try await Task.sleep(for: .milliseconds(20))
+        try check(textInputs(in: d2.replies).isEmpty, "late memories arriving before session.created wait for session.created")
+        await peer2.receive(Data(#"{"type":"session.created"}"#.utf8))
+        try await eventually("buffered memory flushed on session.created") {
+            textInputs(in: d2.replies).contains {
+                $0.hasPrefix(CallRuntime.lateMemoryPrefix) && $0.contains("선도착 기억")
+            }
+        }
+        await bufferedRuntime.stop()
+
+        let stallingGate = MemoryGate()
+        let d3 = Devices()
+        let stallingRuntime = d3.runtime(
+            useAsyncMemories: true,
+            loadMemories: { await stallingGate.wait() },
+            memoryGraceTimeout: .milliseconds(50)
+        )
+        stallingRuntime.enteredForeground()
+        stallingRuntime.screenUnlocked()
+        try await stallingRuntime.signIn()
+        let stallStart = ContinuousClock.now
+        try await stallingRuntime.startCall()
+        try check(ContinuousClock.now - stallStart < .seconds(1), "stalling Memento never blocks startCall")
+        await stallingGate.waitUntilStarted()
+        await stallingRuntime.stop()
+        let cancelLimit = ContinuousClock.now + .seconds(2)
+        while !(await stallingGate.cancelled) {
+            guard ContinuousClock.now < cancelLimit else {
+                throw Failure(scenario: "stalling fetch cancelled on stop", line: #line)
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+
+        let largeNotes = (1...25).map {
+            CallInstructionAssembler.MemoryNote(text: "기억 \($0): " + String(repeating: "가나다", count: 80), approved: true)
+        }
+        let chunks = CallRuntime.memoryInjectionChunks(largeNotes)
+        try check(chunks.count > 1 && chunks.allSatisfy {
+            $0.hasPrefix(CallRuntime.lateMemoryPrefix) && $0.utf8.count <= 3_800
+        }, "memory injection chunks stay within 3800 UTF-8 bytes")
+    }
+
+    private actor SaveGate {
+        private var continuation: CheckedContinuation<Void, Error>?
+        private var startedContinuation: CheckedContinuation<Void, Never>?
+        private var started = false
+        private(set) var calls = 0
+        private(set) var cancelled = false
+
+        func wait() async throws {
+            calls += 1
+            started = true
+            startedContinuation?.resume()
+            startedContinuation = nil
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    self.continuation = continuation
+                }
+            } onCancel: {
+                Task { await self.cancel() }
+            }
+        }
+
+        func waitUntilStarted() async {
+            if started { return }
+            await withCheckedContinuation { startedContinuation = $0 }
+        }
+
+        func succeed() {
+            continuation?.resume()
+            continuation = nil
+        }
+
+        func fail(_ error: Error) {
+            continuation?.resume(throwing: error)
+            continuation = nil
+        }
+
+        func cancel() {
+            cancelled = true
+            continuation?.resume(throwing: CancellationError())
+            continuation = nil
+        }
+    }
+
+    private static func proactiveAutoRemember() async throws {
+        func commandStatus(_ id: String, in replies: [Data]) -> String? {
+            for data in replies {
+                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      obj["type"] as? String == "computer.command.results",
+                      let list = obj["results"] as? [[String: Any]] else { continue }
+                if let item = list.first(where: { $0["command_id"] as? String == id }) {
+                    return item["status"] as? String
+                }
+            }
+            return nil
+        }
+
+        let savedLock = NSLock()
+        let savedRecords = Box<[(note: MementoNote, origin: String)]>([])
+        let stallGate = SaveGate()
+        let shouldStall = Box<Bool>(false)
+        let shouldFail = Box<Bool>(false)
+
+        let d = Devices()
+        d.context = (
+            CallProfile(systemPrompt: "차분하게", skills: []),
+            [
+                .init(text: "서울 거주", approved: true),
+                .init(text: "자주 연락함", approved: true, topic: "엄마"),
+                .init(text: "미승인 메모", approved: false)
+            ]
+        )
+        let runtime = d.runtime(
+            saveMemory: { note, origin in
+                if savedLock.withLock({ shouldStall.value }) {
+                    try await stallGate.wait()
+                }
+                if savedLock.withLock({ shouldFail.value }) {
+                    throw MementoError.unavailable
+                }
+                savedLock.withLock { savedRecords.value.append((note, origin)) }
+            }
+        )
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.signIn()
+        try await runtime.startCall(computerVideoSize: (400, 800))
+        guard let peer = d.peers.first, let connID = runtime.connectionID,
+              let layout = ScreenVideoLayout(screenWidth: 400, screenHeight: 800) else {
+            throw Failure(scenario: "auto remember screen call", line: #line)
+        }
+        runtime.computerFrameSent(connectionID: connID, layout: layout, capturedAt: .now, ntpMilliseconds: 0)
+
+        let originBatch: [String: Any] = [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "exp-1", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember:음료|녹차를 좋아함]]"
+                ]],
+                ["op": "ready", "command_id": "auto-1", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:앱|메신저는 카카오톡 사용]]"
+                ]]
+            ]
+        ]
+        await peer.receive(try JSONSerialization.data(withJSONObject: originBatch))
+        try await eventually("origin batch results") {
+            commandStatus("exp-1", in: d.replies) != nil && commandStatus("auto-1", in: d.replies) != nil
+        }
+        try await eventually("origin batch saved") {
+            savedLock.withLock { savedRecords.value.count } == 2
+        }
+        let records1 = savedLock.withLock { savedRecords.value }
+        try check(commandStatus("exp-1", in: d.replies) == "succeeded" &&
+                  commandStatus("auto-1", in: d.replies) == "succeeded",
+                  "explicit and auto remember both succeed")
+        try check(records1[0].origin == "user_stated" && records1[0].note.topic == "음료" &&
+                  records1[1].origin == "agent_inferred" && records1[1].note.topic == "앱" &&
+                  records1[1].note.content == "메신저는 카카오톡 사용",
+                  "explicit uses user_stated and auto uses agent_inferred")
+        try check(runtime.memoryNotice == "기억했어요 · 앱" && runtime.inkText == nil,
+                  "auto remember sets one-line notice without showInk or TTS")
+
+        let dedupBatch: [String: Any] = [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "dup-loaded", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:지역|  서울   거주  ]]"
+                ]],
+                ["op": "ready", "command_id": "dup-topic-same", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:엄마|자주   연락함]]"
+                ]],
+                ["op": "ready", "command_id": "diff-topic-same-content", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:동생|자주 연락함]]"
+                ]],
+                ["op": "ready", "command_id": "dup-saved", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:앱|메신저는   카카오톡 사용]]"
+                ]],
+                ["op": "ready", "command_id": "explicit-resave", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember:음료|녹차를   좋아함]]"
+                ]],
+                ["op": "ready", "command_id": "sens-auto", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:계정|내 비밀번호는 1234]]"
+                ]]
+            ]
+        ]
+        await peer.receive(try JSONSerialization.data(withJSONObject: dedupBatch))
+        try await eventually("dedup and explicit resave batch") {
+            commandStatus("sens-auto", in: d.replies) != nil &&
+            savedLock.withLock { savedRecords.value.count } == 4
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        let afterDedup = savedLock.withLock { savedRecords.value }
+        try check(commandStatus("dup-loaded", in: d.replies) == "succeeded" &&
+                  commandStatus("dup-topic-same", in: d.replies) == "succeeded" &&
+                  commandStatus("diff-topic-same-content", in: d.replies) == "succeeded" &&
+                  commandStatus("dup-saved", in: d.replies) == "succeeded" &&
+                  commandStatus("explicit-resave", in: d.replies) == "succeeded" &&
+                  commandStatus("sens-auto", in: d.replies) == "failed",
+                  "topic-aware dedup distinguishes topics, explicit remember never blocked, sensitive fails")
+        try check(afterDedup.count == 4 &&
+                  afterDedup.contains(where: { $0.origin == "agent_inferred" && $0.note.topic == "동생" && $0.note.content == "자주 연락함" }) &&
+                  afterDedup.filter({ $0.origin == "user_stated" && $0.note.topic == "음료" }).count == 2 &&
+                  runtime.inkText == nil,
+                  "different topic saves independently and explicit remember always writes")
+
+        savedLock.withLock { shouldFail.value = true }
+        let noticeBeforeFail = runtime.memoryNotice
+        let failBatch: [String: Any] = [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "auto-fail", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:실패|저장 실패 테스트]]"
+                ]],
+                ["op": "ready", "command_id": "click-after-fail", "command": [
+                    "type": "computer.click", "x": 200, "y": 400
+                ]]
+            ]
+        ]
+        await peer.receive(try JSONSerialization.data(withJSONObject: failBatch))
+        try await eventually("click after failed auto-save") {
+            commandStatus("click-after-fail", in: d.replies) != nil
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        try check(commandStatus("auto-fail", in: d.replies) == "succeeded" &&
+                  commandStatus("click-after-fail", in: d.replies) == "succeeded" &&
+                  runtime.hasSession && runtime.canControl &&
+                  d.actions == [.tap(x: 0.5, y: 0.5)] &&
+                  runtime.memoryNotice == noticeBeforeFail &&
+                  savedLock.withLock { savedRecords.value.count } == 4,
+                  "background failure does not disrupt call, control, or show false notice")
+        savedLock.withLock { shouldFail.value = false }
+
+        savedLock.withLock { shouldStall.value = true }
+        let batchStart = ContinuousClock.now
+        let slowBatch: [String: Any] = [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "auto-slow-1", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:절차|사파리에서 날씨 확인]]"
+                ]],
+                ["op": "ready", "command_id": "auto-slow-dup", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:절차|사파리에서   날씨 확인]]"
+                ]],
+                ["op": "ready", "command_id": "click-during-slow", "command": [
+                    "type": "computer.click", "x": 200, "y": 400
+                ]]
+            ]
+        ]
+        await peer.receive(try JSONSerialization.data(withJSONObject: slowBatch))
+        try await eventually("click completes immediately while Memento stalls") {
+            commandStatus("click-during-slow", in: d.replies) != nil
+        }
+        let batchElapsed = ContinuousClock.now - batchStart
+        try check(batchElapsed < .milliseconds(250) &&
+                  commandStatus("auto-slow-1", in: d.replies) == "succeeded" &&
+                  commandStatus("auto-slow-dup", in: d.replies) == "succeeded" &&
+                  commandStatus("click-during-slow", in: d.replies) == "succeeded" &&
+                  d.actions.count == 2 &&
+                  runtime.memoryNotice == noticeBeforeFail &&
+                  runtime.inkText == nil,
+                  "stalling Memento server causes zero delay to subsequent click and deduplicates in-flight auto-save")
+        await stallGate.waitUntilStarted()
+        try check(await stallGate.calls == 1, "in-flight duplicate skipped before network call")
+        await stallGate.succeed()
+        try await eventually("slow auto-save shows notice on completion") {
+            runtime.memoryNotice == "기억했어요 · 절차"
+        }
+        try check(savedLock.withLock { savedRecords.value.count } == 5 && runtime.inkText == nil,
+                  "slow auto-save updates notice after network success without speech")
+        savedLock.withLock { shouldStall.value = false }
+
+        await runtime.stopControl()
+        let postStopBatch: [String: Any] = [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "auto-post-stop", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:연락처|엄마에게 자주 전화함]]"
+                ]],
+                ["op": "ready", "command_id": "click-post-stop", "command": [
+                    "type": "computer.click", "x": 200, "y": 400
+                ]]
+            ]
+        ]
+        await peer.receive(try JSONSerialization.data(withJSONObject: postStopBatch))
+        try await eventually("post-stop auto-save") {
+            commandStatus("click-post-stop", in: d.replies) != nil &&
+            runtime.memoryNotice == "기억했어요 · 연락처"
+        }
+        try check(commandStatus("auto-post-stop", in: d.replies) == "succeeded" &&
+                  commandStatus("click-post-stop", in: d.replies) == "failed" &&
+                  savedLock.withLock { savedRecords.value.count } == 6,
+                  "auto-save still works after stopControl while click fails")
+
+        await runtime.stop()
+        try check(runtime.memoryNotice == nil, "memoryNotice cleared on call end")
+
+        let hangupGate = SaveGate()
+        let hangupWrites = Box<[(note: MementoNote, origin: String)]>([])
+        let dHangup = Devices()
+        let hangupRuntime = dHangup.runtime(
+            saveMemory: { note, origin in
+                try await hangupGate.wait()
+                savedLock.withLock { hangupWrites.value.append((note, origin)) }
+            }
+        )
+        hangupRuntime.enteredForeground()
+        hangupRuntime.screenUnlocked()
+        try await hangupRuntime.signIn()
+        try await hangupRuntime.startCall()
+        guard let hangupPeer = dHangup.peers.first else { throw Failure(scenario: "hangup peer", line: #line) }
+        let hangupBatch: [String: Any] = [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "auto-before-hangup", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:마무리|통화 종료 직전 자동 저장]]"
+                ]],
+                ["op": "ready", "command_id": "hangup-now", "command": [
+                    "type": "computer.hangup"
+                ]]
+            ]
+        ]
+        await hangupPeer.receive(try JSONSerialization.data(withJSONObject: hangupBatch))
+        await hangupGate.waitUntilStarted()
+        try await eventually("hangup ends call while auto-save stays in flight") {
+            !hangupRuntime.hasSession
+        }
+        let hangupCancelled = await hangupGate.cancelled
+        try check(!hangupCancelled && hangupRuntime.memoryNotice == nil,
+                  "hangup does not cancel in-flight auto-save")
+        try await hangupRuntime.startCall()
+        await hangupGate.succeed()
+        try await eventually("in-flight auto-save completes after hangup") {
+            savedLock.withLock { hangupWrites.value.count } == 1
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        try check(hangupRuntime.memoryNotice == nil,
+                  "completed write from previous call never shows memoryNotice on newer call")
+        await hangupRuntime.stop()
+
+        let lockGate = SaveGate()
+        let lockWrites = Box<Int>(0)
+        let dLock = Devices()
+        let lockRuntime = dLock.runtime(
+            saveMemory: { _, _ in
+                try await lockGate.wait()
+                savedLock.withLock { lockWrites.value += 1 }
+            }
+        )
+        lockRuntime.enteredForeground()
+        lockRuntime.screenUnlocked()
+        try await lockRuntime.signIn()
+        try await lockRuntime.startCall()
+        guard let lockPeer = dLock.peers.first else { throw Failure(scenario: "lock peer", line: #line) }
+        await lockPeer.receive(try JSONSerialization.data(withJSONObject: [
+            "type": "computer.commands",
+            "updates": [["op": "ready", "command_id": "auto-before-lock", "command": [
+                "type": "computer.text", "text": "[[mobiledesk:remember_auto:잠금|화면 잠금 직전 자동 저장]]"
+            ]]]
+        ]))
+        await lockGate.waitUntilStarted()
+        await lockRuntime.screenLocked()
+        let lockCancelled = await lockGate.cancelled
+        try check(!lockRuntime.hasSession && !lockCancelled,
+                  "screenLocked does not cancel in-flight auto-save")
+        await lockGate.succeed()
+        try await eventually("in-flight auto-save completes after screenLocked") {
+            savedLock.withLock { lockWrites.value } == 1
+        }
+        try check(lockRuntime.memoryNotice == nil, "no stale notice after screenLocked")
+
+        let inflightGate1 = SaveGate()
+        let inflightGate2 = SaveGate()
+        let inflightWrites = Box<[(note: MementoNote, origin: String)]>([])
+        let dInflight = Devices()
+        let inflightRuntime = dInflight.runtime(
+            saveMemory: { note, origin in
+                if note.content == "아침에 산책함" {
+                    try await inflightGate1.wait()
+                } else if note.content == "저녁에 독서함" && origin == "agent_inferred" {
+                    try await inflightGate2.wait()
+                }
+                savedLock.withLock { inflightWrites.value.append((note, origin)) }
+            }
+        )
+        inflightRuntime.enteredForeground()
+        inflightRuntime.screenUnlocked()
+        try await inflightRuntime.signIn()
+        try await inflightRuntime.startCall()
+        guard let inflightPeer = dInflight.peers.first else { throw Failure(scenario: "inflight peer", line: #line) }
+        await inflightPeer.receive(try JSONSerialization.data(withJSONObject: [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "inflight-auto-1", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:습관|아침에 산책함]]"
+                ]],
+                ["op": "ready", "command_id": "inflight-exp-1", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember:습관|아침에 산책함]]"
+                ]]
+            ]
+        ]))
+        await inflightGate1.waitUntilStarted()
+        try await Task.sleep(for: .milliseconds(25))
+        try check(await inflightGate1.calls == 1 && commandStatus("inflight-exp-1", in: dInflight.replies) == nil,
+                  "explicit remember awaits identical in-flight auto-save instead of duplicating")
+        await inflightGate1.succeed()
+        try await eventually("explicit remember finishes when awaited auto-save succeeds") {
+            commandStatus("inflight-exp-1", in: dInflight.replies) == "succeeded"
+        }
+        try check(savedLock.withLock { inflightWrites.value.count } == 1 &&
+                  inflightRuntime.memoryNotice == "기억했어요 · 습관",
+                  "coalesced auto-save + explicit remember performs exactly one write")
+
+        await inflightPeer.receive(try JSONSerialization.data(withJSONObject: [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "inflight-auto-2", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:독서|저녁에 독서함]]"
+                ]],
+                ["op": "ready", "command_id": "inflight-exp-2", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember:독서|저녁에 독서함]]"
+                ]]
+            ]
+        ]))
+        await inflightGate2.waitUntilStarted()
+        await inflightGate2.fail(MementoError.unavailable)
+        try await eventually("explicit remember falls back when awaited auto-save fails") {
+            commandStatus("inflight-exp-2", in: dInflight.replies) == "succeeded"
+        }
+        let fallbackWrites = savedLock.withLock { inflightWrites.value }
+        try check(fallbackWrites.count == 2 &&
+                  fallbackWrites[1].origin == "user_stated" &&
+                  fallbackWrites[1].note.content == "저녁에 독서함" &&
+                  inflightRuntime.memoryNotice == "기억했어요 · 독서",
+                  "explicit remember saves with user_stated when awaited auto-save fails")
+        await inflightRuntime.stop()
+
+        let fetchAttempt = Box<Int>(0)
+        let dFetchFail = Devices()
+        let fetchFailRuntime = dFetchFail.runtime(
+            useAsyncMemories: true,
+            loadMemories: {
+                let n = savedLock.withLock {
+                    fetchAttempt.value += 1
+                    return fetchAttempt.value
+                }
+                if n == 1 { return nil }
+                return [
+                    .init(text: "기존 기억 하나", approved: true, topic: "기존"),
+                    .init(text: "기존 기억 둘", approved: true, topic: "기존"),
+                    .init(text: "실패 중 저장한 기억", approved: true, topic: "신규")
+                ]
+            },
+            saveMemory: { _, _ in },
+            memoryGraceTimeout: .milliseconds(500)
+        )
+        fetchFailRuntime.enteredForeground()
+        fetchFailRuntime.screenUnlocked()
+        try await fetchFailRuntime.signIn()
+        try await fetchFailRuntime.startCall()
+        guard let failPeer1 = dFetchFail.peers.first else { throw Failure(scenario: "fetch fail peer", line: #line) }
+        await failPeer1.receive(try JSONSerialization.data(withJSONObject: [
+            "type": "computer.commands",
+            "updates": [["op": "ready", "command_id": "save-after-fetch-fail", "command": [
+                "type": "computer.text", "text": "[[mobiledesk:remember_auto:신규|실패 중 저장한 기억]]"
+            ]]]
+        ]))
+        try await eventually("save succeeds after failed initial fetch") {
+            fetchFailRuntime.memoryNotice == "기억했어요 · 신규"
+        }
+        await fetchFailRuntime.stop()
+        try await fetchFailRuntime.startCall()
+        guard dFetchFail.posts.count == 2 else { throw Failure(scenario: "second call post", line: #line) }
+        let secondCallPayload = String(decoding: dFetchFail.posts[1], as: UTF8.self)
+        try check(savedLock.withLock { fetchAttempt.value } == 2 &&
+                  secondCallPayload.contains("기존 기억 하나") &&
+                  secondCallPayload.contains("기존 기억 둘") &&
+                  secondCallPayload.contains("실패 중 저장한 기억"),
+                  "failed fetch plus auto-save does not poison cache or hide prior memories on next call")
+        await fetchFailRuntime.stop()
+
+        let lateGate = MemoryGate()
+        let lateWrites = Box<Int>(0)
+        let dLate = Devices()
+        let lateRuntime = dLate.runtime(
+            useAsyncMemories: true,
+            loadMemories: { await lateGate.wait() },
+            saveMemory: { _, _ in
+                savedLock.withLock { lateWrites.value += 1 }
+            },
+            memoryGraceTimeout: .milliseconds(30),
+            memoryNoticeDuration: .milliseconds(60)
+        )
+        lateRuntime.enteredForeground()
+        lateRuntime.screenUnlocked()
+        try await lateRuntime.signIn()
+        try await lateRuntime.startCall()
+        guard let latePeer = dLate.peers.first else { throw Failure(scenario: "late peer", line: #line) }
+        await lateGate.waitUntilStarted()
+        await latePeer.receive(Data(#"{"type":"session.created"}"#.utf8))
+        await lateGate.resolve([.init(text: "Coffee: Americano", approved: true, topic: "음료")])
+        try await eventually("late memory injected") {
+            dLate.replies.contains {
+                String(decoding: $0, as: UTF8.self).contains("Coffee: Americano")
+            }
+        }
+        let lateDedup: [String: Any] = [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "late-dup", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:음료|  coffee:   americano  ]]"
+                ]],
+                ["op": "ready", "command_id": "late-new", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:remember_auto:취미|주말에 등산함]]"
+                ]]
+            ]
+        ]
+        await latePeer.receive(try JSONSerialization.data(withJSONObject: lateDedup))
+        try await eventually("late audio-only auto-save") {
+            lateRuntime.memoryNotice == "기억했어요 · 취미"
+        }
+        try check(commandStatus("late-dup", in: dLate.replies) == "succeeded" &&
+                  commandStatus("late-new", in: dLate.replies) == "succeeded" &&
+                  savedLock.withLock { lateWrites.value } == 1 &&
+                  lateRuntime.inkText == nil,
+                  "background-synced memory deduplicates case-insensitively and audio-only auto-save works")
+        try await eventually("memoryNotice auto-clears after duration") {
+            lateRuntime.memoryNotice == nil
+        }
+        await lateRuntime.stop()
+    }
+
+    private actor RecallGate {
+        private var continuation: CheckedContinuation<[MementoNote], Error>?
+        private var startedContinuation: CheckedContinuation<Void, Never>?
+        private var started = false
+        private(set) var cancelled = false
+
+        func wait() async throws -> [MementoNote] {
+            started = true
+            startedContinuation?.resume()
+            startedContinuation = nil
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    self.continuation = continuation
+                }
+            } onCancel: {
+                Task { await self.cancel() }
+            }
+        }
+
+        func waitUntilStarted() async {
+            if started { return }
+            await withCheckedContinuation { startedContinuation = $0 }
+        }
+
+        func resolve(_ notes: [MementoNote]) {
+            continuation?.resume(returning: notes)
+            continuation = nil
+        }
+
+        func cancel() {
+            cancelled = true
+            continuation?.resume(throwing: CancellationError())
+            continuation = nil
+        }
+    }
+
+    private static func onDemandRecall() async throws {
+        func textInputs(in replies: [Data]) -> [String] {
+            replies.compactMap { data in
+                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      obj["type"] as? String == "input.text.append",
+                      let text = obj["text"] as? String else { return nil }
+                return text
+            }
+        }
+        func commandStatus(_ id: String, in replies: [Data]) -> String? {
+            for data in replies {
+                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      obj["type"] as? String == "computer.command.results",
+                      let list = obj["results"] as? [[String: Any]] else { continue }
+                if let item = list.first(where: { $0["command_id"] as? String == id }) {
+                    return item["status"] as? String
+                }
+            }
+            return nil
+        }
+
+        let slowGate = RecallGate()
+        let lock = NSLock()
+        let queries = Box<[String]>([])
+        let d = Devices()
+        let runtime = d.runtime(
+            recallQuery: { query in
+                lock.withLock { queries.value.append(query) }
+                switch query {
+                case "가족 취향":
+                    let notes = try await slowGate.wait()
+                    let safe = notes.filter { !MementoClient.containsSensitiveData($0.topic + "\n" + $0.content) }
+                    return MementoQueryResult(
+                        notes: safe,
+                        filteredSensitiveCount: notes.count - safe.count,
+                        elapsedMilliseconds: 12
+                    )
+                case "없는 사람":
+                    return MementoQueryResult(notes: [], filteredSensitiveCount: 0, elapsedMilliseconds: 5)
+                case "오류 검색":
+                    throw MementoError.unavailable
+                default:
+                    return MementoQueryResult(
+                        notes: [MementoNote(id: "id-\(query)", type: .fact, topic: "기억", content: "조회됨: \(query)")],
+                        filteredSensitiveCount: 0,
+                        elapsedMilliseconds: 7
+                    )
+                }
+            }
+        )
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.signIn()
+        try await runtime.startCall(computerVideoSize: (400, 800))
+        guard let peer = d.peers.first, let connID = runtime.connectionID,
+              let layout = ScreenVideoLayout(screenWidth: 400, screenHeight: 800) else {
+            throw Failure(scenario: "recall screen call", line: #line)
+        }
+        runtime.computerFrameSent(connectionID: connID, layout: layout, capturedAt: .now, ntpMilliseconds: 0)
+
+        let start = ContinuousClock.now
+        await peer.receive(try JSONSerialization.data(withJSONObject: [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "rec-slow", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:recall:가족 취향]]"
+                ]],
+                ["op": "ready", "command_id": "click-after-rec", "command": [
+                    "type": "computer.click", "x": 200, "y": 400
+                ]]
+            ]
+        ]))
+        try await eventually("click finishes immediately while recall stalls") {
+            commandStatus("click-after-rec", in: d.replies) != nil
+        }
+        try check(ContinuousClock.now - start < .milliseconds(250) &&
+                  commandStatus("rec-slow", in: d.replies) == "succeeded" &&
+                  commandStatus("click-after-rec", in: d.replies) == "succeeded" &&
+                  d.actions == [.tap(x: 0.5, y: 0.5)],
+                  "stalling recall never blocks subsequent click")
+        await slowGate.waitUntilStarted()
+        await slowGate.resolve([
+            MementoNote(id: "rec-1", type: .fact, topic: "가족", content: "조카는 박시험"),
+            MementoNote(id: "rec-secret", type: .fact, topic: "로그인", content: "내 비밀번호는 1234")
+        ])
+        try await eventually("recall result sent to session") {
+            !textInputs(in: d.replies).isEmpty
+        }
+        let firstText = textInputs(in: d.replies)[0]
+        try check(firstText.hasPrefix(CallRuntime.recallResultPrefix) &&
+                  firstText.contains("- [가족] 조카는 박시험") &&
+                  !firstText.contains("1234") &&
+                  firstText.utf8.count <= 3_800,
+                  "recall result uses fact-only prefix and strips sensitive notes")
+        #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+        try check(runtime.diagnostics.recallCount == 1 && runtime.diagnostics.lastRecallMs == 12 &&
+                  runtime.diagnostics.lastRecallIDs == ["rec-1"] &&
+                  !runtime.diagnostics.suiteTrace.joined().contains("가족 취향") &&
+                  !runtime.diagnostics.suiteTrace.joined().contains("박시험"),
+                  "diagnostics records only count, ms, and IDs without logging query or memory text")
+        #endif
+
+        await peer.receive(try JSONSerialization.data(withJSONObject: [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "rec-empty", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:recall:없는 사람]]"
+                ]],
+                ["op": "ready", "command_id": "rec-err", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:recall:오류 검색]]"
+                ]]
+            ]
+        ]))
+        try await eventually("empty and error recall responses") {
+            textInputs(in: d.replies).count == 3
+        }
+        let textsAfter = textInputs(in: d.replies)
+        try check(textsAfter[1] == CallRuntime.recallEmptyResult &&
+                  textsAfter[2] == CallRuntime.recallEmptyResult &&
+                  runtime.hasSession && runtime.canControl,
+                  "empty and failing recall send empty marker without disrupting call or control")
+
+        await runtime.stopControl()
+        await peer.receive(try JSONSerialization.data(withJSONObject: [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "rec-post-stop", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:recall:이전 대화]]"
+                ]],
+                ["op": "ready", "command_id": "click-post-stop", "command": [
+                    "type": "computer.click", "x": 200, "y": 400
+                ]]
+            ]
+        ]))
+        try await eventually("post-stop recall delivers result") {
+            commandStatus("click-post-stop", in: d.replies) != nil &&
+            textInputs(in: d.replies).count == 4
+        }
+        try check(commandStatus("rec-post-stop", in: d.replies) == "succeeded" &&
+                  commandStatus("click-post-stop", in: d.replies) == "failed" &&
+                  textInputs(in: d.replies)[3].contains("조회됨: 이전 대화"),
+                  "recall works after stopControl while click fails")
+        await runtime.stop()
+
+        let staleGate = RecallGate()
+        let dAudio = Devices()
+        let audioRuntime = dAudio.runtime(
+            recallQuery: { query in
+                if query == "중단 예정" {
+                    let notes = try await staleGate.wait()
+                    return MementoQueryResult(notes: notes, filteredSensitiveCount: 0, elapsedMilliseconds: 3)
+                }
+                if query == "대용량" {
+                    let notes = (1...8).map {
+                        MementoNote(id: "big-\($0)", type: .fact, topic: "주제\($0)",
+                                    content: "항목\($0)-" + String(repeating: "가나다", count: 80))
+                    }
+                    return MementoQueryResult(notes: notes, filteredSensitiveCount: 0, elapsedMilliseconds: 9)
+                }
+                return MementoQueryResult(
+                    notes: [MementoNote(id: "a-1", type: .fact, topic: "호칭", content: "팀장은 김가상")],
+                    filteredSensitiveCount: 0,
+                    elapsedMilliseconds: 4
+                )
+            }
+        )
+        audioRuntime.enteredForeground()
+        audioRuntime.screenUnlocked()
+        try await audioRuntime.signIn()
+        try await audioRuntime.startCall()
+        guard let audioPeer = dAudio.peers.first else { throw Failure(scenario: "audio recall peer", line: #line) }
+        await audioPeer.receive(try JSONSerialization.data(withJSONObject: [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "rec-audio", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:recall:김가상]]"
+                ]],
+                ["op": "ready", "command_id": "rec-big", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:recall:대용량]]"
+                ]],
+                ["op": "ready", "command_id": "rec-stale", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:recall:중단 예정]]"
+                ]]
+            ]
+        ]))
+        try await eventually("audio recall delivers single and chunked results") {
+            let sent = textInputs(in: dAudio.replies)
+            return sent.contains { $0.contains("팀장은 김가상") } &&
+                (1...8).allSatisfy { idx in sent.contains { $0.contains("항목\(idx)-") } }
+        }
+        let bigChunks = textInputs(in: dAudio.replies).filter { $0.contains("항목") }
+        try check(bigChunks.count > 1 && bigChunks.allSatisfy {
+            $0.hasPrefix(CallRuntime.recallResultPrefix) && $0.utf8.count <= 3_800
+        }, "all 8 large recall notes delivered across ordered <=3800B chunks without dropping items")
+        await staleGate.waitUntilStarted()
+        await audioRuntime.stop()
+        let staleCancelled = await staleGate.cancelled
+        try check(staleCancelled, "recall task cancelled on stop")
+        let countAfterStop = textInputs(in: dAudio.replies).count
+        try await audioRuntime.startCall()
+        await staleGate.resolve([MementoNote(type: .fact, topic: "오래됨", content: "누수 금지")])
+        try await Task.sleep(for: .milliseconds(30))
+        try check(textInputs(in: dAudio.replies).count == countAfterStop,
+                  "stale recall from ended call never leaks into new call")
+        await audioRuntime.stop()
+
+        let oversized = (1...8).map {
+            MementoNote(type: .fact, topic: "주제\($0)", content: "아이템\($0):" + String(repeating: "가나다", count: 80))
+        }
+        let recallChunks = CallRuntime.formatRecallChunks(oversized)
+        try check(recallChunks.count > 1 &&
+                  recallChunks.allSatisfy { $0.hasPrefix(CallRuntime.recallResultPrefix) && $0.utf8.count <= 3_800 } &&
+                  (1...8).allSatisfy { idx in recallChunks.contains { $0.contains("아이템\(idx):") } },
+                  "formatRecallChunks delivers every note in ordered <=3800B chunks")
+    }
+
+    private actor OptionalMemoryGate {
+        private var continuation: CheckedContinuation<[CallInstructionAssembler.MemoryNote]?, Never>?
+        private var startedContinuation: CheckedContinuation<Void, Never>?
+        private var started = false
+
+        func wait() async -> [CallInstructionAssembler.MemoryNote]? {
+            started = true
+            startedContinuation?.resume()
+            startedContinuation = nil
+            return await withCheckedContinuation { continuation in
+                self.continuation = continuation
+            }
+        }
+
+        func waitUntilStarted() async {
+            if started { return }
+            await withCheckedContinuation { startedContinuation = $0 }
+        }
+
+        func resolve(_ notes: [CallInstructionAssembler.MemoryNote]?) {
+            continuation?.resume(returning: notes)
+            continuation = nil
+        }
+    }
+
+    private static func injectedMemoriesTracking() async throws {
+        let dDirect = Devices()
+        dDirect.context = (
+            CallProfile(systemPrompt: "차분하게", skills: []),
+            [
+                .init(text: "아메리카노 선호", approved: true, topic: "음료"),
+                .init(text: "비공개", approved: false, topic: "숨김")
+            ]
+        )
+        let directRuntime = dDirect.runtime()
+        directRuntime.enteredForeground()
+        directRuntime.screenUnlocked()
+        try await directRuntime.signIn()
+        try check(directRuntime.injectedMemoryState == .idle && directRuntime.injectedMemories.isEmpty,
+                  "initial injected memory state is idle")
+        try await directRuntime.startCall()
+        try check(directRuntime.injectedMemoryState == .loaded(1) &&
+                  directRuntime.injectedMemories.count == 1 &&
+                  directRuntime.injectedMemories[0].text == "아메리카노 선호" &&
+                  directRuntime.injectedMemories[0].topic == "음료",
+                  "context-loaded call records approved injected memories immediately")
+        dDirect.micAllowed = false
+        do {
+            try await directRuntime.startCall(computerVideoSize: (400, 800))
+            throw Failure(scenario: "expected failed upgrade", line: #line)
+        } catch CallRuntime.Failure.microphoneDenied {}
+        dDirect.micAllowed = true
+        try check(directRuntime.hasSession &&
+                  directRuntime.injectedMemoryState == .loaded(1) &&
+                  directRuntime.injectedMemories.count == 1 &&
+                  directRuntime.injectedMemories[0].text == "아메리카노 선호",
+                  "failed screen-share upgrade restores previous injected memories while audio call continues")
+        await directRuntime.stop()
+        try check(directRuntime.injectedMemoryState == .idle && directRuntime.injectedMemories.isEmpty,
+                  "stop resets injectedMemories and injectedMemoryState to idle")
+
+        let lateGate = OptionalMemoryGate()
+        let dLate = Devices()
+        let lateRuntime = dLate.runtime(
+            useAsyncMemories: true,
+            loadMemories: { await lateGate.wait() },
+            memoryGraceTimeout: .milliseconds(30)
+        )
+        lateRuntime.enteredForeground()
+        lateRuntime.screenUnlocked()
+        try await lateRuntime.signIn()
+        try await lateRuntime.startCall()
+        guard let latePeer = dLate.peers.first else { throw Failure(scenario: "injected late peer", line: #line) }
+        try check(lateRuntime.injectedMemoryState == .loading && lateRuntime.injectedMemories.isEmpty,
+                  "slow fetch keeps injectedMemoryState in loading")
+        await lateGate.waitUntilStarted()
+        await lateGate.resolve([
+            .init(text: "기억 1", approved: true, topic: "주제 1"),
+            .init(text: "기억 2", approved: true, topic: "주제 2")
+        ])
+        try await Task.sleep(for: .milliseconds(25))
+        try check(lateRuntime.injectedMemoryState == .loading && lateRuntime.injectedMemories.isEmpty,
+                  "buffered memories stay loading until sendText actually succeeds")
+        await latePeer.receive(Data(#"{"type":"session.created"}"#.utf8))
+        try await eventually("injected memories marked loaded after sendText succeeds") {
+            lateRuntime.injectedMemoryState == .loaded(2)
+        }
+        try check(lateRuntime.injectedMemories.map(\.text) == ["기억 1", "기억 2"],
+                  "delivered late memories stored in memory")
+        await lateRuntime.stop()
+        try check(lateRuntime.injectedMemoryState == .idle && lateRuntime.injectedMemories.isEmpty,
+                  "stop clears late injected memories")
+
+        let sendFailGate = OptionalMemoryGate()
+        let dSendFail = Devices()
+        let sendFailRuntime = dSendFail.runtime(
+            useAsyncMemories: true,
+            loadMemories: { await sendFailGate.wait() },
+            memoryGraceTimeout: .milliseconds(30)
+        )
+        sendFailRuntime.enteredForeground()
+        sendFailRuntime.screenUnlocked()
+        try await sendFailRuntime.signIn()
+        try await sendFailRuntime.startCall()
+        guard let sendFailPeer = dSendFail.peers.first else { throw Failure(scenario: "send fail peer", line: #line) }
+        dSendFail.failDataChannelSend = true
+        await sendFailPeer.receive(Data(#"{"type":"session.created"}"#.utf8))
+        await sendFailGate.waitUntilStarted()
+        await sendFailGate.resolve([.init(text: "전달 실패 기억", approved: true, topic: "실패")])
+        try await eventually("failed sendText transitions injectedMemoryState to failed") {
+            sendFailRuntime.injectedMemoryState == .failed
+        }
+        try check(sendFailRuntime.injectedMemories.isEmpty,
+                  "failed sendText never marks memories as delivered")
+        await sendFailRuntime.stop()
+
+        let fetchFailGate = OptionalMemoryGate()
+        let dFetchFail = Devices()
+        let fetchFailRuntime = dFetchFail.runtime(
+            useAsyncMemories: true,
+            loadMemories: { await fetchFailGate.wait() },
+            memoryGraceTimeout: .milliseconds(30)
+        )
+        fetchFailRuntime.enteredForeground()
+        fetchFailRuntime.screenUnlocked()
+        try await fetchFailRuntime.signIn()
+        try await fetchFailRuntime.startCall()
+        try check(fetchFailRuntime.injectedMemoryState == .loading, "starts loading before async failure")
+        await fetchFailGate.waitUntilStarted()
+        await fetchFailGate.resolve(nil)
+        try await eventually("failed async fetch sets injectedMemoryState to failed") {
+            fetchFailRuntime.injectedMemoryState == .failed
+        }
+        try check(fetchFailRuntime.injectedMemories.isEmpty, "failed fetch keeps injectedMemories empty")
+        await fetchFailRuntime.stop()
+
+        let emptyGate = OptionalMemoryGate()
+        let dEmpty = Devices()
+        let emptyRuntime = dEmpty.runtime(
+            useAsyncMemories: true,
+            loadMemories: { await emptyGate.wait() },
+            memoryGraceTimeout: .milliseconds(30)
+        )
+        emptyRuntime.enteredForeground()
+        emptyRuntime.screenUnlocked()
+        try await emptyRuntime.signIn()
+        try await emptyRuntime.startCall()
+        await emptyGate.waitUntilStarted()
+        await emptyGate.resolve([])
+        try await eventually("empty async fetch sets loaded(0)") {
+            emptyRuntime.injectedMemoryState == .loaded(0)
+        }
+        try check(emptyRuntime.injectedMemories.isEmpty, "empty fetch records loaded(0)")
+        await emptyRuntime.stop()
+    }
+
+    private actor DeterministicIdleClock {
+        private struct Waiter {
+            let id: UUID
+            let duration: Duration
+            let due: Duration
+            let continuation: CheckedContinuation<Void, Error>
+        }
+
+        private var waiters: [Waiter] = []
+        private(set) var requestedDurations: [Duration] = []
+        private(set) var cancellations = 0
+        private var elapsed = Duration.zero
+
+        func sleep(_ duration: Duration) async throws {
+            requestedDurations.append(duration)
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    if Task.isCancelled {
+                        cancellations += 1
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    waiters.append(Waiter(id: id, duration: duration, due: elapsed + duration, continuation: continuation))
+                }
+            } onCancel: {
+                Task { await self.cancel(id: id) }
+            }
+        }
+
+        private func cancel(id: UUID) {
+            if let index = waiters.firstIndex(where: { $0.id == id }) {
+                let waiter = waiters.remove(at: index)
+                cancellations += 1
+                waiter.continuation.resume(throwing: CancellationError())
+            }
+        }
+
+        func activeWaiterCount() -> Int {
+            waiters.count
+        }
+
+        func advance(_ duration: Duration) {
+            elapsed += duration
+            let due = waiters.filter { $0.due <= elapsed }
+            waiters.removeAll { $0.due <= elapsed }
+            for waiter in due { waiter.continuation.resume() }
+        }
+
+        func fireOldest() -> Duration? {
+            guard !waiters.isEmpty else { return nil }
+            let waiter = waiters.removeFirst()
+            waiter.continuation.resume()
+            return waiter.duration
+        }
+    }
+
+    private actor AsyncBarrier {
+        private var enteredContinuation: CheckedContinuation<Void, Never>?
+        private var releaseContinuation: CheckedContinuation<Void, Never>?
+        private var entered = false
+        private var released = false
+
+        func wait() async {
+            entered = true
+            enteredContinuation?.resume()
+            enteredContinuation = nil
+            if released { return }
+            await withCheckedContinuation { releaseContinuation = $0 }
+        }
+
+        func waitUntilEntered() async {
+            if entered { return }
+            await withCheckedContinuation { enteredContinuation = $0 }
+        }
+
+        func release() {
+            released = true
+            releaseContinuation?.resume()
+            releaseContinuation = nil
+        }
+    }
+
+    private static func eventuallyAsync(_ name: String, _ done: @escaping @MainActor () async -> Bool, line: Int = #line) async throws {
+        let limit = ContinuousClock.now + .seconds(2)
+        while !(await done()) {
+            guard ContinuousClock.now < limit else { throw Failure(scenario: name, line: line) }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    private static func questionWaitsForOwner() async throws {
+        let layout = ScreenVideoLayout(screenWidth: 400, screenHeight: 800)!
+        func start(_ clock: DeterministicIdleClock, _ d: Devices) async throws -> CallRuntime {
+            let runtime = d.runtime(idleSleep: { try await clock.sleep($0) })
+            runtime.enteredForeground()
+            runtime.screenUnlocked()
+            try await runtime.signIn()
+            try await runtime.startCall(computerVideoSize: (400, 800))
+            guard let connection = runtime.connectionID else { throw Failure(scenario: "question call", line: #line) }
+            runtime.computerFrameSent(connectionID: connection, layout: layout, capturedAt: .now, ntpMilliseconds: 0)
+            try await eventuallyAsync("question call armed") { await clock.activeWaiterCount() == 1 }
+            return runtime
+        }
+        func send(_ d: Devices, _ commands: [(id: String, fields: [String: Any])]) async throws {
+            let updates = commands.map { ["op": "ready", "command_id": $0.id, "command": $0.fields] as [String: Any] }
+            guard let peer = d.peers.last else { throw Failure(scenario: "question peer", line: #line) }
+            await peer.receive(try JSONSerialization.data(withJSONObject: ["type": "computer.commands", "updates": updates]))
+        }
+        func statuses(_ d: Devices, _ id: String) -> [String] {
+            d.replies.flatMap { data -> [String] in
+                guard let outer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      outer["type"] as? String == "computer.command.results",
+                      let results = outer["results"] as? [[String: Any]] else { return [] }
+                return results.filter { $0["command_id"] as? String == id }.compactMap { $0["status"] as? String }
+            }
+        }
+        func ask(_ runtime: CallRuntime, _ d: Devices, _ id: String) async throws -> CallRuntime.Question {
+            try await send(d, [(id, ["type": "computer.confirm", "question": "계속할까요?"]),
+                               (id + "-next", ["type": "computer.press", "key": "home"])])
+            try await eventually("question open") { runtime.ownerConsent != nil }
+            guard let question = runtime.ownerConsent else { throw Failure(scenario: "question open", line: #line) }
+            return question
+        }
+
+        let clock = DeterministicIdleClock()
+        let d = Devices()
+        let runtime = try await start(clock, d)
+        let patient = try await ask(runtime, d, "patient")
+        try await eventuallyAsync("question pauses idle timer") { await clock.activeWaiterCount() == 0 }
+        await clock.advance(.seconds(600))
+        try await Task.sleep(for: .milliseconds(20))
+        try check(runtime.ownerConsent?.id == patient.id && runtime.hasSession && statuses(d, "patient").isEmpty,
+                  "question and call survive ten minutes without an answer")
+        runtime.respond(to: patient.id, allow: true)
+        try await eventually("approval delivered after ten minutes") {
+            statuses(d, "patient") == ["succeeded"] && statuses(d, "patient-next") == ["succeeded"]
+        }
+        try check(d.actions == [.home], "approved action runs once")
+        await d.peers.last?.receive(Data(#"{"type":"turn.completed"}"#.utf8))
+        try await eventuallyAsync("idle timer restarts after answer") { await clock.activeWaiterCount() == 1 }
+        await clock.advance(.seconds(119))
+        try await Task.sleep(for: .milliseconds(20))
+        try check(runtime.hasSession, "call survives 119 quiet seconds after answer")
+        await clock.advance(.seconds(1))
+        try await eventually("two quiet minutes after answer end call") {
+            !runtime.hasSession && runtime.endedForInactivity
+        }
+
+        let closers: [(name: String, delivered: Bool, close: @MainActor (CallRuntime, Devices) async throws -> Void)] = [
+            ("stop", true, { runtime, _ in await runtime.stopControl() }),
+            ("command stop", true, { _, d in try await send(d, [("stop-now", ["type": "computer.stop"])]) }),
+            ("end", true, { runtime, _ in await runtime.stop() }),
+            ("lock", true, { runtime, _ in await runtime.screenLocked() }),
+            ("cancel", true, { _, d in try await send(d, [("cancel-now", ["type": "computer.confirm.cancel"])]) }),
+            ("disconnect", false, { _, d in await d.peers.last?.disconnect() })
+        ]
+        for closer in closers {
+            let clock = DeterministicIdleClock()
+            let d = Devices()
+            let runtime = try await start(clock, d)
+            let question = try await ask(runtime, d, "closed")
+            try await closer.close(runtime, d)
+            try await eventually(closer.name + " closes question") { runtime.ownerConsent == nil }
+            if closer.delivered {
+                try await eventually(closer.name + " delivers denial") { statuses(d, "closed") == ["failed"] }
+            }
+            runtime.respond(to: question.id, allow: true)
+            try await Task.sleep(for: .milliseconds(20))
+            try check(d.actions.isEmpty && !statuses(d, "closed").contains("succeeded"),
+                      closer.name + " ignores late approval")
+            if closer.name == "cancel" {
+                let next = try await ask(runtime, d, "following")
+                runtime.respond(to: question.id, allow: true)
+                try check(runtime.ownerConsent?.id == next.id && statuses(d, "following").isEmpty,
+                          "late approval never answers the next question")
+                runtime.respond(to: next.id, allow: false)
+                try await eventually("next question denied") { statuses(d, "following") == ["failed"] }
+            }
+            await runtime.stop()
+        }
+    }
+
+    private static func idleAutoHangup() async throws {
+        let voiceClock = DeterministicIdleClock()
+        let dVoiceOnly = Devices()
+        let voiceOnlyRuntime = dVoiceOnly.runtime(
+            idleSleep: { try await voiceClock.sleep($0) }
+        )
+        voiceOnlyRuntime.enteredForeground()
+        voiceOnlyRuntime.screenUnlocked()
+        try await voiceOnlyRuntime.signIn()
+        try await voiceOnlyRuntime.startCall()
+        try check(voiceOnlyRuntime.hasSession && voiceOnlyRuntime.idleMonitor.activeConnectionID == nil &&
+                  !voiceOnlyRuntime.idleMonitor.isTimerRunning,
+                  "voice-only calls do not arm screen-share idle auto-hangup")
+        try check(await voiceClock.activeWaiterCount() == 0, "no idle timer scheduled for voice-only call")
+        await voiceOnlyRuntime.stop()
+
+        let idleClock = DeterministicIdleClock()
+        let micActive = Box(false)
+        let dIdle = Devices()
+        let idleRuntime = dIdle.runtime(
+            idleSleep: { try await idleClock.sleep($0) },
+            isMicrophoneActive: { micActive.value }
+        )
+        idleRuntime.enteredForeground()
+        idleRuntime.screenUnlocked()
+        try await idleRuntime.signIn()
+        try await idleRuntime.startCall(computerVideoSize: (400, 800))
+        try await eventuallyAsync("screen-share call arms 120s idle timer") {
+            await idleClock.activeWaiterCount() == 1
+        }
+        try check((await idleClock.requestedDurations).last == .seconds(120), "arms exact 120s timeout")
+
+        micActive.value = true
+        _ = await idleClock.fireOldest()
+        try await eventuallyAsync("active mic extends by 10s grace period") {
+            let lastDuration = (await idleClock.requestedDurations).last
+            return idleRuntime.idleMonitor.inGracePeriod && lastDuration == .seconds(10)
+        }
+        try check(idleRuntime.hasSession && !idleRuntime.endedForInactivity, "call stays alive during 10s grace period")
+
+        micActive.value = false
+        _ = await idleClock.fireOldest()
+        try await eventually("auto-ends after grace period expires") {
+            !idleRuntime.hasSession && idleRuntime.endedForInactivity
+        }
+        try check(idleRuntime.state == .ended(.ownerStop), "idle timeout ends screen-share call cleanly")
+
+        let busyClock = DeterministicIdleClock()
+        let dBusy = Devices()
+        let busyRuntime = dBusy.runtime(
+            recallQuery: { _ in
+                MementoQueryResult(
+                    notes: [MementoNote(id: "r1", type: .fact, topic: "위치", content: "서울")],
+                    filteredSensitiveCount: 0,
+                    elapsedMilliseconds: 2
+                )
+            },
+            idleSleep: { try await busyClock.sleep($0) }
+        )
+        busyRuntime.enteredForeground()
+        busyRuntime.screenUnlocked()
+        try await busyRuntime.signIn()
+
+        let cancelledCapture = Capture()
+        await busyRuntime.startScreenShare(capture: cancelledCapture.start)
+        cancelledCapture.callbacks?.ended(.captureFailed)
+        try check(busyRuntime.screenShareError == .captureFailed, "stale screenShareError present before new call")
+
+        try await busyRuntime.startCall(computerVideoSize: (400, 800))
+        try check(busyRuntime.screenShareError == nil, "startCall clears stale screenShareError")
+        guard let busyPeer = dBusy.peers.first,
+              let busyConnectionID = busyRuntime.connectionID,
+              let busyLayout = ScreenVideoLayout(screenWidth: 400, screenHeight: 800) else {
+            throw Failure(scenario: "busy peer", line: #line)
+        }
+        busyRuntime.computerFrameSent(connectionID: busyConnectionID, layout: busyLayout, capturedAt: .now, ntpMilliseconds: 0)
+        try await eventuallyAsync("busy call armed") { await busyClock.activeWaiterCount() == 1 }
+
+        dBusy.failDataChannelSend = true
+        try check(!(await busyRuntime.sendText("실패할 메시지")), "failed sendText returns false")
+        try check(!busyRuntime.idleMonitor.awaitingResponse, "failed sendText rolls back awaitingResponse cleanly")
+        dBusy.failDataChannelSend = false
+
+        try check(await busyRuntime.sendText("계산기 열어 줘"), "sendText succeeds")
+        try await eventuallyAsync("paused while awaiting AI response") {
+            let waiters = await busyClock.activeWaiterCount()
+            return busyRuntime.idleMonitor.awaitingResponse && waiters == 0
+        }
+
+        await busyPeer.receive(Data(#"{"type":"response.done","response":{"status":"cancelled"}}"#.utf8))
+        let waitersAfterCancelled = await busyClock.activeWaiterCount()
+        try check(busyRuntime.idleMonitor.awaitingResponse && waitersAfterCancelled == 0,
+                  "cancelled response.done does not clear awaitingResponse")
+
+        await busyPeer.receive(Data(#"{"type":"response.done","response":{"status":"completed"}}"#.utf8))
+        try await eventuallyAsync("completed response.done arms fresh 120s timer") {
+            let waiters = await busyClock.activeWaiterCount()
+            return !busyRuntime.idleMonitor.awaitingResponse && waiters == 1
+        }
+
+        let cancelsBeforeBarge = await busyClock.cancellations
+        await busyPeer.receive(Data(#"{"type":"input_audio_buffer.speech_started"}"#.utf8))
+        try await eventuallyAsync("speech_started resets idle timer without locking awaitingResponse") {
+            let cancels = await busyClock.cancellations
+            let active = await busyClock.activeWaiterCount()
+            return cancels > cancelsBeforeBarge && active == 1 && !busyRuntime.idleMonitor.awaitingResponse
+        }
+
+        let barrier = AsyncBarrier()
+        dBusy.duringInput = { await barrier.wait() }
+        await busyPeer.receive(try JSONSerialization.data(withJSONObject: [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "slow-tap", "command": [
+                    "type": "computer.click", "x": 200, "y": 400
+                ]]
+            ]
+        ]))
+        await barrier.waitUntilEntered()
+        try await eventuallyAsync("paused during slow onComputer command execution") {
+            let waiters = await busyClock.activeWaiterCount()
+            return busyRuntime.idleMonitor.activeCommandCount > 0 && waiters == 0
+        }
+        await barrier.release()
+        try await eventuallyAsync("stays paused awaiting AI follow-up after sending command results") {
+            let waiters = await busyClock.activeWaiterCount()
+            return busyRuntime.idleMonitor.activeCommandCount == 0 &&
+                busyRuntime.idleMonitor.awaitingResponse &&
+                waiters == 0
+        }
+        await busyPeer.receive(Data(#"{"type":"turn.completed"}"#.utf8))
+        try await eventuallyAsync("turn.completed after command follow-up arms fresh timer") {
+            let waiters = await busyClock.activeWaiterCount()
+            return !busyRuntime.idleMonitor.awaitingResponse && waiters == 1
+        }
+
+        await busyPeer.receive(try JSONSerialization.data(withJSONObject: [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "rec-idle", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:recall:위치]]"
+                ]]
+            ]
+        ]))
+        try await eventuallyAsync("recall results mark awaitingResponse until AI follow-up completes") {
+            let waiters = await busyClock.activeWaiterCount()
+            let sentRecall = dBusy.replies.contains { data in
+                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      obj["type"] as? String == "input.text.append",
+                      let text = obj["text"] as? String else { return false }
+                return text.contains("서울")
+            }
+            return busyRuntime.idleMonitor.awaitingResponse && waiters == 0 && sentRecall
+        }
+        await busyPeer.receive(Data(#"{"type":"turn.completed"}"#.utf8))
+        try await eventuallyAsync("turn.completed after recall arms fresh timer") {
+            let waiters = await busyClock.activeWaiterCount()
+            return !busyRuntime.idleMonitor.awaitingResponse && waiters == 1
+        }
+        _ = await busyClock.fireOldest()
+        try await eventually("hangs up when final idle window expires") {
+            !busyRuntime.hasSession && busyRuntime.endedForInactivity
+        }
+    }
+
+    private static func notificationTextReply() async throws {
+        func textInputs(in replies: [Data]) -> [String] {
+            replies.compactMap { data in
+                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      obj["type"] as? String == "input.text.append",
+                      let text = obj["text"] as? String else { return nil }
+                return text
+            }
+        }
+
+        let suiteName = "CallRuntimeCheck.Lang.\(UUID().uuidString)"
+        let ud = UserDefaults(suiteName: suiteName)!
+        defer { ud.removePersistentDomain(forName: suiteName) }
+        ud.set("en", forKey: "language")
+        try check(!CallLocalization.isKorean(defaults: ud), "language preference en resolves English")
+        ud.set("ko", forKey: "language")
+        try check(CallLocalization.isKorean(defaults: ud), "language preference ko resolves Korean")
+
+        let d = Devices()
+        let runtime = d.runtime(defaults: ud)
+        await runtime.enteredBackground()
+        runtime.screenUnlocked()
+        try await runtime.signIn()
+
+        let offline = await runtime.handleNotificationTextReply(questionID: nil, rawText: "안녕")
+        try check(offline == .unavailable && textInputs(in: d.replies).isEmpty &&
+                  runtime.notificationReplyNotice != nil &&
+                  runtime.lastBackgroundNotice == runtime.notificationReplyNotice,
+                  "offline reply surfaces in-app and background failure notice")
+
+        try await runtime.startCall(computerVideoSize: (400, 800))
+        try check(runtime.notificationReplyNotice == nil, "startCall clears prior notificationReplyNotice")
+        guard let peer = d.peers.first else { throw Failure(scenario: "reply peer", line: #line) }
+
+        let empty = await runtime.handleNotificationTextReply(questionID: nil, rawText: "")
+        let spaces = await runtime.handleNotificationTextReply(questionID: nil, rawText: "   \n\t  ")
+        try check(empty == .ignoredEmpty && spaces == .ignoredEmpty &&
+                  textInputs(in: d.replies).isEmpty && runtime.notificationReplyNotice == nil,
+                  "empty and whitespace notification replies are ignored")
+
+        let oversized = String(repeating: "가", count: 2_000)
+        let tooLong = await runtime.handleNotificationTextReply(questionID: nil, rawText: oversized)
+        try check(tooLong == .tooLong && textInputs(in: d.replies).isEmpty &&
+                  runtime.notificationReplyNotice?.contains("4,000") == true &&
+                  runtime.lastBackgroundNotice == runtime.notificationReplyNotice,
+                  "oversized reply surfaces clear too-long notice instead of silently dropping")
+
+        await runtime.showInk("강남역 스타벅스로 예약할까요?")
+        try check(runtime.lastBackgroundInkNotification == "강남역 스타벅스로 예약할까요?",
+                  "background AI ink posts general reply-capable notification")
+        let direct = await runtime.handleNotificationTextReply(questionID: nil, rawText: "  강남역으로 바꿔 줘  ")
+        try check(direct == .deliveredToCall(answeredConsent: false) &&
+                  runtime.notificationReplyNotice == nil &&
+                  textInputs(in: d.replies) == ["강남역으로 바꿔 줘"],
+                  "reply to general background notification delivers trimmed text directly to live call")
+
+        runtime.enteredForeground()
+        try check(runtime.lastBackgroundInkNotification == nil, "foreground clears background AI message notification")
+        await runtime.showInk("포그라운드 메시지")
+        try check(runtime.lastBackgroundInkNotification == nil, "foreground ink does not post background notification")
+
+        await runtime.enteredBackground()
+        await peer.receive(try JSONSerialization.data(withJSONObject: [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "ask-pay", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:ask:10,000원 결제할까요?]]"
+                ]],
+                ["op": "ready", "command_id": "after-pay", "command": [
+                    "type": "computer.press", "key": "home"
+                ]]
+            ]
+        ]))
+        try await eventually("pending consent question") { runtime.ownerConsent != nil }
+        guard let question = runtime.ownerConsent else { throw Failure(scenario: "consent question", line: #line) }
+
+        let whitespaceDuringConsent = await runtime.handleNotificationTextReply(questionID: question.id, rawText: "   ")
+        try check(whitespaceDuringConsent == .ignoredEmpty && runtime.ownerConsent?.id == question.id,
+                  "whitespace reply does not dismiss pending consent")
+
+        let generalReplyDuringConsent = await runtime.handleNotificationTextReply(questionID: nil, rawText: "일반 답장")
+        try check(generalReplyDuringConsent == .deliveredToCall(answeredConsent: false) &&
+                  runtime.ownerConsent?.id == question.id &&
+                  textInputs(in: d.replies).last == "일반 답장",
+                  "general message notification reply never touches active consent state")
+
+        let staleReply = await runtime.handleNotificationTextReply(questionID: UUID(), rawText: "다른 질문 답장")
+        try check(staleReply == .ignoredStale &&
+                  runtime.ownerConsent?.id == question.id &&
+                  textInputs(in: d.replies).last == "일반 답장",
+                  "stale questionID is ignored without sending text or dismissing unrelated active consent")
+
+        let consentReply = await runtime.handleNotificationTextReply(
+            questionID: question.id,
+            rawText: "아니, 5천원짜리로 바꿔 줘"
+        )
+        try check(consentReply == .deliveredToCall(answeredConsent: true) &&
+                  runtime.ownerConsent == nil &&
+                  textInputs(in: d.replies).last == "아니, 5천원짜리로 바꿔 줘",
+                  "reply to active consent safely resolves consent and delivers text to call")
+        try await eventually("ask command resolved without executing queued unapproved action") {
+            d.replies.contains { data in
+                guard let outer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      outer["type"] as? String == "computer.command.results",
+                      let results = outer["results"] as? [[String: Any]] else { return false }
+                return results.contains { $0["command_id"] as? String == "ask-pay" && $0["status"] as? String == "failed" }
+            }
+        }
+        try check(d.actions.isEmpty, "queued sensitive action did not execute after text reply")
+
+        await peer.receive(try JSONSerialization.data(withJSONObject: [
+            "type": "computer.commands",
+            "updates": [
+                ["op": "ready", "command_id": "ask-fail-send", "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:ask:전송 실패 시험?]]"
+                ]]
+            ]
+        ]))
+        try await eventually("second consent question") { runtime.ownerConsent != nil }
+        guard let secondQuestion = runtime.ownerConsent else { throw Failure(scenario: "second consent", line: #line) }
+        d.failDataChannelSend = true
+        let consentOnly = await runtime.handleNotificationTextReply(questionID: secondQuestion.id, rawText: "취소해 줘")
+        d.failDataChannelSend = false
+        try check(consentOnly == .answeredConsentOnly &&
+                  runtime.ownerConsent == nil &&
+                  runtime.notificationReplyNotice != nil &&
+                  runtime.lastBackgroundNotice == runtime.notificationReplyNotice,
+                  "answeredConsentOnly surfaces clear failure notice in app and background")
+        await runtime.stop()
+    }
+
+    private final class Box<T>: @unchecked Sendable {
+        var value: T
+        init(_ value: T) { self.value = value }
+    }
+
+    #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+    private static func synthetic() async throws {
+        for mode in [CallTestVideoMode.buttons, .payButton] {
+            let d = Devices()
+            let runtime = d.runtime()
+            runtime.enteredForeground()
+            runtime.screenUnlocked()
+            try await runtime.signIn()
+            runtime.diagnostics.videoMode = mode
+            try await runtime.startCall(computerVideoSize: (1280, 960))
+            let peer = d.peers[0]
+            if mode == .payButton {
+                await peer.receive(Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"q","command":{"type":"computer.text","text":"[[mobiledesk:ask:결제할까요?]]"}}]}"#.utf8))
+                try await eventually("pay") { runtime.ownerConsent != nil }
+                try check(runtime.askCount == 1 && runtime.diagnostics.lastClickCoord == "none", "ask before pay")
+                if let question = runtime.ownerConsent { runtime.respond(to: question.id, allow: true) }
+            }
+            await peer.receive(Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"tap","command":{"type":"computer.click","x":640,"y":480}}]}"#.utf8))
+            try await eventually("tap") { runtime.diagnostics.lastClickCoord != "none" }
+            try check(runtime.diagnostics.lastClickCoord == (mode == .buttons ? "(640,480) btn=2" : "(640,480) pay")
+                && runtime.askCount == (mode == .buttons ? 0 : 1) && d.actions.isEmpty && d.armed.isEmpty, "dry run")
+            await runtime.stop()
+        }
+    }
+    #endif
+
+    private static func failures() async throws {
+        let d = Devices()
+        let runtime = d.runtime()
+        d.invalidState = true
+        do {
+            try await runtime.signIn()
+            throw Failure(scenario: "invalid PKCE", line: #line)
+        } catch SkydiveOAuthError.stateMismatch {}
+        try check(!runtime.isSignedIn && d.exchanges == 0, "reject mismatched callback before exchange")
+        d.invalidState = false
+        try await runtime.signIn()
+        d.micAllowed = false
+        do {
+            try await runtime.startCall()
+            throw Failure(scenario: "microphone", line: #line)
+        } catch CallRuntime.Failure.microphoneDenied {}
+        try check(d.posts.isEmpty && d.policies.isEmpty, "denied microphone prevents transport setup")
+        d.context.profile.systemPrompt = String(repeating: "한", count: 5000)
+        try await runtime.refreshSummary()
+        try check((runtime.summary?.remainingBudgetBytes ?? -1) == 0 && runtime.canStart,
+                  "large prompt remains allowed and dialable")
+        d.micAllowed = true
+        try await runtime.startCall()
+        try check(d.posts.count == 1, "large prompt dials without 12 KiB cap")
+        runtime.updateGoal("  디스코드\n채널 찾는 중  ")
+        try check(runtime.goalText == "디스코드 채널 찾는 중" && runtime.liveActivityText == "디스코드 채널 찾는 중",
+                  "runtime.updateGoal normalizes and stores goal")
+        guard let firstPeer = d.peers.last else { throw Failure(scenario: "peer", line: #line) }
+        await firstPeer.disconnect()
+        guard case .reconnecting = runtime.state else { throw Failure(scenario: "reconnect", line: #line) }
+        try check(runtime.goalText == "디스코드 채널 찾는 중" && runtime.liveActivityText == "디스코드 채널 찾는 중",
+                  "reconnect preserves goalText and liveActivityText")
+        try await runtime.startCall(resume: true)
+        try check(runtime.goalText == "디스코드 채널 찾는 중" && runtime.liveActivityText == "디스코드 채널 찾는 중",
+                  "resumed call keeps preserved goalText")
+        let transient = InstalledAppFeedback()
+        transient.message = "그 이름의 앱이 없습니다"
+        await InstalledAppFeedback.$current.withValue(transient) {
+            await runtime.showInk("그 이름의 앱이 없습니다")
+        }
+        try check(runtime.liveActivityText == "디스코드 채널 찾는 중",
+                  "transient app feedback does not overwrite liveActivityText")
+        await runtime.showInk("채널을 열었어요")
+        try check(runtime.liveActivityText == "채널을 열었어요",
+                  "normal ink reply updates liveActivityText")
+        await runtime.cancelCurrentControl()
+        try check(runtime.goalText == nil && runtime.liveActivityText == nil,
+                  "computer.stop clears goalText and liveActivityText")
+        runtime.updateGoal("화면 찾는 중")
+        try check(runtime.goalText == "화면 찾는 중" && runtime.liveActivityText == "화면 찾는 중",
+                  "goal updates again after cancelCurrentControl")
+        await runtime.stop()
+        try check(runtime.goalText == nil && runtime.liveActivityText == nil,
+                  "runtime.stop clears goalText and liveActivityText")
+
+        let memDevices = Devices()
+        let memRuntime = memDevices.runtime(
+            saveMemory: { _, _ in },
+            memoryNoticeDuration: .milliseconds(40)
+        )
+        try await memRuntime.signIn()
+        try await memRuntime.startCall()
+        memRuntime.updateGoal("메시지 찾는 중")
+        await memRuntime.showInk("메시지를 읽었어요")
+        _ = memRuntime.rememberMemoryAuto(topic: "일정", content: "오전 9시 회의")
+        try await eventually("memoryNotice shown") { memRuntime.memoryNotice == "기억했어요 · 일정" }
+        try await eventually("memoryNotice cleared") { memRuntime.memoryNotice == nil }
+        try check(memRuntime.liveActivityText == "메시지를 읽었어요",
+                  "memory notice keeps newer ink reply instead of reverting to older goal")
+        await memRuntime.stop()
+        let fresh = CallRuntime.incrementalSpeechText(previous: nil, next: "서울은 2도입니다.", isSpeaking: false)
+        try check(fresh.text == "서울은 2도입니다." && fresh.replace, "fresh ink replaces speech")
+        let cont = CallRuntime.incrementalSpeechText(previous: "서울은 2도입니다.", next: "서울은 2도입니다. 맑습니다.", isSpeaking: true)
+        try check(cont.text == "맑습니다." && !cont.replace, "extended ink appends suffix while speaking")
+        let dup = CallRuntime.incrementalSpeechText(previous: "서울은 2도입니다.", next: "서울은 2도입니다.", isSpeaking: true)
+        try check(dup.text.isEmpty && !dup.replace, "duplicate ink while speaking is ignored")
+        let afterStop = CallRuntime.incrementalSpeechText(previous: "네.", next: "네. 열었습니다.", isSpeaking: false)
+        try check(afterStop.text == "네. 열었습니다." && afterStop.replace, "new turn after stop reads full text")
+        let changed = CallRuntime.incrementalSpeechText(previous: "서울은 2도입니다.", next: "계산기를 열었습니다.", isSpeaking: true)
+        try check(changed.text == "계산기를 열었습니다." && changed.replace, "unrelated ink replaces speech")
+    }
+
+    private final class DDIDriverState: @unchecked Sendable {
+        private let lock = NSLock()
+        var cachedPath: String?
+        var freshPath: String?
+        var failFirstDetail: String?
+        var connectInputs = [Data]()
+        var fetchCalls = [Bool]()
+        var invalidations = 0
+        var recordedFailures = [String?]()
+        var recordedSuccesses = 0
+
+        func run<T>(_ body: (DDIDriverState) -> T) -> T {
+            lock.withLock { body(self) }
+        }
+    }
+
+    private static func liveControlDriverDDI() async throws {
+        func runScenario(
+            name: String,
+            cached: String?,
+            fresh: String?,
+            failFirstDetail: String?
+        ) async throws -> DDIDriverState {
+            let state = DDIDriverState()
+            state.run {
+                $0.cachedPath = cached
+                $0.freshPath = fresh
+                $0.failFirstDetail = failFirstDetail
+            }
+            let deviceEngine = DeviceEngine()
+            let grant = UUID()
+            let authGen = UUID()
+            let deadline = ContinuousClock.now + .seconds(30)
+            let channel = deviceEngine.ipc { _ in
+                TunnelPorts(client: 49162, service: 49152)
+            }
+            try await channel.open(grantID: grant, expiresAt: deadline, purpose: .deviceControl)
+            let provider = LiveControlDriver.DDIProvider(
+                cachedPath: { state.run { $0.cachedPath } },
+                fetchFresh: { force in
+                    state.run {
+                        $0.fetchCalls.append(force)
+                        return $0.freshPath
+                    }
+                },
+                invalidateForRetry: { state.run { $0.invalidations += 1 } },
+                recordFailure: { detail in state.run { $0.recordedFailures.append(detail) } },
+                recordSuccess: { state.run { $0.recordedSuccesses += 1 } }
+            )
+            let driver = LiveControlDriver(ddi: provider)
+            driver.bind(channel: channel, grantID: grant) { ipc, grantID, expiry in
+                let id = UUID()
+                try await ipc.reflect(.beginDiscovery(discoveryID: id, deadline: expiry), grantID: grantID)
+                try await ipc.reflect(.endDiscovery(discoveryID: id), grantID: grantID)
+                let engine = ControlEngineBridge(version: ControlEngineBridge.abiVersion) { request, fd, trust, callback in
+                    switch request.kind {
+                    case .connect:
+                        guard fd == 50000, trust == Data([1]) else { return .failure(.invalidRequest) }
+                        let failDetail: String? = state.run {
+                            $0.connectInputs.append(request.input)
+                            let d = $0.failFirstDetail
+                            $0.failFirstDetail = nil
+                            return d
+                        }
+                        callback(.followUp(operationID: request.operationID, generation: authGen, port: 51000))
+                        return .success(.init(supply: { id, port, fd in
+                            guard id == authGen, port == 51000, fd == 51000 else { return .invalidRequest }
+                            if let failDetail {
+                                let st: ControlEngineBridge.Status = failDetail == "ddi_not_mounted" ? .unsupported : .protocolError
+                                callback(.completed(.init(
+                                    operationID: request.operationID, stepID: request.stepID,
+                                    status: st, delivery: .notSent, acceptedCount: 0,
+                                    stage: 6, errorDetail: failDetail
+                                )))
+                            } else {
+                                callback(.completed(.init(
+                                    operationID: request.operationID, stepID: request.stepID,
+                                    status: .ok, delivery: .notSent, acceptedCount: 0
+                                )))
+                            }
+                            return .ok
+                        }, cancel: {}, release: {}))
+                    case .runStep:
+                        callback(.completed(.init(
+                            operationID: request.operationID, stepID: request.stepID,
+                            status: .ok, delivery: .accepted, acceptedCount: 1
+                        )))
+                        return .success(.init(supply: { _, _, _ in .ok }, cancel: {}, release: {}))
+                    case .close, .observe:
+                        callback(.completed(.init(
+                            operationID: request.operationID, stepID: request.stepID,
+                            status: .ok, delivery: .notSent, acceptedCount: 0
+                        )))
+                        return .success(.init(supply: { _, _, _ in .ok }, cancel: {}, release: {}))
+                    }
+                }
+                let trust = ControlConnectionTrust(record: .init(bytes: Data([1]), m2Verified: true), store: .init())
+                let session = ControlPairingSession(grant: grantID, deadline: expiry)
+                let wire = session.transport(
+                    panel: .init(width: 1488, height: 2266, rotation: 270),
+                    channel: ipc, trust: trust, engine: engine, bind: deviceEngine.bind
+                )
+                return .init(transport: wire, primaryPort: 50000, trust: trust)
+            }
+            let delivery = await driver.execute(.tap(x: 0.5, y: 0.5), stepID: UUID(), screenRevision: 1, deadline: deadline)
+            try check(delivery.outcome == .accepted, "\(name) tap accepted")
+            await driver.close()
+            await channel.disarm(grantID: grant)
+            return state
+        }
+
+        let mountedFast = try await runScenario(
+            name: "already-mounted no-cache", cached: nil, fresh: "/tmp/unused", failFirstDetail: nil
+        )
+        try check(mountedFast.run {
+            $0.connectInputs.count == 1 && $0.fetchCalls.isEmpty && $0.invalidations == 0 && $0.recordedSuccesses == 1
+        }, "already-mounted device never downloads DDI")
+
+        func decodedDDIPath(_ data: Data) -> String? {
+            (try? JSONSerialization.jsonObject(with: data) as? [String: String])?["ddi_path"]
+        }
+
+        let unmountedRecover = try await runScenario(
+            name: "unmounted ddi_not_mounted", cached: nil, fresh: "/tmp/fresh-ddi", failFirstDetail: "ddi_not_mounted"
+        )
+        try check(unmountedRecover.run {
+            $0.connectInputs.count == 2 && $0.fetchCalls == [false] && $0.invalidations == 0 &&
+            $0.recordedSuccesses == 1 && decodedDDIPath($0.connectInputs[1]) == "/tmp/fresh-ddi"
+        }, "ddi_not_mounted triggers download and single reconnect")
+
+        let badCacheRecover = try await runScenario(
+            name: "corrupt cached bundle", cached: "/tmp/bad-ddi", fresh: "/tmp/good-ddi", failFirstDetail: "ddi_digest_mismatch"
+        )
+        try check(badCacheRecover.run {
+            $0.connectInputs.count == 2 && $0.fetchCalls == [true] && $0.invalidations == 1 &&
+            $0.recordedSuccesses == 1 && decodedDDIPath($0.connectInputs[1]) == "/tmp/good-ddi"
+        }, "ddi_digest_mismatch invalidates bad cache and re-fetches")
+    }
+}
+#endif

@@ -1,0 +1,167 @@
+import Foundation
+import CryptoKit
+
+actor FreefallCallLoop {
+    struct Hooks: Sendable {
+        let capture: @Sendable (ContinuousClock.Instant?) async throws -> FreefallFrame
+        let dispatch: @Sendable (ControlStep) async throws -> Bool
+        let speak: @Sendable (String) async -> Void
+        let goal: @Sendable (String) async -> Void
+        let hardStop: @Sendable () -> Void
+        let teardown: @Sendable () -> Void
+    }
+
+    private let model: any FreefallModelClient
+    private let instructions: String
+    private var lateMemories: [String] = []
+    private var lastActionCompletion: ContinuousClock.Instant?
+    private let hooks: Hooks
+    private var active: Task<Void, Error>?
+    private var closed = false
+    private var pending = Pending()
+
+    private struct Pending {
+        var dialogue: [FreefallExchange] = []
+        var completed: [ControlStep] = []
+    }
+
+    init(model: any FreefallModelClient, instructions: String, hooks: Hooks) {
+        self.model = model
+        self.instructions = instructions
+        self.hooks = hooks
+    }
+
+    func appendMemory(_ text: String) -> Bool {
+        guard !closed else { return false }
+        lateMemories.append(text)
+        return true
+    }
+
+    func receive(_ event: DictationEvent) async throws {
+        guard !closed else { return }
+        if let text = event.draftText, BridgeCallStopDetector.isStopUtterance(text) {
+            stop()
+            if case .final = event { pending = Pending() }
+            return
+        }
+        if case .failure = event { throw FreefallError.dictationFailed }
+        guard case .final = event, let prompt = event.draftText else { return }
+        if active != nil { stop() }
+        let prior = pending
+        pending = Pending()
+        let task = Task { try await run(prompt, after: prior) }
+        active = task
+        defer { if active == task { active = nil } }
+        try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private static func normalized(_ commands: [FreefallCommand]) -> [FreefallCommand] {
+        var result: [FreefallCommand] = []
+        for command in commands {
+            switch command {
+            case .goal: continue
+            case .act(.openApp(let name, let bundleID)):
+                let app = name.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+                return result + [.act(.openApp(name: app, bundleID: bundleID))]
+            case .act(.openSetting), .act(.openURL), .malformed, .ask, .answer:
+                return result + [command]
+            case .act: result.append(command)
+            }
+        }
+        return result
+    }
+
+    private func run(_ prompt: String, after prior: Pending) async throws {
+        var completed = prior.completed
+        var failure: String?
+        var lastDigest: SHA256.Digest?
+        var lastCommands = [FreefallCommand]()
+        var repeats = 0
+        while true {
+            try Task.checkCancellation()
+            let frame = try await hooks.capture(lastActionCompletion)
+            try Task.checkCancellation()
+            lastActionCompletion = nil
+            let commands: [FreefallCommand]
+            do {
+                commands = try await model.turn(.init(instructions: instructions, prompt: prompt, frame: frame,
+                                                      completed: completed, dialogue: prior.dialogue, failure: failure,
+                                                      lateMemories: lateMemories))
+            } catch let error as FreefallError {
+                try Task.checkCancellation()
+                switch error {
+                case .rateLimited, .usageUnavailable, .http(429), .http(503):
+                    pending = Pending(dialogue: prior.dialogue, completed: completed)
+                default: break
+                }
+                throw error
+            }
+            try Task.checkCancellation()
+            let digest = SHA256.hash(data: frame.bytes)
+            let actions = Self.normalized(commands)
+            repeats = digest == lastDigest && actions == lastCommands ? repeats + 1 : 1
+            lastDigest = digest
+            lastCommands = actions
+            if repeats == 3 {
+                let korean = prompt.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
+                let notice = korean ? "더 진행되지 않아요. 어떻게 할까요?"
+                    : "I'm not making progress. How should I proceed?"
+                await ask(notice, about: prompt, after: prior, completed: completed)
+                return
+            }
+            failure = nil
+            batch: for command in commands {
+                try Task.checkCancellation()
+                switch command {
+                case .act(let step):
+                    do {
+                        let mapped = try frame.normalized(step)
+                        defer { lastActionCompletion = .now }
+                        guard try await hooks.dispatch(mapped) else { throw FreefallError.actionFailed }
+                    } catch let error where !(error is CancellationError) {
+                        failure = "\(step.freefallSummary) failed (\(error)) and may have partly run. Later commands were skipped."
+                        break batch
+                    }
+                    completed.append(step)
+                    switch step {
+                    case .openApp, .openSetting, .openURL: break batch
+                    default: break
+                    }
+                case .goal(let text): await hooks.goal(text)
+                case .malformed(let reason):
+                    failure = reason
+                    break batch
+                case .ask(let text):
+                    await ask(text, about: prompt, after: prior, completed: completed)
+                    return
+                case .answer(let text):
+                    await hooks.speak(text)
+                    return
+                }
+            }
+        }
+    }
+
+    private func ask(_ question: String, about prompt: String, after prior: Pending, completed: [ControlStep]) async {
+        pending = Pending(dialogue: prior.dialogue + [.init(request: prompt, question: question)], completed: completed)
+        await hooks.speak(question)
+    }
+
+    func stop(clearContext: Bool = false) {
+        if clearContext { pending = Pending() }
+        active?.cancel()
+        active = nil
+        hooks.hardStop()
+    }
+
+    func close() {
+        guard !closed else { return }
+        closed = true
+        stop()
+        hooks.teardown()
+    }
+}

@@ -1,0 +1,1493 @@
+#if CALL_AI_SELECTOR_CHECK
+import Foundation
+import Synchronization
+
+private let checks = Mutex(0)
+
+private struct CheckFailure: Error, CustomStringConvertible {
+    let message: String
+    let line: Int
+    var description: String { "line \(line): \(message)" }
+}
+
+private func expect(_ condition: @autoclosure () -> Bool, _ message: String, line: Int = #line) throws {
+    checks.withLock { $0 += 1 }
+    guard condition() else { throw CheckFailure(message: message, line: line) }
+}
+
+private final class MemoryKeychain: SkydiveKeychainBox, @unchecked Sendable {
+    struct ReadError: Error {}
+    private let lock = NSLock()
+    private var stored: Data?
+    private var failRead = false
+    func setFailRead(_ value: Bool) { lock.withLock { failRead = value } }
+    func read(account: String) throws -> Data? {
+        try lock.withLock {
+            if failRead { throw ReadError() }
+            return stored
+        }
+    }
+    func save(_ data: Data, account: String) { lock.withLock { stored = data } }
+    func delete(account: String) { lock.withLock { stored = nil } }
+}
+
+@MainActor
+private final class SpyTransport: CallTransport {
+    var connectCount = 0
+    var lastRoute: CallRoute?
+
+    func connect(request: CallStartRequest, connectionID: Int) async throws {
+        connectCount += 1
+        lastRoute = request.route
+    }
+
+    func disconnect(connectionID: Int) async {}
+}
+
+@MainActor
+private final class SpyScreenShare: ScreenShareSession {
+    var startCount = 0
+    var layout: ScreenVideoLayout?
+
+    func start(_ callbacks: ScreenShareCapture.Callbacks) async throws -> any ScreenShareSession {
+        startCount += 1
+        return self
+    }
+
+    func discardFrames() {}
+    func stop() {}
+}
+
+private final class MockDictationSession: DictationBackendSession, @unchecked Sendable {
+    private let lock = NSLock()
+    var finishedCount = 0
+    var cancelledCount = 0
+
+    func finish() {
+        lock.withLock { finishedCount += 1 }
+    }
+
+    func cancel() {
+        lock.withLock { cancelledCount += 1 }
+    }
+}
+
+private final class MockDictationBackend: DictationBackend, @unchecked Sendable {
+    let kind: DictationBackendKind
+    @MainActor var startCount = 0
+    @MainActor var lastConfig: DictationBackendConfiguration?
+    @MainActor var latestSession: MockDictationSession?
+    @MainActor var onEvent: (@MainActor (DictationEvent) -> Void)?
+    @MainActor var onAutoFinish: (@MainActor () -> Void)?
+
+    init(kind: DictationBackendKind = .custom) {
+        self.kind = kind
+    }
+
+    @MainActor
+    func start(
+        configuration: DictationBackendConfiguration,
+        onEvent: @escaping @MainActor (DictationEvent) -> Void,
+        onAutoFinish: @escaping @MainActor () -> Void
+    ) -> any DictationBackendSession {
+        startCount += 1
+        lastConfig = configuration
+        self.onEvent = onEvent
+        self.onAutoFinish = onAutoFinish
+        let session = MockDictationSession()
+        latestSession = session
+        return session
+    }
+
+    @MainActor
+    func emit(_ event: DictationEvent) {
+        onEvent?(event)
+    }
+
+    @MainActor
+    func triggerAutoFinish() {
+        onAutoFinish?()
+    }
+}
+
+private actor MockBridgeServer {
+    var agentsReachable = true
+    var failStartCall = false
+    var startCallStatusOverride: Int?
+    var failTurnsCount = 0
+    var failStopCount = 0
+    var failDeleteStatus: Int?
+    var sseStatusOverride: Int?
+    var requests: [(method: String, path: String, body: [String: Any]?)] = []
+    var sseContinuation: AsyncThrowingStream<UInt8, Error>.Continuation?
+    var pendingSSE: [String] = []
+    var sseRequests: [(path: String, lastEventID: String?)] = []
+    var nextAckText: String?
+    var nextSteered = false
+
+    func setAgentsReachable(_ value: Bool) {
+        agentsReachable = value
+    }
+
+    func setFailStartCall(_ value: Bool) {
+        failStartCall = value
+    }
+
+    func setStartCallStatusOverride(_ status: Int?) {
+        startCallStatusOverride = status
+    }
+
+    func setFailTurnsCount(_ count: Int) {
+        failTurnsCount = count
+    }
+
+    func setFailStopCount(_ count: Int) {
+        failStopCount = count
+    }
+
+    func setFailDeleteStatus(_ status: Int?) {
+        failDeleteStatus = status
+    }
+
+    func setSSEStatusOverride(_ status: Int?) {
+        sseStatusOverride = status
+    }
+
+    func setNextTurnResponse(steered: Bool, ackText: String?) {
+        nextSteered = steered
+        nextAckText = ackText
+    }
+
+    func handleHTTP(_ request: URLRequest) throws -> (Data, URLResponse) {
+        guard let url = request.url, let method = request.httpMethod else {
+            throw URLError(.badURL)
+        }
+        let dpop = request.value(forHTTPHeaderField: "DPoP") ?? ""
+        guard dpop.split(separator: ".").count == 3 else {
+            throw CheckFailure(message: "missing valid DPoP header on \(method) \(url.path)", line: #line)
+        }
+        if url.path.hasPrefix("/api/mobile/v1/calls") {
+            guard request.value(forHTTPHeaderField: "mobile-grant-version") == "grant-v1",
+                  request.value(forHTTPHeaderField: "Accept") == "application/json",
+                  request.timeoutInterval == 20 else {
+                throw CheckFailure(message: "invalid authorized call request", line: #line)
+            }
+        }
+        let jsonBody = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        requests.append((method, url.path, jsonBody))
+
+        func respond(_ status: Int, _ body: [String: Any]) -> (Data, URLResponse) {
+            let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
+            let resp = HTTPURLResponse(
+                url: url,
+                statusCode: status,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (data, resp)
+        }
+
+        switch (method, url.path) {
+        case ("GET", "/api/mobile/v1/agents"):
+            guard agentsReachable else {
+                throw URLError(.cannotConnectToHost)
+            }
+            return respond(200, [
+                "agents": ["alpha", "assistant"],
+                "agent_details": [
+                    ["id": "alpha", "name": "Alpha Assistant", "name_ko": "알파 비서", "display_name": "알파 비서"],
+                    ["id": "assistant", "name": "Assistant", "name_ko": "개인 비서", "display_name": "개인 비서"]
+                ],
+                "grant_version": "grant-v1",
+                "expires_in": 3600
+            ])
+        case ("POST", "/api/mobile/v1/calls"):
+            if failStartCall {
+                throw URLError(.cannotConnectToHost)
+            }
+            if let statusOverride = startCallStatusOverride {
+                return respond(statusOverride, ["error": "invalid_request"])
+            }
+            let agentID = (jsonBody?["agent_id"] as? String) ?? "alpha"
+            return respond(201, [
+                "call_id": "call1234",
+                "agent_id": agentID,
+                "status": "ready"
+            ])
+        case ("POST", "/api/mobile/v1/calls/call1234/turns"):
+            if failTurnsCount > 0 {
+                failTurnsCount -= 1
+                return respond(500, ["error": "internal_error"])
+            }
+            let originID = (jsonBody?["origin_id"] as? String) ?? "orig"
+            var resp: [String: Any] = [
+                "turn_id": "turn1",
+                "call_id": "call1234",
+                "origin_id": originID,
+                "steered": nextSteered,
+                "stopped": false
+            ]
+            if let nextAckText {
+                resp["ack_text"] = nextAckText
+            }
+            return respond(202, resp)
+        case ("POST", "/api/mobile/v1/calls/call1234/stop"):
+            if failStopCount > 0 {
+                failStopCount -= 1
+                return respond(500, ["error": "stop_failed"])
+            }
+            return respond(200, [
+                "stopped": true,
+                "call_id": "call1234"
+            ])
+        case ("DELETE", "/api/mobile/v1/calls/call1234"):
+            sseContinuation?.finish()
+            sseContinuation = nil
+            if let deleteStatus = failDeleteStatus {
+                return respond(deleteStatus, ["error": "delete_failed"])
+            }
+            return respond(200, [
+                "deleted": true,
+                "call_id": "call1234"
+            ])
+        default:
+            return respond(404, ["error": "not_found"])
+        }
+    }
+
+    func openSSE(_ request: URLRequest) throws -> (Int, AsyncThrowingStream<UInt8, Error>) {
+        guard let url = request.url else { throw URLError(.badURL) }
+        let dpop = request.value(forHTTPHeaderField: "DPoP") ?? ""
+        guard dpop.split(separator: ".").count == 3 else {
+            throw CheckFailure(message: "missing valid DPoP header on SSE stream", line: #line)
+        }
+        guard request.value(forHTTPHeaderField: "mobile-grant-version") == "grant-v1",
+              request.value(forHTTPHeaderField: "Accept") == "text/event-stream",
+              request.timeoutInterval == 300 else {
+            throw CheckFailure(message: "invalid authorized event request", line: #line)
+        }
+        sseRequests.append((url.path, request.value(forHTTPHeaderField: "Last-Event-ID")))
+        let (stream, continuation) = AsyncThrowingStream<UInt8, Error>.makeStream()
+        if let statusOverride = sseStatusOverride {
+            continuation.finish()
+            return (statusOverride, stream)
+        }
+        sseContinuation = continuation
+        if !pendingSSE.isEmpty {
+            for chunk in pendingSSE {
+                for byte in chunk.utf8 {
+                    continuation.yield(byte)
+                }
+            }
+            pendingSSE.removeAll()
+        }
+        return (200, stream)
+    }
+
+    func recordedTurnTexts() -> [String] {
+        requests.compactMap { req in
+            guard req.method == "POST", req.path.hasSuffix("/turns") else { return nil }
+            return req.body?["text"] as? String
+        }
+    }
+
+    func recordedTurnOriginIDs() -> [String] {
+        requests.compactMap { req in
+            guard req.method == "POST", req.path.hasSuffix("/turns") else { return nil }
+            return req.body?["origin_id"] as? String
+        }
+    }
+
+    func pushSSE(_ text: String) {
+        guard let cont = sseContinuation else {
+            pendingSSE.append(text)
+            return
+        }
+        for byte in text.utf8 {
+            cont.yield(byte)
+        }
+    }
+
+    func closeSSE() {
+        sseContinuation?.finish()
+        sseContinuation = nil
+    }
+
+    func recordedPaths() -> [(String, String)] {
+        requests.map { ($0.method, $0.path) }
+    }
+
+    func lastRequestStringField(method: String, path: String, key: String) -> String? {
+        requests.last(where: { $0.method == method && $0.path == path })?.body?[key] as? String
+    }
+}
+
+private func makePairedClient(server: MockBridgeServer) async throws -> (BridgeClient, URL) {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("BridgeCallCheck-\(UUID().uuidString)", isDirectory: true)
+    let store = BridgeLocalStore(directory: dir)
+    try await store.update { state in
+        state.bridgeURL = "https://macbook.ts.net:8446"
+        state.grantVersion = "grant-v1"
+        state.agents = [
+            BridgeAgent(id: "alpha", name: "Alpha Assistant", nameKo: "알파 비서")
+        ]
+    }
+    let keyStore = InMemoryBridgeKeyStore()
+    let client = BridgeClient(
+        store: store,
+        keyStore: keyStore,
+        now: { 1_798_691_200 },
+        transport: { req in try await server.handleHTTP(req) }
+    )
+    return (client, dir)
+}
+
+private func makeDefaults() throws -> (UserDefaults, String) {
+    let suite = "org.example.MobileDesk.CallAISelectorCheck.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suite) else {
+        throw CheckFailure(message: "failed to create isolated UserDefaults suite", line: #line)
+    }
+    defaults.removePersistentDomain(forName: suite)
+    return (defaults, suite)
+}
+
+@MainActor
+private func makeRuntime(
+    defaults: UserDefaults,
+    signedIn: Bool = true,
+    failKeychainRead: Bool = false,
+    skipRestoreAccount: Bool = false,
+    bridgeStatus: CallPCBridgeStatus = .unreachable,
+    bridgeProbe: (@Sendable () async -> CallPCBridgeStatus)? = nil,
+    bridgeCallSessionFactory: (@Sendable () -> any BridgeCallSessionProtocol)? = nil,
+    dictationBackend: (any DictationBackend)? = nil,
+    onBridgeSpeak: (@MainActor (String) -> Void)? = nil,
+    bridgeSpeechPermission: (@MainActor () async -> Bool)? = nil,
+    bridgeDictationRetryDelays: [Duration] = [.milliseconds(10), .milliseconds(10)],
+    loadContext: (@Sendable () async throws -> CallRuntime.Context)? = { (CallProfile(), []) },
+    loadProfile: @escaping @Sendable () throws -> CallProfile = { CallProfile() },
+    loadMemories: @escaping @Sendable () async -> [CallInstructionAssembler.MemoryNote]? = { [] },
+    screenShare: SpyScreenShare? = nil,
+    registerIntents: Bool = false
+) async throws -> (CallRuntime, SpyTransport) {
+    let keychain = MemoryKeychain()
+    if signedIn {
+        let session = SkydiveAuthSession(
+            accessToken: "test-token",
+            refreshToken: nil,
+            accountID: "acct-test",
+            expiresAt: Date().addingTimeInterval(3600)
+        )
+        let data = try JSONEncoder().encode(session)
+        keychain.save(data, account: "session")
+    }
+    if failKeychainRead {
+        keychain.setFailRead(true)
+    }
+    let authStore = SkydiveAuthStore(keychain: keychain, refresh: { $0 })
+    let transport = SpyTransport()
+    let captureHandler: ScreenShareCapture.Start?
+    if let screenShare {
+        captureHandler = { try await screenShare.start($0) }
+    } else {
+        captureHandler = nil
+    }
+    let runtime = CallRuntime(
+        authStore: authStore,
+        transport: transport,
+        keychain: keychain,
+        microphone: { true },
+        isDeviceEnrolled: { true },
+        isScreenShareSupported: { screenShare != nil },
+        screenShareCapture: captureHandler,
+        defaults: defaults,
+        isLiveCallSupported: true,
+        loadContext: loadContext,
+        loadProfile: loadProfile,
+        loadMemories: loadMemories,
+        registerIntents: registerIntents,
+        initialPCBridgeStatus: bridgeStatus,
+        pcBridgeProbe: bridgeProbe,
+        bridgeCallSessionFactory: bridgeCallSessionFactory ?? { BridgeCallSession(client: .shared) },
+        dictationBackend: dictationBackend,
+        onBridgeSpeak: onBridgeSpeak,
+        bridgeSpeechPermission: bridgeSpeechPermission,
+        bridgeDictationRetryDelays: bridgeDictationRetryDelays
+    )
+    if !skipRestoreAccount {
+        try await runtime.restoreAccount()
+    }
+    runtime.screenUnlocked()
+    return (runtime, transport)
+}
+
+@main
+@MainActor
+enum CallAISelectorCheck {
+    static func main() async throws {
+        try verifyAvailableBackendsAndMicrocopy()
+        try verifyP2EffortAndUnknownBackendPreservation()
+        try verifyPersistenceRoundTrip()
+        try verifyStartGateEvaluation()
+        try verifySSEParserAndStopDetector()
+        try await verifyBridgeCallSessionProtocolEndToEnd()
+        try await verifyP1RealBridgeProbeAndVoiceCallWithDictation()
+        try await verifyP1StartScreenShareRoutesIntoPCAgentNeverSilent()
+        try await verifyP1SelectionPersistsDuringActiveCall()
+        try await verifyRuntimeAndControlCenterUnreachableNeverFallsBack()
+        try await verifyExplicitSwitchAndPCAgentNotSelected()
+        try await verifyP0ScreenShareBlockedDuringActivePCAgentCall()
+        try await verifyP0EchoBargeInFilterDuringPCAgentCall()
+        try await verifyRemoteEndAndStreamGrantHandling()
+        try await verifyP1StopRetryAndDeleteFailureSurfaced()
+        try await verifyP1SilentFailuresSurfacedAndBoundedDictationRetry()
+        try await verifyP1PartialStopAndIdleStopPhrases()
+        try await verifyP1MemoryLoadingProfileErrorAnd400NotUnreachable()
+        try await verifyP1ControlCenterStartsPCAgentWhenAccountRestoreFails()
+        try await verifyAuditCoordinatorInterruptLockAndControlParity()
+        print("CallAISelectorCheck passed \(checks.withLock { $0 }) checks")
+    }
+
+    private static func verifyAvailableBackendsAndMicrocopy() throws {
+        try expect(
+            CallAIBackend.allCases == [.chatgptDirect, .pcAgent],
+            "exactly two backends initially: chatgptDirect and pcAgent"
+        )
+        let ko = Locale(identifier: "ko_KR")
+        try expect(CallAIBackend.chatgptDirect.title(locale: ko) == "ChatGPT", "Korean title for chatgptDirect must be ChatGPT without 직결")
+        try expect(!CallAIBackend.chatgptDirect.title(locale: ko).contains("직결"), "no 직결 in chatgptDirect title")
+        try expect(CallAIBackend.pcAgent.title(locale: ko) == "PC 에이전트", "Korean title for pcAgent")
+        try expect(!CallIntentError.pcBridgeUnreachable.message.contains("직결"), "no 직결 in unreachable message")
+        try expect(
+            CallIntentError.pcBridgeUnreachable.message == "맥북에 연결되지 않습니다. ChatGPT로 통화하거나 맥북이 켜져 있는지 확인해 주세요.",
+            "exact Korean unreachable message"
+        )
+    }
+
+    private static func verifyP2EffortAndUnknownBackendPreservation() throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let customEffort = CallAISelection(
+            backend: .pcAgent,
+            pcAgentID: "alpha",
+            pcModel: "claude-opus-5-6",
+            pcEffort: "max"
+        )
+        try expect(customEffort.pcEffort == "max", "arbitrary non-empty effort string preserved verbatim")
+        CallAISelectionStore.save(customEffort, to: defaults)
+        let loadedEffort = CallAISelectionStore.load(from: defaults)
+        try expect(loadedEffort.pcEffort == "max", "custom effort persists across load/save")
+
+        let xhigh = CallAISelection(backend: .pcAgent, pcAgentID: "alpha", pcModel: "claude-sonnet-5-6", pcEffort: "xhigh")
+        try expect(xhigh.pcEffort == "xhigh", "xhigh effort preserved verbatim")
+
+        defaults.set("gemini_api", forKey: CallAISelectionStore.selectedBackendKey)
+        let unknown = CallAISelectionStore.load(from: defaults)
+        try expect(unknown.unknownBackendRawValue == "gemini_api", "unknown future backend preserved on load")
+        try expect(unknown.persistedBackendRawValue == "gemini_api", "persistedBackendRawValue keeps gemini_api")
+        CallAISelectionStore.save(unknown, to: defaults)
+        try expect(
+            defaults.string(forKey: CallAISelectionStore.selectedBackendKey) == "gemini_api",
+            "saving selection with unknown backend does not silently overwrite to chatgpt_direct"
+        )
+        try expect(
+            CallAISelectionStore.evaluateStart(selection: unknown, bridgeStatus: .unreachable) == .blockedUnsupportedBackend("gemini_api"),
+            "unknown backend blocks start instead of silently falling back to ChatGPT"
+        )
+    }
+
+    private static func verifyPersistenceRoundTrip() throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let loaded = CallAISelectionStore.load(from: defaults)
+        try expect(loaded.backend == .chatgptDirect, "default backend is chatgptDirect")
+        try expect(loaded.unknownBackendRawValue == nil, "default unknownBackendRawValue is nil")
+        try expect(loaded.pcModel == "claude-sonnet-5-6", "default pcModel is claude-sonnet-5-6")
+        try expect(loaded.pcEffort == "low", "default pcEffort is low")
+
+        var selection = CallAISelection(
+            backend: .pcAgent,
+            pcAgentID: "alpha",
+            pcModel: CallPCModelPreset.sonnetLow.modelID,
+            pcEffort: CallPCModelPreset.sonnetLow.effort
+        )
+        CallAISelectionStore.save(selection, to: defaults)
+        let firstRead = CallAISelectionStore.load(from: defaults)
+        try expect(firstRead == selection, "selection round-trips through UserDefaults")
+
+        selection.pcModelPreset = .opusHigh
+        CallAISelectionStore.save(selection, to: defaults)
+        let escalated = CallAISelectionStore.load(from: defaults)
+        try expect(escalated.pcModel == "claude-opus-5-6" && escalated.pcEffort == "high", "escalated preset persists")
+
+        let ko = Locale(identifier: "ko_KR")
+        let en = Locale(identifier: "en_US")
+        let agents = [BridgeAgent(id: "alpha", name: "Alpha", nameKo: "알파 담당")]
+        let koreanName = escalated.agentName(in: agents, locale: ko)
+        try expect(escalated.pillLabel(locale: ko, agentName: koreanName) == "PC 에이전트 · 알파 담당", "pill label shows the agent name")
+        try expect(escalated.agentName(in: [], locale: ko) == nil, "unknown agent has no name")
+        try expect(escalated.pillLabel(locale: ko, agentName: nil) == "PC 에이전트", "pill label never shows a raw ID")
+        try expect(CallAISelection.saveTitle(agentName: koreanName, locale: ko) == "알파 담당과 통화하기로 저장", "save title, final consonant")
+        try expect(CallAISelection.saveTitle(agentName: "개인 비서", locale: ko) == "개인 비서와 통화하기로 저장", "save title, final vowel")
+        try expect(CallAISelection.saveTitle(agentName: escalated.agentName(in: agents, locale: en), locale: en) == "Save call with Alpha", "English save title")
+        try expect(CallAISelection.saveTitle(agentName: nil, locale: ko) == "PC 에이전트로 저장", "save title without a name")
+        let direct = CallAISelection(backend: .chatgptDirect)
+        try expect(direct.pillLabel(locale: ko, agentName: nil) == "ChatGPT · Skydive", "pill label shows Skydive")
+        defaults.removeObject(forKey: CallAISelectionStore.modeKey)
+        try expect(CallAISelectionStore.load(from: defaults).chatGPTMode == .skydive, "legacy selection")
+        let freefall = CallAISelection(chatGPTMode: .freefall)
+        CallAISelectionStore.save(freefall, to: defaults)
+        let saved = CallAISelectionStore.load(from: defaults)
+        try expect(saved == freefall && saved.usesFreefall, "Freefall persists")
+        try expect(saved.pillLabel(locale: ko, agentName: nil) == "ChatGPT · Freefall", "Freefall pill")
+        CallAISelectionStore.save(direct, to: defaults)
+    }
+
+    private static func verifyStartGateEvaluation() throws {
+        let direct = CallAISelection(backend: .chatgptDirect)
+        try expect(
+            CallAISelectionStore.evaluateStart(selection: direct, bridgeStatus: .unreachable) == .allowChatGPTDirect,
+            "chatgptDirect starts even when Mac bridge is unreachable"
+        )
+
+        let pc = CallAISelection(backend: .pcAgent, pcAgentID: "alpha")
+        try expect(
+            CallAISelectionStore.evaluateStart(selection: pc, bridgeStatus: .unreachable) == .blockedPCBridgeUnreachable,
+            "pcAgent when unreachable returns blockedPCBridgeUnreachable"
+        )
+        let agents = [BridgeAgent(id: "alpha", name: "Alpha Assistant")]
+        try expect(
+            CallAISelectionStore.evaluateStart(selection: pc, bridgeStatus: .reachable(agents: agents))
+                == .allowPCAgent(agentID: "alpha", model: "claude-sonnet-5-6", effort: "low"),
+            "pcAgent when reachable with valid agent allows PC agent call"
+        )
+    }
+
+    private static func verifySSEParserAndStopDetector() throws {
+        try expect(BridgeCallStopDetector.isStopUtterance("멈춰"), "멈춰 detected as stop")
+        try expect(BridgeCallStopDetector.isStopUtterance("아니 지금 멈춰줘!"), "아니 지금 멈춰줘 detected as stop")
+        try expect(BridgeCallStopDetector.isStopUtterance("그만해 주세요"), "그만해 주세요 detected as stop")
+        try expect(BridgeCallStopDetector.isStopUtterance("stop please"), "stop please detected as stop")
+        try expect(!BridgeCallStopDetector.isStopUtterance("29 말고 39로 바꿔줘"), "steer utterance is not stop")
+
+        let ssePayload = [
+            ": keepalive",
+            "id: 1",
+            "event: ack",
+            #"data: {"type":"ack","call_id":"c1","turn_id":"t1","origin_id":"o1","text":"네"}"#,
+            "",
+            "id: 2",
+            "event: goal",
+            #"data: {"type":"goal","call_id":"c1","turn_id":"t1","origin_id":"o1","text":"계산기 열기"}"#,
+            "",
+            "id: 3",
+            "event: steered",
+            #"data: {"type":"steered","call_id":"c1","turn_id":"t2","origin_id":"o2","text":"39로 바꿔","ack_text":"39로 바꿀게요."}"#,
+            "",
+            "id: 4",
+            "event: answer",
+            #"data: {"call_id":"c1","turn_id":"t2","origin_id":"o2","text":"1833입니다.","model":"claude-sonnet-5-6","effort":"low"}"#,
+            "",
+            "id: 5",
+            "event: stopped",
+            #"data: {"call_id":"c1","turn_id":"t2","origin_id":"o2","reason":"user_stop","idle":false}"#,
+            "",
+            ""
+        ].joined(separator: "\r\n")
+        var decoder = BridgeSSEByteLineDecoder()
+        var parser = BridgeSSEParser()
+        var parsed: [BridgeCallEvent] = []
+        for byte in ssePayload.utf8 {
+            if let line = decoder.append(byte), let event = parser.feedLine(line) {
+                parsed.append(event)
+            }
+        }
+        try expect(parsed.count == 5, "parsed all 5 SSE events including CRLF and keepalive")
+        try expect(parsed[0] == .ack(seq: 1, turnID: "t1", originID: "o1", text: "네"), "ack event parsed")
+        try expect(parsed[1] == .goal(seq: 2, turnID: "t1", originID: "o1", text: "계산기 열기"), "goal event parsed")
+        try expect(parsed[2] == .steered(seq: 3, turnID: "t2", originID: "o2", text: "39로 바꿔", ackText: "39로 바꿀게요."), "steered event parsed")
+        try expect(parsed[3] == .answer(seq: 4, turnID: "t2", originID: "o2", text: "1833입니다.", model: "claude-sonnet-5-6", effort: "low"), "answer event parsed")
+        try expect(parsed[4] == .stopped(seq: 5, turnID: "t2", originID: "o2", reason: "user_stop", idle: false), "stopped event parsed")
+        try expect(parser.lastEventID == 5, "lastEventID tracked to 5")
+    }
+
+    private static func verifyBridgeCallSessionProtocolEndToEnd() async throws {
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        await server.setNextTurnResponse(steered: true, ackText: "39로 바꿀게요.")
+        let session = BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+            try await server.openSSE(req)
+        })
+        let started = try await session.start(
+            agentID: "alpha",
+            model: "claude-sonnet-5-6",
+            effort: "max"
+        )
+        try expect(started.callID == "call1234" && started.agentID == "alpha", "POST /calls returns call_id")
+        let startEffort = await server.lastRequestStringField(method: "POST", path: "/api/mobile/v1/calls", key: "effort")
+        try expect(startEffort == "max", "POST /calls passes custom effort verbatim")
+
+        let receipt = try await session.sendUtterance("29 말고 39로 바꿔줘", originID: "orig-1")
+        try expect(receipt.steered && receipt.ackText == "39로 바꿀게요.", "POST /turns returns immediate ack_text")
+
+        let stopReceipt = try await session.sendUtterance("멈춰", originID: "orig-stop")
+        try expect(stopReceipt.stopped && stopReceipt.turnID == nil, "멈춰 hits POST /stop immediately without /turns")
+
+        let pathsBeforeClose = await server.recordedPaths()
+        try expect(pathsBeforeClose.contains(where: { $0.0 == "POST" && $0.1 == "/api/mobile/v1/calls/call1234/stop" }), "POST /stop recorded")
+        let turnRequests = pathsBeforeClose.filter { $0.1.hasSuffix("/turns") }
+        try expect(turnRequests.count == 1, "멈춰 never sent to /turns")
+
+        await session.close()
+        let pathsAfterClose = await server.recordedPaths()
+        try expect(pathsAfterClose.contains(where: { $0.0 == "DELETE" && $0.1 == "/api/mobile/v1/calls/call1234" }), "DELETE /calls/{id} recorded on close")
+    }
+
+    private static func verifyP1RealBridgeProbeAndVoiceCallWithDictation() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let probe = CallRuntime.makeBridgeProbe(client: client)
+        let reachableStatus = await probe()
+        try expect(reachableStatus.isReachable && reachableStatus.agents.count == 2, "makeBridgeProbe returns real granted agents when paired")
+        try expect(reachableStatus.agents.first?.nameKo == "알파 비서", "probe maps Korean agent name")
+
+        await server.setAgentsReachable(false)
+        let offlineStatus = await probe()
+        try expect(offlineStatus == .unreachable, "makeBridgeProbe returns unreachable when Mac offline")
+        await server.setAgentsReachable(true)
+
+        let dictation = MockDictationBackend()
+        var spoken: [String] = []
+        await server.setNextTurnResponse(steered: true, ackText: "39로 바꿀게요.")
+
+        CallAISelectionStore.save(
+            CallAISelection(backend: .pcAgent, pcAgentID: "alpha", pcModel: "claude-sonnet-5-6", pcEffort: "low"),
+            to: defaults
+        )
+
+        let (runtime, transport) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .unreachable,
+            bridgeProbe: probe,
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            dictationBackend: dictation,
+            onBridgeSpeak: { spoken.append($0) }
+        )
+
+        try await runtime.startCall()
+        try expect(runtime.isPCAgentCallActive && runtime.hasSession, "PC Agent call starts without ChatGPT sign-in")
+        try expect(transport.connectCount == 0, "PC Agent call does not touch Skydive transport")
+        try expect(dictation.startCount == 1, "continuous dictation starts immediately when PC Agent call connects")
+
+        dictation.triggerAutoFinish()
+        try expect(dictation.latestSession?.finishedCount == 1, "autoFinish calls finish() on active dictation session")
+        dictation.emit(.final("29 말고 39로 바꿔줘"))
+        try await Task.sleep(for: .milliseconds(50))
+
+        try expect(dictation.startCount == 2, "continuous dictation restarts after final utterance")
+        try expect(spoken == ["39로 바꿀게요."], "immediate ack_text spoken right from /turns response")
+
+        await server.pushSSE([
+            "id: 1",
+            "event: ack",
+            #"data: {"type":"ack","call_id":"call1234","turn_id":"turn1","origin_id":"o1","text":"네"}"#,
+            "",
+            "id: 2",
+            "event: steered",
+            #"data: {"type":"steered","call_id":"call1234","turn_id":"turn1","origin_id":"o1","text":"39로 바꿔","ack_text":"39로 바꿀게요."}"#,
+            "",
+            "id: 3",
+            "event: goal",
+            #"data: {"type":"goal","call_id":"call1234","turn_id":"turn1","origin_id":"o1","text":"계산기에서 47×39 입력 중"}"#,
+            "",
+            "id: 4",
+            "event: answer",
+            #"data: {"call_id":"call1234","turn_id":"turn1","origin_id":"o1","text":"1833입니다.","model":"claude-sonnet-5-6","effort":"low"}"#,
+            "",
+            ""
+        ].joined(separator: "\n"))
+        try await Task.sleep(for: .milliseconds(80))
+
+        try expect(runtime.goalText == "계산기에서 47×39 입력 중", "SSE goal updates runtime goalText")
+        try expect(runtime.liveActivityText == "계산기에서 47×39 입력 중", "SSE goal updates Live Activity text")
+        try expect(spoken == ["39로 바꿀게요.", "1833입니다."], "duplicate SSE ack/steered deduplicated, final answer spoken")
+
+        dictation.emit(.partial("멈춰"))
+        try await Task.sleep(for: .milliseconds(80))
+        let stopCount = await server.recordedPaths().filter { $0.0 == "POST" && $0.1 == "/api/mobile/v1/calls/call1234/stop" }.count
+        try expect(stopCount == 1, "partial 멈춰 immediately triggers POST /stop without waiting for AI")
+
+        await runtime.stop()
+        try expect(!runtime.isPCAgentCallActive && !runtime.hasSession, "stop() cleanly tears down PC Agent call")
+        let deleted = await server.recordedPaths().contains { $0.0 == "DELETE" && $0.1 == "/api/mobile/v1/calls/call1234" }
+        try expect(deleted, "stop() calls DELETE /api/mobile/v1/calls/{id}")
+    }
+
+    private static func verifyP1StartScreenShareRoutesIntoPCAgentNeverSilent() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let capture = SpyScreenShare()
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            screenShare: capture
+        )
+
+        try expect(runtime.canStartScreenShare, "screenShare button enabled for PC Agent even without ChatGPT sign-in")
+        await runtime.startScreenShare()
+        try expect(runtime.isPCAgentCallActive && runtime.hasSession, "startScreenShare routes directly into BridgeCallSession")
+        try expect(capture.startCount == 0, "zero screen-share picker opened for PC Agent call")
+        await runtime.stop()
+
+        await server.setFailStartCall(true)
+        await runtime.startScreenShare()
+        try expect(!runtime.isPCAgentCallActive, "failed bridge start does not enter live state")
+        try expect(
+            runtime.setupNotice == CallIntentError.pcBridgeUnreachable.message,
+            "startScreenShare sets explicit setupNotice when bridge call fails (never silently returns)"
+        )
+    }
+
+    private static func verifyP1SelectionPersistsDuringActiveCall() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let capture = SpyScreenShare()
+        let (runtime, transport) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: true,
+            bridgeStatus: .unreachable,
+            screenShare: capture
+        )
+
+        try await runtime.startCall()
+        if let connID = runtime.connectionID {
+            runtime.coordinator.connected(connectionID: connID)
+            runtime.publish()
+        }
+        try expect(runtime.hasSession && !runtime.canConfigure, "ChatGPT call is active so canConfigure is false")
+        try expect(transport.connectCount == 1, "ChatGPT call connected")
+
+        let nextPC = CallAISelection(backend: .pcAgent, pcAgentID: "alpha", pcModel: "claude-opus-5-6", pcEffort: "high")
+        runtime.updateCallAISelection(nextPC)
+        try expect(runtime.callAISelection == nextPC, "updateCallAISelection succeeds even while a call is running")
+        try expect(CallAISelectionStore.load(from: defaults) == nextPC, "selection persists to UserDefaults during active call")
+
+        await runtime.startScreenShare(capture: { try await capture.start($0) })
+        try expect(capture.startCount == 1, "live ChatGPT session can still upgrade to screen share because !hasSession guards PC routing")
+
+        await runtime.stop()
+        try expect(!runtime.hasSession, "call stopped")
+
+        do {
+            try await runtime.startCall()
+            throw CheckFailure(message: "next call should use newly persisted pcAgent selection", line: #line)
+        } catch CallRuntime.Failure.pcBridgeUnreachable {}
+    }
+
+    private static func verifyRuntimeAndControlCenterUnreachableNeverFallsBack() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer {
+            CallIntentBus.shared.clear()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let pcSelection = CallAISelection(backend: .pcAgent, pcAgentID: "alpha")
+        CallAISelectionStore.save(pcSelection, to: defaults)
+
+        let capture = SpyScreenShare()
+        let (runtime, transport) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: true,
+            bridgeStatus: .unreachable,
+            screenShare: capture,
+            registerIntents: true
+        )
+
+        try expect(runtime.callAISelection == pcSelection, "CallRuntime loads persisted pcAgent selection")
+
+        do {
+            try await runtime.startCall()
+            throw CheckFailure(message: "expected CallRuntime.Failure.pcBridgeUnreachable", line: #line)
+        } catch CallRuntime.Failure.pcBridgeUnreachable {}
+        try expect(transport.connectCount == 0, "startCall never silently falls back to ChatGPT when bridge unreachable")
+
+        await runtime.startScreenShare()
+        try expect(capture.startCount == 0, "startScreenShare never silently starts ChatGPT when bridge unreachable")
+        try expect(
+            runtime.setupNotice == CallIntentError.pcBridgeUnreachable.message,
+            "startScreenShare sets exact Korean unreachable notice"
+        )
+
+        runtime.clearSetupNotice()
+        do {
+            _ = try await CallIntentBus.shared.toggleCall(includeScreenShare: true)
+            throw CheckFailure(message: "expected CallIntentError.pcBridgeUnreachable from ToggleCallIntent", line: #line)
+        } catch CallIntentError.pcBridgeUnreachable {}
+
+        try expect(transport.connectCount == 0 && capture.startCount == 0,
+                   "Control Center toggleCall never silently falls back to ChatGPT")
+        try expect(runtime.pendingSetupDestination == .callAISelector,
+                   "Control Center unreachable error routes setup to callAISelector")
+        try expect(
+            DiagnosticErrorCode.forCallError(CallRuntime.Failure.pcBridgeUnreachable) == .pcBridgeUnreachable,
+            "pcBridgeUnreachable maps to MD-NET-03"
+        )
+    }
+
+    private static func verifyExplicitSwitchAndPCAgentNotSelected() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer {
+            CallIntentBus.shared.clear()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: nil), to: defaults)
+        let agents = [BridgeAgent(id: "alpha", name: "Alpha Assistant")]
+        let (runtime, transport) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: true,
+            bridgeStatus: .reachable(agents: agents),
+            registerIntents: true
+        )
+
+        do {
+            _ = try await CallIntentBus.shared.toggleCall(includeScreenShare: false)
+            throw CheckFailure(message: "expected CallIntentError.pcAgentNotSelected", line: #line)
+        } catch CallIntentError.pcAgentNotSelected {}
+        try expect(transport.connectCount == 0, "missing agent ID never falls back to ChatGPT")
+
+        runtime.switchToChatGPTDirect()
+        try expect(runtime.callAISelection.backend == .chatgptDirect, "explicit switch updates runtime selection")
+        try expect(runtime.setupNotice == nil, "explicit switch clears pcAgentNotSelected setupNotice")
+        try expect(CallAISelectionStore.load(from: defaults).backend == .chatgptDirect, "explicit switch persists")
+
+        try await runtime.startCall()
+        try expect(transport.connectCount == 1 && transport.lastRoute == .skydive,
+                   "after explicit switch to ChatGPT, startCall connects via skydive")
+    }
+
+    private static func verifyP0ScreenShareBlockedDuringActivePCAgentCall() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let capture = SpyScreenShare()
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+
+        let (runtime, transport) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: true,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            screenShare: capture
+        )
+
+        try await runtime.startCall()
+        try expect(runtime.isPCAgentCallActive, "PC Agent call is active")
+        try expect(!runtime.canStartScreenShare, "canStartScreenShare must be false while PC Agent call is active")
+
+        await runtime.startScreenShare()
+        try expect(capture.startCount == 0, "startScreenShare must not open ReplayKit while PC Agent call is active")
+        try expect(transport.connectCount == 0, "startScreenShare must not enter Skydive while PC Agent call is active")
+
+        do {
+            try await runtime.startCall()
+            throw CheckFailure(message: "startCall must throw busy during active PC Agent call", line: #line)
+        } catch CallRuntime.Failure.busy {}
+
+        do {
+            try await runtime.startCall(computerVideoSize: (390, 844))
+            throw CheckFailure(message: "startCall(computerVideoSize:) must throw busy during active PC Agent call", line: #line)
+        } catch CallRuntime.Failure.busy {}
+
+        try expect(transport.connectCount == 0 && capture.startCount == 0, "Skydive and ReplayKit remain untouched")
+        await runtime.stop()
+    }
+
+    private static func verifyP0EchoBargeInFilterDuringPCAgentCall() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dictation = MockDictationBackend()
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            dictationBackend: dictation
+        )
+
+        try await runtime.startCall()
+        await server.pushSSE([
+            "id: 1",
+            "event: answer",
+            #"data: {"call_id":"call1234","turn_id":"t1","origin_id":"o1","text":"계산기에서 결과를 확인했습니다."}"#,
+            "",
+            ""
+        ].joined(separator: "\n"))
+        try await Task.sleep(for: .milliseconds(50))
+
+        dictation.emit(.final("계산기에서 결과를 확인했습니다"))
+        try await Task.sleep(for: .milliseconds(40))
+        let turnsAfterEcho = await server.recordedTurnTexts()
+        try expect(turnsAfterEcho.isEmpty, "speakerphone echo of agent answer is dropped")
+
+        dictation.emit(.final("네"))
+        try await Task.sleep(for: .milliseconds(40))
+        let turnsAfterNoise = await server.recordedTurnTexts()
+        try expect(turnsAfterNoise.isEmpty, "single-syllable noise is dropped while agent is speaking")
+
+        dictation.emit(.final("아니 39로 바꿔줘"))
+        try await Task.sleep(for: .milliseconds(50))
+        let turnsAfterBargeIn = await server.recordedTurnTexts()
+        try expect(turnsAfterBargeIn == ["아니 39로 바꿔줘"], "real user barge-in while speaking is accepted")
+
+        await server.pushSSE([
+            "id: 2",
+            "event: answer",
+            #"data: {"call_id":"call1234","turn_id":"t2","origin_id":"o2","text":"바꿨습니다."}"#,
+            "",
+            ""
+        ].joined(separator: "\n"))
+        try await Task.sleep(for: .milliseconds(40))
+
+        runtime.bridgeSpeechPlaybackDidFinish()
+        dictation.emit(.final("네"))
+        try await Task.sleep(for: .milliseconds(50))
+        let turnsAfterIdleYes = await server.recordedTurnTexts()
+        try expect(turnsAfterIdleYes == ["아니 39로 바꿔줘", "네"], "real user 네 while idle is never dropped")
+
+        await runtime.stop()
+    }
+
+    private static func verifyRemoteEndAndStreamGrantHandling() async throws {
+        for reason in ["server_shutdown", "grant_revoked", "call_deleted"] {
+            let (defaults, suite) = try makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            let server = MockBridgeServer()
+            let (client, tempDir) = try await makePairedClient(server: server)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            var spoken: [String] = []
+            CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+
+            let (runtime, _) = try await makeRuntime(
+                defaults: defaults,
+                signedIn: false,
+                bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+                bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+                bridgeCallSessionFactory: {
+                    BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                        try await server.openSSE(req)
+                    })
+                },
+                onBridgeSpeak: { spoken.append($0) }
+            )
+
+            try await runtime.startCall()
+            try expect(runtime.isPCAgentCallActive, "call active before \(reason)")
+
+            await server.pushSSE([
+                "id: 1",
+                "event: stopped",
+                #"data: {"call_id":"call1234","reason":"\#(reason)"}"#,
+                "",
+                ""
+            ].joined(separator: "\n"))
+            try await Task.sleep(for: .milliseconds(80))
+
+            try expect(!runtime.isPCAgentCallActive && !runtime.hasSession, "\(reason) ends PC call")
+            try expect(runtime.state == .ended(.remoteEnded), "\(reason) sets state to ended(.remoteEnded)")
+            try expect(runtime.setupNotice != nil && !spoken.isEmpty, "\(reason) displays and speaks end notice")
+            if reason == "server_shutdown" || reason == "grant_revoked" {
+                try expect(runtime.pcBridgeStatus == .unreachable, "\(reason) marks bridge unreachable")
+            }
+        }
+
+        for status in [401, 403, 404] {
+            let (defaults, suite) = try makeDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            let server = MockBridgeServer()
+            await server.setSSEStatusOverride(status)
+            let (client, tempDir) = try await makePairedClient(server: server)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            var spoken: [String] = []
+            CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+
+            let (runtime, _) = try await makeRuntime(
+                defaults: defaults,
+                signedIn: false,
+                bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+                bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+                bridgeCallSessionFactory: {
+                    BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                        try await server.openSSE(req)
+                    })
+                },
+                onBridgeSpeak: { spoken.append($0) }
+            )
+
+            try await runtime.startCall()
+            try await Task.sleep(for: .milliseconds(80))
+
+            try expect(!runtime.isPCAgentCallActive && runtime.state == .ended(.remoteEnded), "SSE \(status) terminates active PC call")
+            try expect(runtime.setupNotice != nil && !spoken.isEmpty, "SSE \(status) displays and speaks end notice")
+            let version = await client.cachedSnapshot().grantVersion
+            try expect(version == (status == 401 ? nil : "grant-v1"), "only SSE 401 clears the grant (received \(status))")
+        }
+    }
+
+    private static func verifyP1StopRetryAndDeleteFailureSurfaced() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        var spoken: [String] = []
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            onBridgeSpeak: { spoken.append($0) }
+        )
+
+        try await runtime.startCall()
+        await server.setFailStopCount(2)
+        let failedStop = await runtime.stopPCAgentCurrentTurn()
+        try expect(!failedStop, "stop returns false when both initial and retry /stop fail")
+        try expect(runtime.goalText != "중지됨" && runtime.goalText != "Stopped", "must not show 중지됨 when /stop fails")
+        try expect(runtime.setupNotice != nil && !spoken.isEmpty, "surfaces visual and spoken error on /stop failure")
+        let stopCallsAfterFail = await server.recordedPaths().filter { $0.0 == "POST" && $0.1.hasSuffix("/stop") }.count
+        try expect(stopCallsAfterFail == 2, "/stop retried once before failing")
+
+        await server.setFailStopCount(1)
+        let recoveredStop = await runtime.stopPCAgentCurrentTurn()
+        try expect(recoveredStop, "/stop succeeds on single retry")
+        try expect(runtime.goalText == "중지됨" || runtime.goalText == "Stopped", "shows 중지됨 only after /stop succeeds")
+
+        await server.setFailDeleteStatus(500)
+        await runtime.stop()
+        try expect(!runtime.isPCAgentCallActive, "call ends even if DELETE fails")
+        try expect(runtime.setupNotice != nil, "DELETE failure is surfaced instead of swallowed")
+    }
+
+    private static func verifyP1SilentFailuresSurfacedAndBoundedDictationRetry() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dictation = MockDictationBackend()
+        var spoken: [String] = []
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            dictationBackend: dictation,
+            onBridgeSpeak: { spoken.append($0) },
+            bridgeDictationRetryDelays: [.milliseconds(10), .milliseconds(10)]
+        )
+
+        try await runtime.startCall()
+
+        await server.setFailTurnsCount(1)
+        let sent = await runtime.sendPCAgentUtterance("알람 맞춰줘")
+        try expect(!sent, "utterance send failure returns false")
+        try expect(runtime.failedBridgeUtterance == "알람 맞춰줘", "unsent utterance preserved for retry")
+        try expect(runtime.setupNotice != nil && !spoken.isEmpty, "utterance send failure surfaced visually and spoken")
+
+        let retried = await runtime.retryFailedPCAgentUtterance()
+        try expect(retried, "retryFailedPCAgentUtterance succeeds")
+        try expect(runtime.failedBridgeUtterance == nil, "failedBridgeUtterance cleared after retry succeeds")
+        let originIDs = await server.recordedTurnOriginIDs()
+        try expect(originIDs.count == 2 && originIDs[0] == originIDs[1], "retry preserves origin_id for idempotency")
+
+        let spokenBeforeError = spoken.count
+        await server.pushSSE([
+            "id: 1",
+            "event: error",
+            #"data: {"call_id":"call1234","error":"runner crashed"}"#,
+            "",
+            ""
+        ].joined(separator: "\n"))
+        try await Task.sleep(for: .milliseconds(50))
+        try expect(runtime.inkText?.contains("runner crashed") == true, "bridge server error surfaced visually")
+        try expect(spoken.count > spokenBeforeError && spoken.last?.contains("runner crashed") == true, "bridge server error spoken")
+
+        let spokenBeforeDictFail = spoken.count
+        dictation.emit(.failure)
+        try await Task.sleep(for: .milliseconds(35))
+        dictation.emit(.failure)
+        try await Task.sleep(for: .milliseconds(35))
+        dictation.emit(.failure)
+        try await Task.sleep(for: .milliseconds(60))
+        try expect(dictation.startCount == 3, "dictation stops retrying after bounded failures (1 initial + 2 retries)")
+        try expect(spoken.count > spokenBeforeDictFail && runtime.setupNotice != nil, "dictation stop surfaces visual and spoken error")
+        await runtime.stop()
+
+        let legacyDictation = MockDictationBackend(kind: .appleLegacySpeech)
+        var legacySpoken: [String] = []
+        let (legacyRuntime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            dictationBackend: legacyDictation,
+            onBridgeSpeak: { legacySpoken.append($0) },
+            bridgeSpeechPermission: { false }
+        )
+        try await legacyRuntime.startCall()
+        try expect(legacyDictation.startCount == 0, "denied legacy speech permission does not start or spin dictation")
+        try expect(legacyRuntime.setupNotice != nil && !legacySpoken.isEmpty, "denied legacy speech permission surfaces visual and spoken error")
+        await legacyRuntime.stop()
+    }
+
+    private static func verifyP1PartialStopAndIdleStopPhrases() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dictation = MockDictationBackend()
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            dictationBackend: dictation
+        )
+
+        try await runtime.startCall()
+
+        dictation.emit(.final("취소해줘"))
+        try await Task.sleep(for: .milliseconds(50))
+        let turnsAfterIdle1 = await server.recordedTurnTexts()
+        try expect(turnsAfterIdle1 == ["취소해줘"], "idle 취소해줘 forwarded to /turns")
+        let stopsAfterIdle1 = await server.recordedPaths().filter { $0.0 == "POST" && $0.1.hasSuffix("/stop") }.count
+        try expect(stopsAfterIdle1 == 0, "idle 취소해줘 does not hit /stop")
+
+        await server.pushSSE([
+            "id: 1",
+            "event: answer",
+            #"data: {"call_id":"call1234","turn_id":"t1","origin_id":"o1","text":"완료했습니다."}"#,
+            "",
+            ""
+        ].joined(separator: "\n"))
+        try await Task.sleep(for: .milliseconds(40))
+        runtime.bridgeSpeechPlaybackDidFinish()
+
+        dictation.emit(.final("하지 마"))
+        try await Task.sleep(for: .milliseconds(50))
+        let turnsAfterIdle2 = await server.recordedTurnTexts()
+        try expect(turnsAfterIdle2 == ["취소해줘", "하지 마"], "idle 하지 마 forwarded to /turns")
+
+        let activeDictationSession = dictation.latestSession
+        dictation.emit(.partial("취소"))
+        try await Task.sleep(for: .milliseconds(40))
+        try expect(activeDictationSession?.cancelledCount == 0, "partial 취소 must NOT cancel dictation session")
+        let stopsAfterPartial = await server.recordedPaths().filter { $0.0 == "POST" && $0.1.hasSuffix("/stop") }.count
+        try expect(stopsAfterPartial == 1, "partial 취소 during active turn sends /stop immediately")
+
+        dictation.emit(.final("취소 버튼 눌러줘"))
+        try await Task.sleep(for: .milliseconds(60))
+        let turnsAfterNonStopFinal = await server.recordedTurnTexts()
+        try expect(
+            turnsAfterNonStopFinal == ["취소해줘", "하지 마", "취소 버튼 눌러줘"],
+            "non-stop final sentence after partial stop is still forwarded to /turns"
+        )
+
+        dictation.emit(.partial("멈춰"))
+        try await Task.sleep(for: .milliseconds(40))
+        dictation.emit(.final("멈춰"))
+        try await Task.sleep(for: .milliseconds(50))
+        let stopsAfterRealStop = await server.recordedPaths().filter { $0.0 == "POST" && $0.1.hasSuffix("/stop") }.count
+        try expect(stopsAfterRealStop == 2, "final 멈춰 after partial 멈춰 does not send duplicate /stop")
+        let turnsAfterRealStop = await server.recordedTurnTexts()
+        try expect(
+            turnsAfterRealStop == ["취소해줘", "하지 마", "취소 버튼 눌러줘"],
+            "final 멈춰 after partial 멈춰 is not forwarded to /turns"
+        )
+
+        await runtime.stop()
+    }
+
+    private static func verifyP1MemoryLoadingProfileErrorAnd400NotUnreachable() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+
+        let memoryNote = CallInstructionAssembler.MemoryNote(text: "좋아하는 커피는 아메리카노", approved: true, topic: "취향")
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            loadContext: nil,
+            loadProfile: { CallProfile(systemPrompt: "짧게 대답해 주세요.") },
+            loadMemories: { [memoryNote] }
+        )
+
+        try await runtime.startCall()
+        let packetSent = await server.lastRequestStringField(method: "POST", path: "/api/mobile/v1/calls", key: "call_instruction_packet") ?? ""
+        try expect(packetSent.contains("좋아하는 커피는 아메리카노"), "approved memory is loaded into call_instruction_packet")
+        try expect(packetSent.contains("짧게 대답해 주세요."), "profile prompt is included in call_instruction_packet")
+        try expect(runtime.injectedMemoryState == .loaded(1) && runtime.injectedMemories.count == 1, "injectedMemories reflects loaded memories")
+        await runtime.stop()
+
+        await server.setStartCallStatusOverride(400)
+        do {
+            try await runtime.startCall()
+            throw CheckFailure(message: "expected Failure.unavailable on HTTP 400", line: #line)
+        } catch CallRuntime.Failure.unavailable {}
+        try expect(runtime.pcBridgeStatus.isReachable, "HTTP 400 must not mark Mac bridge unreachable")
+
+        await runtime.startScreenShare()
+        try expect(
+            runtime.setupNotice != CallIntentError.pcBridgeUnreachable.message && runtime.setupNotice == CallIntentError.failed.message,
+            "HTTP 400 via startScreenShare must not show unreachable notice"
+        )
+        await server.setStartCallStatusOverride(nil)
+
+        let hugePrompt = String(repeating: "가", count: 7_000)
+        let (largePacketRuntime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            loadContext: nil,
+            loadProfile: { CallProfile(systemPrompt: hugePrompt) },
+            loadMemories: { [] }
+        )
+
+        try await largePacketRuntime.startCall()
+        let largePacketSent = await server.lastRequestStringField(method: "POST", path: "/api/mobile/v1/calls", key: "call_instruction_packet") ?? ""
+        try expect(largePacketSent.utf8.count > 16 * 1024, ">16KB instruction packet is sent intact without truncation")
+        await largePacketRuntime.stop()
+
+        let invalidProfile = CallProfile(skills: [.init(title: " ", steps: "a", enabled: true)])
+        let (invalidProfileRuntime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            loadContext: nil,
+            loadProfile: { invalidProfile },
+            loadMemories: { [] }
+        )
+
+        do {
+            try await invalidProfileRuntime.startCall()
+            throw CheckFailure(message: "expected CallProfileError.invalidSkill instead of dropping instructions", line: #line)
+        } catch CallProfileError.invalidSkill {}
+
+        await invalidProfileRuntime.startScreenShare()
+        try expect(
+            invalidProfileRuntime.setupNotice != nil && invalidProfileRuntime.setupNotice != CallIntentError.pcBridgeUnreachable.message,
+            "profile validation error surfaces specific notice instead of unreachable"
+        )
+    }
+
+    private static func verifyP1ControlCenterStartsPCAgentWhenAccountRestoreFails() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer {
+            CallIntentBus.shared.clear()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+
+        let (runtime, transport) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            failKeychainRead: true,
+            skipRestoreAccount: true,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            registerIntents: true
+        )
+
+        let outcome = try await CallIntentBus.shared.toggleCall(includeScreenShare: true)
+        try expect(outcome == .startedVoiceOnly, "Control Center starts PC Agent call even when ChatGPT keychain restore would fail")
+        try expect(runtime.isPCAgentCallActive && !runtime.isSignedIn, "PC Agent call active without ChatGPT sign-in")
+        try expect(transport.connectCount == 0, "Skydive transport untouched")
+        await runtime.stop()
+    }
+
+    private static func verifyAuditCoordinatorInterruptLockAndControlParity() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+        let dictation = MockDictationBackend()
+
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            dictationBackend: dictation
+        )
+
+        try await runtime.startCall()
+        guard let connID = runtime.connectionID else {
+            throw CheckFailure(message: "PC Agent call must own a CallCoordinator connectionID", line: #line)
+        }
+        try expect(!runtime.canControl, "PC voice call must keep canControl false")
+        try expect(runtime.goalText != nil && runtime.liveActivityText != nil, "PC voice call sets Live Activity goal text")
+
+        await runtime.screenLocked()
+        try expect(runtime.isPCAgentCallActive && runtime.connectionID == connID, "screenLocked keeps PC voice call alive")
+        try expect(runtime.goalText != nil && runtime.liveActivityText != nil, "screenLocked preserves Live Activity goal text when no screen share")
+        runtime.screenUnlocked()
+
+        await runtime.interrupted(connectionID: connID, routeLost: true)
+        try expect(!runtime.isPCAgentCallActive, "headphone unplug / routeLost tears down active PC call session")
+        try expect(runtime.connectionID == nil, "routeLost clears active connectionID")
+        guard case .reconnecting(let live, _) = runtime.state, live.request.route == .agentDesk else {
+            throw CheckFailure(message: "interrupted PC call should enter reconnecting state via CallCoordinator", line: #line)
+        }
+
+        try await runtime.startCall(resume: true)
+        try expect(runtime.isPCAgentCallActive && runtime.connectionID != nil && runtime.connectionID != connID,
+                   "PC Agent call resumes cleanly through CallCoordinator without ChatGPT sign-in")
+        guard let resumedID = runtime.connectionID else {
+            throw CheckFailure(message: "Missing resumed PC call connection", line: #line)
+        }
+        await runtime.interrupted(connectionID: connID, routeLost: false)
+        try expect(runtime.connectionID == resumedID, "A stale interruption cannot stop the resumed call")
+        await runtime.interrupted(connectionID: resumedID, routeLost: false)
+        try expect(!runtime.isPCAgentCallActive && runtime.connectionID == nil, "A phone call interrupts PC audio")
+        try expect(!runtime.canStartScreenShare && !runtime.canControl, "PC call stays voice-only during interruption")
+        try await runtime.startCall(resume: true)
+        try expect(runtime.isPCAgentCallActive && runtime.connectionID != resumedID, "PC audio resumes after a phone call")
+
+        let cachedAgents = await client.cachedSnapshot().agents
+        try expect(cachedAgents.first?.id == "alpha", "BridgeLocalStore is the single source of truth for cached PC agents")
+        await runtime.stop()
+    }
+}
+#endif

@@ -1,0 +1,74 @@
+# ChatGPT Freefall 통화 모드
+
+통화할 AI에서 ChatGPT를 고르면 실시간 음성(Skydive)과 화면 보고 조작(Freefall) 중 하나를 저장할 수 있다. 처음 쓰거나 기존 설정에 통화 방식이 없으면 Skydive로 시작한다. Freefall은 화면 공유를 시작한 뒤 통화한다.
+
+## iPhone과 iPad에서 로그인할 수 있는가
+
+실제 iPad에서 `App/SkydiveBrowserAuth.swift`의 `CallLogin`이 127.0.0.1에서 HTTP 콜백을 받는 것을 확인했다. Freefall도 이 수신기와 시스템 인증 화면을 사용한다. 앱이 전경에서 루프백 포트를 확보하면 인증 화면을 열고, 유효한 GET 콜백에 응답한 뒤 수신기와 인증 화면을 닫는다. 취소해도 수신기를 닫는다. 인증 코드를 원격 중계 서버로 보내지 않는다.
+
+두 방식의 PKCE와 state, 토큰 저장소는 분리한다. 실제 iPad에서 확인한 범위는 루프백 로그인이다. 이번 자동 검사는 모의 인증과 추론 응답만 사용하며 실제 계정의 구독 동의나 사용 권한은 확인하지 않는다.
+
+[참여 조건](https://developers.openai.com/siwc/token-sharing-open-source)에 맞는 공개 프로젝트, 로컬 개인 프로젝트 또는 승인된 비공개 앱인지 배포 전에 확인한다. 로그인만으로 대화 기록이나 구독 추론 권한이 생기지 않는다.
+
+## 인증 및 저장 계약
+
+1. 설치별 UUID를 한 번 저장하고 계정 전환 뒤에도 같은 `urn:uuid:<UUID>`를 사용한다. 빈 포트를 먼저 확보하고 `http://127.0.0.1:<port>/auth/callback`을 만든다. 이후 시도에서 포트만 바꿀 수 있다. localhost는 사용하지 않는다.
+2. 매번 FreefallAuth를 새로 만든다. 독립적인 32바이트 난수 세 개를 패딩 없는 base64url로 바꿔 state, nonce, code_verifier로 쓴다. code_challenge는 verifier의 UTF-8 바이트를 SHA-256으로 해시해 같은 방식으로 인코딩한다.
+3. `https://auth.openai.com/api/accounts/authorize`에 response_type=code, code_challenge_method=S256, code_challenge, state, nonce, redirect_uri, ext_agent_host_id, resource=`https://api.openai.com/v1`, scope=`openid profile email offline_access resource.invoke chatgpt.tokens.use.direct`를 전달한다. 첫 등록은 client_id=dynamic_agent_client와 agent_name_hint=Mobile Desk를 보낸다. 재인증은 저장한 발급 ID를 쓰고 이름 힌트를 뺀다.
+4. 정확한 리디렉션 주소와 state를 대조한다. 동의 거부(error=access_denied)는 accessDenied로, 나머지 오류는 invalidCallback으로 구분한다. 중복 필드, 빈 코드, 신규 등록의 발급 ID 누락, 기존 ID 변경을 거부한다. Exchange.clientID를 교환 전에 등록 정보로 보존한다. `https://auth.openai.com/api/accounts/oauth/token`에 폼 POST로 grant_type=authorization_code, 발급 client_id, code, code_verifier, 앞서 쓴 redirect_uri와 resource를 전달한다. 클라이언트 비밀값은 없다.
+5. HTTP 200 본문만 Exchange.accept에 넘긴다. 주입하는 verifyIDToken은 [OIDC 메타데이터](https://auth.openai.com/.well-known/openid-configuration)의 JWKS로 서명과 발급자, 발급 ID에 대한 audience, 만료를 검사한 뒤 검증된 sub와 nonce를 반환해야 한다. 재인증 때는 선택 계정의 sub도 대조한다. 모듈은 nonce와 실제 허용된 chatgpt.tokens.use.direct 범위를 확인한다. JWT 본문만 디코딩해 신뢰하지 않는다.
+6. FreefallKeychain은 한 계정과 발급 ID에 고정한다. FreefallCredentials는 앱 전용 Keychain generic password 항목에 FreefallTokens 전체를 하나로 저장한다. 동기화를 끄고 kSecAttrAccessibleWhenUnlockedThisDeviceOnly를 쓴다. 교체는 SecItemUpdate 한 번으로 한다. 인증 URL, 코드, 자격 증명, 화면과 본문을 로그·분석·진단에 남기지 않는다. 토큰과 PKCE 값을 담은 타입은 문자열로 출력해도 내용을 가린다. 계정 전환 전에 루프와 갱신 작업을 정리한다.
+7. [토큰 수명](https://developers.openai.com/siwc/token-sharing-open-source/token-reference)은 접근 1시간, 갱신 30일이다. expires_in 기준 만료 60초 전부터 또는 첫 401에 같은 토큰 주소로 grant_type=refresh_token, 발급 client_id, refresh_token, resource를 폼 전송한다. scope는 생략한다. 계정당 클라이언트 하나가 갱신 작업을 공유하고 교체 토큰을 저장한 뒤 401 요청을 한 번만 재시도한다. 반복 401은 인증 오류로 전달한다. 무효 갱신 코드가 확인되면 자격 증명을 지우고 기존 등록으로 로그인한다. 일시적 장애에는 보존한다. 로그아웃은 발견 문서의 revocation_endpoint에 refresh token과 token_type_hint=refresh_token, client_id를 전송하고 로컬 자격 증명을 지운다. 설치 ID와 등록은 유지한다.
+
+브라우저, 리스너, 서명 검증기, 실제 Keychain, 네트워크 전송은 통합 측 책임이다. FreefallTransport는 요청의 취소를 전파하고, 리디렉션으로 인증 정보를 전달하지 않으며 HTTP 상태, 전체 SSE 바이트, Retry-After를 초로 환산한 값 또는 nil을 반환한다.
+
+## 화면과 사용 한도
+
+[추론 규격](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)과 [미리 보기 제약](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)에 따라 같은 OAuth Bearer로 GET /v1/models를 호출한다. 계정이 바뀌면 다시 조회하고 visibility가 list인 항목의 slug를 사용한다. 문서 예시는 gpt-6.2-sol이다. [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)는 빠른 이미지 처리 후보이며 해당 계정 목록에 있을 때만 선택한다. 고정된 구독 모델 목록은 없다. 작은 분류기도 목록과 기능을 확인한 후 선택한다.
+
+이미지 지원 모델은 [Responses 이미지 입력](https://developers.openai.com/api/docs/guides/images-vision)으로 JPEG 또는 PNG의 base64 데이터 URL을 받는다. POST https://api.openai.com/v1/responses에 model, instructions, store=false, stream=true를 넣는다. input 배열의 user 메시지에 input_text와 input_image를 넣고 image_url에 `data:image/jpeg;base64,…` 또는 `data:image/png;base64,…`를 담는다. 동영상, 오디오, 파일 업로드, 내장 computer use, previous_response_id를 쓰지 않는다. HTTP 200만으로 실행하지 않는다. response.completed의 완료된 output_text만 파싱한다. 델타, 거절, 불완전한 스트림은 조작으로 이어지지 않는다.
+
+[사용량 안내](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)에 따르면 Plus의 5시간 한도는 연결 앱들이 공유하며 Pro에는 이 한도가 적용되지 않는다. 앱별 한도도 있다. [오류 복구 지침](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)에 따라 429에서 현재 턴을 끝낸다. subscription_sharing_usage_limit_exceeded면 구독 요청을 보류하고 [사용량 설정](https://chatgpt.com/settings/usage)을 안내한다. HTTP 200 스트림의 response.failed나 error에 같은 코드가 오면 똑같이 처리한다. 503의 subscription_sharing_usage_unavailable은 사용량을 확인하지 못한 상태이므로 usageUnavailable로 구분하고, 자격 증명을 보존한 채 나중에 다시 시도하도록 안내한다. 일반 429도 자동 재실행하지 않는다. 재시도 시각은 서버가 제공한 경우만 표시한다. 429만 보고 5시간이 남았다고 계산하거나 유료 키로 전환하지 않는다.
+
+## 통화 루프와 경계
+
+1. CallProfile, 개인 지침, 활성 스킬과 CallMemory의 승인된 메모를 CallInstructionAssembler.assemble에 넣고 실제 화면 크기를 전달한다. 결과의 instructions를 루프에 준다. Freefall의 출력 규칙이 기존 computer.* 표기와 픽셀 단위를 JSON과 정규화 좌표로 대체한다. 정책과 확인 조건은 유지한다.
+2. DictationBackend는 iOS 26 이상에서 지원 언어와 자산을 확인해 SpeechTranscriber를 선택하고 가능하지 않으면 기존 음성 인식을 쓴다. EchoBargeInFilter로 CallVoiceSpeaker의 반향을 제거한 뒤 DictationEvent를 전달한다. 이벤트 소비자는 이전 receive의 모델 완료를 기다리지 않고 다음 발화를 전달할 수 있어야 한다.
+3. 부분·최종 발화를 BridgeCallStopDetector.isStopUtterance로 판정한다. ‘멈춰 줘’, ‘그만해’ 같은 중지 요청이면 모델을 부르지 않고 로컬에서 작업을 취소하고 hardStop으로 재생과 대기 중인 제어를 즉시 중지한다. 이미 전달된 기기 동작은 되돌릴 수 없다. 늦게 도착한 모델 결과를 폐기한다. 일반 부분 발화는 무시한다. 새 최종 발화가 이전 작업을 대체한다. 음성 인식 실패는 dictationFailed로 알리기만 하고 진행 중인 기기 작업은 유지한다.
+4. 기본은 직접 비전 턴이다. 향후 선택적 소형 분류기는 중지 판정 뒤에 둔다. 화면이 필요 없는 대화만 별도 응답하고 불확실하면 비전 턴으로 보낸다. 동의된 최신 화면 한 장과 발화, 이번 요청에서 성공한 단계 요약을 보낸다. 입력한 텍스트와 URL 본문은 단계 요약에서 뺀다.
+5. 명령을 순서대로 실행한다. dispatch는 [기기 제어 계약](DeviceControlSpec.md)에 따라 실제 수신 앱 확인, 화면 판본 대조, 동의 확인, 새 단계 ID 부여, 실행 결과 확인을 맡는다. 모델이 제시한 앱 이름으로 권한을 부여하지 않는다. 실패·불확실·거절 시 false 또는 오류를 반환한다. 오류 설명은 다음 모델 요청에 들어가므로 입력한 텍스트나 URL을 담지 않는다. 동작이 실패하거나 명령 JSON이 잘못되면 그 묶음의 남은 명령만 버리고, 실패 내용과 새 화면을 다음 턴에 보내 계속한다. 앱·설정·URL을 연 뒤에도 남은 명령을 버리고 화면을 다시 캡처한다. 화면 캡처, 인증, 한도, 네트워크 오류는 요청을 끝낸다.
+6. 턴 수에는 제한이 없다. 캡처한 화면의 SHA-256 값이 그대로이고 정규화한 조작 명령이 세 번 연속 같으면 세 번째 조작을 실행하기 전에 멈춘다. 목표 문구만 바뀌어도 같은 조작으로 본다. 화면이나 조작이 바뀌면 새로 센다. “더 진행되지 않아요. 어떻게 할까요?” 또는 “I'm not making progress. How should I proceed?”라고 묻고 통화를 유지한다. ask처럼 앞선 요청과 질문, 실행한 단계를 보관한다. 사용자가 계속하라고 하거나 방향을 바꾸면 새 화면에서 다시 시작한다.
+7. goal은 순서와 길이에 제한을 두지 않는다. 민감 정보 검사 뒤 Live Activity에 반영하고, 표시 길이는 기존 normalizeGoal이 맞춘다. ask는 결제 직전에 한 번, 그리고 부탁하지 않은 영구 삭제·외부 전송·개인정보 공유가 필요할 때만 쓴다. 앞선 명령을 실행한 뒤 질문을 말하고 다음 발화를 기다린다. 이전 요청, 질문, 성공한 단계는 루프가 보관했다가 다음 최종 발화와 함께 보낸다. 최종 발화가 중지 요청이면 이 맥락을 지운다. answer는 답변을 읽고 발화 처리를 끝낸다. 통화는 유지한다. close는 한 번만 중지하고 teardown으로 음성 인식, 캡처와 활동을 정리한다.
+
+### 명령과 제공자 교체
+
+예를 들어 첫 응답이 아래와 같으면 설정을 연 뒤 다음 화면을 관찰한다.
+
+```json
+{"commands":[{"type":"goal","text":"Wi-Fi 확인"},{"type":"open_setting","name":"wifi"}]}
+```
+
+| type | 필드와 의미 |
+| --- | --- |
+| tap | x, y는 왼쪽 위 기준 0~1 |
+| long_press | x, y, duration_ms |
+| swipe 또는 drag | from_x, from_y, to_x, to_y, duration_ms |
+| wait | milliseconds |
+| type 또는 type_text | text, field를 ControlStep.typeText로 변환 |
+| key | name. 대소문자를 구분하지 않으며 SkydiveCommandAdapter.keyStep으로 변환한다. home은 ControlStep.home, return은 enter가 된다 |
+| open_app | app_name |
+| open_setting | name은 ControlSettingsScreen의 값 |
+| open_url | url은 HTTPS, receiver_name은 수신 앱 |
+| goal | text는 민감 정보를 뺀 짧은 목표 |
+| ask | text로 질문하고 묶음을 끝냄 |
+| answer | text로 마지막 답변을 하고 묶음을 끝냄 |
+
+외부 제공자가 직접 명령을 실행하지 않는다. 모든 구현은 같은 Swift 계약을 따른다.
+
+```swift
+protocol FreefallModelClient: Sendable {
+    func turn(_ input: FreefallTurn) async throws -> [FreefallCommand]
+}
+```
+
+Claude 어댑터는 instructions를 system에, 발화와 단계 요약 및 이미지 바이트를 Messages의 텍스트와 base64 이미지 블록에 넣는다. Gemini 어댑터는 systemInstruction과 contents의 text, inlineData로 변환한다. 온디바이스 어댑터는 동일한 화면 바이트와 텍스트를 로컬 비전 모델에 전달한다. 각 구현은 인증과 전송을 분리하고 완료된 결과를 FreefallCommand.parse로 변환해 반환한다. parse는 잘못된 명령 앞까지의 명령과 malformed 하나를 돌려준다. 취소를 전파하고 인증·한도·잘못된 응답 오류를 FreefallError로 통일한다. 루프, 화면 콜백, 동의 절차, 발화와 활동 처리는 그대로 사용한다. 제공자 변경은 사용자가 선택할 때만 한다.

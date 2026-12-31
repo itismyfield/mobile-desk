@@ -1,0 +1,286 @@
+#if os(iOS)
+import SwiftUI
+
+@MainActor
+struct ControlEnrollmentView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var controller = ControlEnrollmentController()
+    @State private var ddiManifestURL = DeviceImageSettings.loadManifestURL()
+    @State private var ddiStatus: DeviceImageCacheStatus = .unconfigured
+    @State private var ddiErrorKey: LocalizedStringKey?
+    var embedded = false
+
+    var body: some View {
+        if embedded {
+            content
+        } else {
+            NavigationStack {
+                content
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("done") { dismiss() }
+                        }
+                    }
+            }
+        }
+    }
+
+    private var content: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                status
+                ddiServer
+                instructions
+                cleanup
+            }
+            .frame(maxWidth: 620, alignment: .leading)
+            .padding()
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("enrollmentTitle")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            controller.refreshStatus()
+            refreshDDIStatus()
+        }
+        .onDisappear { controller.cancelEnrollment() }
+    }
+
+    private var status: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            badge
+                .font(.subheadline.weight(.semibold))
+                .accessibilityIdentifier("controlEnrollmentStatus")
+            if case .failed(let issue) = controller.state {
+                let code = DiagnosticErrorCode.forEnrollmentIssue(issue)
+                DiagnosticIssueView(
+                    code: code,
+                    snapshot: DiagnosticSnapshot.forEnrollment(
+                        errorCode: code,
+                        enrollmentState: controller.state
+                    )
+                )
+            }
+            if controller.state.inProgress {
+                Button(role: .cancel, action: controller.cancelEnrollment) {
+                    Label("enrollmentCancel", systemImage: "xmark.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            } else {
+                Button {
+                    controller.startEnrollment()
+                } label: {
+                    Label("enrollmentStart", systemImage: "plus.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(controller.busy)
+                .accessibilityIdentifier("controlEnrollmentStart")
+            }
+            Button(action: controller.refreshStatus) {
+                Label("enrollmentRefresh", systemImage: "arrow.clockwise")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(controller.busy)
+        }
+        .controlSize(.large)
+        .padding()
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    @ViewBuilder private var badge: some View {
+        switch controller.state {
+        case .idle(true), .completed:
+            badge("enrollmentEnrolled", symbol: "checkmark.circle.fill", color: .green)
+        case .idle(false):
+            badge("enrollmentMissing", symbol: "circle.dashed", color: .secondary)
+        case .preparing:
+            badge("enrollmentPreparing", symbol: "hourglass", color: .accentColor)
+        case .awaitingSettings:
+            badge("enrollmentWaiting", symbol: "clock.fill", color: .accentColor)
+        case .failed(let issue):
+            badge(issue.message, symbol: "exclamationmark.circle.fill", color: .red)
+        }
+    }
+
+    private func badge(_ title: LocalizedStringKey, symbol: String, color: Color) -> some View {
+        Label(title, systemImage: symbol)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(color)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var ddiServer: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("ddiServerTitle").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("ddiServerHelp").font(.footnote).foregroundStyle(.secondary)
+            Text(ddiStatus.titleKey)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(ddiStatus.isFailure ? Color.red : Color.secondary)
+                .accessibilityIdentifier("ddiCacheStatus")
+            if let guidance = ddiStatus.guidanceKey {
+                Text(guidance)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("ddiCacheGuidance")
+            }
+            TextField("ddiServerPlaceholder", text: $ddiManifestURL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("ddiManifestURLField")
+            if let ddiErrorKey {
+                Text(ddiErrorKey).font(.footnote).foregroundStyle(.red)
+            }
+            Button(action: saveDDIManifestURL) {
+                Label("profileSave", systemImage: "checkmark.circle")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("ddiManifestURLSave")
+            if ddiStatus.canClearCache {
+                Button(role: .destructive, action: clearDDICache) {
+                    Label("ddiCacheClear", systemImage: "trash")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("ddiCacheClear")
+            }
+        }
+        .padding()
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func refreshDDIStatus() {
+        ddiManifestURL = DeviceImageSettings.loadManifestURL()
+        Task {
+            ddiStatus = await DeviceImageCache.shared.status()
+        }
+    }
+
+    private func saveDDIManifestURL() {
+        Task {
+            do {
+                try await DeviceImageCache.shared.updateManifestURL(ddiManifestURL)
+                ddiErrorKey = nil
+                ddiStatus = await DeviceImageCache.shared.status()
+                _ = await DeviceImageCache.shared.proactiveRefreshIfNeeded()
+                ddiStatus = await DeviceImageCache.shared.status()
+            } catch {
+                ddiErrorKey = "ddiServerInvalidURL"
+            }
+        }
+    }
+
+    private func clearDDICache() {
+        Task {
+            try? await DeviceImageCache.shared.clearCache()
+            ddiStatus = await DeviceImageCache.shared.status()
+        }
+    }
+
+    private var instructions: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("enrollmentSteps").font(.headline).accessibilityAddTraits(.isHeader)
+            step(1, "enrollmentStepStart")
+            step(2, "enrollmentStepSettings")
+            step(3, "enrollmentStepPair")
+            step(4, "enrollmentStepReturn")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func step(_ number: Int, _ text: LocalizedStringKey) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(verbatim: String(number))
+                .font(.subheadline.bold())
+                .foregroundStyle(Color.accentColor)
+                .frame(minWidth: 26, minHeight: 26)
+                .background(Color.accentColor.opacity(0.1), in: Circle())
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var cleanup: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("enrollmentCleanupTitle").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("enrollmentCleanupReason").foregroundStyle(.secondary)
+            Text("enrollmentCleanupSteps")
+            Divider()
+            Button(role: .destructive, action: controller.deleteEnrollment) {
+                Label("enrollmentDelete", systemImage: "trash")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .disabled(controller.busy)
+            .accessibilityIdentifier("controlEnrollmentDelete")
+        }
+        .font(.subheadline)
+        .padding()
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+private extension DeviceImageCacheStatus {
+    var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
+    var canClearCache: Bool {
+        switch self {
+        case .cached, .failed: true
+        case .unconfigured, .pending: false
+        }
+    }
+
+    var titleKey: LocalizedStringKey {
+        switch self {
+        case .unconfigured: "ddiStatusUnconfigured"
+        case .pending: "ddiStatusPending"
+        case .cached(_, false): "ddiStatusCached"
+        case .cached(_, true): "ddiStatusCachedFallback"
+        case .failed(let failure):
+            switch failure {
+            case .invalidURL, .insecureURL: "ddiFailInsecure"
+            case .invalidManifest, .missingBundle, .invalidPath: "ddiFailManifest"
+            case .hashMismatch: "ddiFailHashMismatch"
+            case .downloadFailed, .storageFailed: "ddiFailDownload"
+            case .ddiNotMounted: "ddiFailNotMounted"
+            case .tssRejected: "ddiFailTSSRejected"
+            case .timeout: "ddiFailTimeout"
+            case .mountFailed: "ddiFailMount"
+            }
+        }
+    }
+
+    var guidanceKey: LocalizedStringKey? {
+        switch self {
+        case .failed: "ddiFailGuidance"
+        default: nil
+        }
+    }
+}
+
+private extension ControlEnrollmentIssue {
+    var message: LocalizedStringKey {
+        switch self {
+        case .unsupported: "enrollmentUnsupported"
+        case .backgroundUnavailable: "enrollmentBackgroundUnavailable"
+        case .expired: "enrollmentExpired"
+        case .cancelled: "enrollmentCancelled"
+        case .rejected: "enrollmentRejected"
+        case .storageFailed: "enrollmentStorageFailed"
+        case .busy: "enrollmentBusy"
+        }
+    }
+}
+#endif

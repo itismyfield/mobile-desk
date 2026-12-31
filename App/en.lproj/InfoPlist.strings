@@ -1,0 +1,3 @@
+"NSMicrophoneUsageDescription" = "Dictate a draft before sending.";
+"NSSpeechRecognitionUsageDescription" = "Transcribe speech on this device.";
+"NSLocalNetworkUsageDescription" = "Connect to the AgentDesk server you select on your private network.";

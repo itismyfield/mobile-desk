@@ -1,0 +1,205 @@
+name: MobileDeskDevice
+include:
+  - path: ../build/DeviceDeps/Linkage.yml
+    relativePaths: true
+    optional: true
+packages:
+  BotAvatarsKit:
+    path: ../ThirdParty/BotAvatarsKit
+options:
+  developmentLanguage: en
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTED_PLATFORMS: iphoneos
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    MOBILE_DESK_COMMIT: "dev"
+    MOBILE_DESK_DISPLAY_NAME: Mobile Desk
+    MOBILE_DESK_APP_ID: org.example.MobileDesk
+    MOBILE_DESK_ROUTE_ID: org.example.MobileDesk.route
+    MOBILE_DESK_WIDGETS_ID: org.example.MobileDesk.widgets
+    MOBILE_DESK_APP_GROUP: "group.$(MOBILE_DESK_APP_ID)"
+    DEVELOPMENT_TEAM: "$(MOBILE_DESK_SIGNING_TEAM)"
+    CODE_SIGN_STYLE: Automatic
+targets:
+  MobileDesk:
+    type: application
+    platform: iOS
+    sources:
+      - path: ../App
+        excludes: ["**/._*", "._*"]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(MOBILE_DESK_APP_ID)"
+        OTHER_LDFLAGS: "$(inherited) -lresolv"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MOBILE_DESK_CONTROL_ENGINE"
+        SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/../build/DeviceDeps/mobile_desk_control.h"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/../build/DeviceDeps"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/../build/DeviceDeps"
+    info:
+      path: ../build/DeviceInfo/MobileDesk.plist
+      properties:
+        CFBundleDisplayName: "$(MOBILE_DESK_DISPLAY_NAME)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        MobileDeskCommit: "$(MOBILE_DESK_COMMIT)"
+        MobileDeskAppGroup: "$(MOBILE_DESK_APP_GROUP)"
+        NSLocalNetworkUsageDescription: Connect to the AgentDesk server you select on your private network.
+        NSBonjourServices: ["_remotepairing-pairable-host._tcp.", "_remotepairing._tcp."]
+        NSMicrophoneUsageDescription: Dictate a draft before sending.
+        NSSpeechRecognitionUsageDescription: Transcribe speech on this device.
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIBackgroundModes: [audio, processing, screen-capture]
+        NSSupportsLiveActivities: true
+        BGTaskSchedulerPermittedIdentifiers:
+          - "$(PRODUCT_BUNDLE_IDENTIFIER).control.enroll.*"
+    entitlements:
+      path: ../build/DeviceInfo/MobileDesk.entitlements
+      properties:
+        com.apple.security.application-groups: ["$(MOBILE_DESK_APP_GROUP)"]
+        com.apple.developer.networking.networkextension: [packet-tunnel-provider]
+    dependencies:
+      - package: BotAvatarsKit
+      - target: MobileDeskRoute
+        embed: true
+      - target: MobileDeskWidgets
+        embed: true
+      - target: MobileDeskShare
+        embed: true
+      - framework: ../build/DeviceDeps/libmobile_desk_control.a
+        link: true
+        embed: false
+      - sdk: Security.framework
+      - sdk: CoreFoundation.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: BackgroundTasks.framework
+  MobileDeskRoute:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ../Route/Extension
+        excludes: ["._*"]
+      - path: ../App/TunnelProtocol.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(MOBILE_DESK_ROUTE_ID)"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/../build/DeviceDeps/RouteLab.h"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/../Route/Engine/cmd/archive"
+          - "$(SRCROOT)/../build/DeviceDeps"
+        OTHER_LDFLAGS: "$(inherited) -lresolv"
+    info:
+      path: ../build/DeviceInfo/MobileDeskRoute.plist
+      properties:
+        CFBundleDisplayName: Mobile Desk Route
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).PacketTunnelProvider"
+    entitlements:
+      path: ../build/DeviceInfo/MobileDeskRoute.entitlements
+      properties:
+        com.apple.developer.networking.networkextension: [packet-tunnel-provider]
+    dependencies:
+      - framework: ../build/DeviceDeps/RouteLab.a
+        link: true
+        embed: false
+      - sdk: NetworkExtension.framework
+      - sdk: Security.framework
+      - sdk: CoreFoundation.framework
+  MobileDeskWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ../Widgets
+        excludes: ["._*"]
+      - path: ../App
+        includes: ["*.lproj/Localizable.strings"]
+      - path: ../App/SharedWidgetStore.swift
+      - path: ../App/ControlLiveActivity.swift
+      - path: ../App/CellularControlStart.swift
+      - path: ../App/CallAppIntents.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(MOBILE_DESK_WIDGETS_ID)"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+    info:
+      path: ../build/DeviceInfo/MobileDeskWidgets.plist
+      properties:
+        CFBundleDisplayName: Mobile Desk Control
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        MobileDeskAppGroup: "$(MOBILE_DESK_APP_GROUP)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: ../build/DeviceInfo/MobileDeskWidgets.entitlements
+      properties:
+        com.apple.security.application-groups: ["$(MOBILE_DESK_APP_GROUP)"]
+    dependencies:
+      - sdk: ActivityKit.framework
+      - sdk: AppIntents.framework
+      - sdk: WidgetKit.framework
+  MobileDeskShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ../ShareExtension
+        excludes: ["._*"]
+      - path: ../App
+        includes: ["*.lproj/Localizable.strings"]
+      - path: ../App/SharedWidgetStore.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(MOBILE_DESK_APP_ID).share"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+    info:
+      path: ../build/DeviceInfo/MobileDeskShare.plist
+      properties:
+        CFBundleDisplayName: "$(MOBILE_DESK_DISPLAY_NAME)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        MobileDeskAppGroup: "$(MOBILE_DESK_APP_GROUP)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 5
+              NSExtensionActivationSupportsFileWithMaxCount: 5
+    entitlements:
+      path: ../build/DeviceInfo/MobileDeskShare.entitlements
+      properties:
+        com.apple.security.application-groups: ["$(MOBILE_DESK_APP_GROUP)"]
+    dependencies:
+      - sdk: AppIntents.framework
+schemes:
+  MobileDesk:
+    build:
+      targets:
+        MobileDesk: all
+    archive:
+      config: Release

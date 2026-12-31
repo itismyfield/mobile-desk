@@ -1,0 +1,127 @@
+import XCTest
+
+#if targetEnvironment(simulator)
+final class CallProfileTests: XCTestCase {
+    @MainActor
+    private func openSkills(_ app: XCUIApplication) {
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let labels = NSPredicate(format: "label IN %@", ["Skills", "스킬"])
+        let tab = app.descendants(matching: .any).matching(labels).firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.tap()
+        XCTAssertTrue(app.buttons["profilePrompt"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func save(_ app: XCUIApplication) {
+        let save = app.buttons["profileSave"]
+        let close = app.buttons["profileCancel"]
+        save.tap()
+        let doneLabel = NSPredicate(format: "label IN %@", ["Done", "완료"])
+        let saved = XCTNSPredicateExpectation(predicate: doneLabel, object: close)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
+        close.tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: save)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
+    }
+
+    @MainActor
+    func testPromptPersistsAndClears() throws {
+        let app = XCUIApplication(bundleIdentifier: "org.example.MobileDesk")
+        let field = app.descendants(matching: .any)["profilePromptText"]
+        let prompt = "Desk \(Int.random(in: 100000...999999))"
+        func openPrompt() {
+            openSkills(app)
+            app.buttons["profilePrompt"].tap()
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+        }
+        defer { app.terminate() }
+        openPrompt()
+        let original = field.value as? String
+        let blank = original?.isEmpty == true || (original != nil && original == field.placeholderValue)
+        try XCTSkipUnless(blank, "Requires a blank test prompt")
+        field.tap()
+        field.typeText(prompt)
+        guard field.value as? String == prompt else { return XCTFail("Incomplete test prompt") }
+        save(app)
+        openPrompt()
+        guard field.value as? String == prompt else { return XCTFail("Missing saved prompt") }
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: prompt.count + 4))
+        let cleared = field.value as? String ?? ""
+        guard cleared.isEmpty || cleared == original else { return XCTFail("Incomplete test prompt removal: \(cleared)") }
+        save(app)
+        openPrompt()
+        XCTAssertTrue(field.value as? String == original)
+    }
+
+    @MainActor
+    func testSkillValidationPersistenceAndDeletion() throws {
+        let app = XCUIApplication(bundleIdentifier: "org.example.MobileDesk")
+        let title = "Desk \(Int.random(in: 100000...999999))"
+        let row = app.buttons["profileSkill-0"]
+        let name = app.textFields["profileSkillTitle"]
+        let steps = app.descendants(matching: .any)["profileSkillSteps"]
+        let toggle = app.switches.matching(identifier: "profileSkillEnabled").firstMatch
+
+        func changeToggle(to expected: String) {
+            let control = toggle.switches.firstMatch
+            if control.exists {
+                control.tap()
+            } else {
+                toggle.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                    .withOffset(CGVector(dx: -30, dy: 0)).tap()
+            }
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: toggle)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+        }
+
+        func openFixture() -> Bool {
+            openSkills(app)
+            guard row.waitForExistence(timeout: 5) else { return false }
+            row.tap()
+            return name.waitForExistence(timeout: 5) && name.value as? String == title
+        }
+
+        func removeFixture() {
+            guard (name.exists && name.value as? String == title) || openFixture() else {
+                return XCTFail("Cannot identify the test skill for cleanup")
+            }
+            app.buttons["profileDelete"].tap()
+            let confirm = NSPredicate(format: "label IN %@", ["Delete skill", "스킬 삭제"])
+            let button = app.alerts.buttons.matching(confirm).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            button.tap()
+            openSkills(app)
+            XCTAssertFalse(row.exists)
+        }
+
+        defer { app.terminate() }
+        openSkills(app)
+        try XCTSkipIf(row.exists, "Requires an empty test skill list")
+        app.buttons["profileAdd"].tap()
+        app.buttons["profileSave"].tap()
+        let done = app.alerts.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "완료"])).firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        XCTAssertEqual(toggle.value as? String, "1")
+        name.tap()
+        name.typeText(title)
+        steps.tap()
+        steps.typeText("Read once")
+        guard name.value as? String == title else { return XCTFail("Incomplete test title") }
+        save(app)
+        defer { removeFixture() }
+
+        guard openFixture() else { return XCTFail("Missing saved skill") }
+        XCTAssertTrue(steps.value as? String == "Read once")
+        XCTAssertEqual(toggle.value as? String, "1")
+        changeToggle(to: "0")
+        save(app)
+
+        guard openFixture() else { return XCTFail("Missing disabled skill") }
+        XCTAssertEqual(toggle.value as? String, "0")
+    }
+}
+#endif

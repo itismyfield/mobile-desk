@@ -1,0 +1,4 @@
+BotAvatarsKit by Jakub Antalik
+Copyright (c) 2026 Jakub Antalik
+MIT License (see LICENSE)
+https://github.com/Jakubantalik/Libraries.dev/tree/3ea7a872c6d1e4ce0176c52925307891dde8d855/packages/bot-avatars/ports/ios/BotAvatarsKit

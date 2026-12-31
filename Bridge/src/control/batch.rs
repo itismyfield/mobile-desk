@@ -1,0 +1,1869 @@
+use crate::control::coords::{CoordsError, DisplayMetrics};
+use mobile_desk_control::input::{Point, SETTINGS_BUNDLE, SETTINGS_SCREENS, settings_url};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::future::Future;
+use std::time::{Duration, Instant};
+
+pub const COMMAND_USAGE: u8 = 0xe3;
+pub const SHIFT_USAGE: u8 = 0xe1;
+pub const TAP_HOLD_MS: u64 = 45;
+pub const DOUBLE_TAP_GAP_MS: u64 = 80;
+pub const DEFAULT_LONG_PRESS_MS: u64 = 800;
+pub const KEY_HOLD_MS: u64 = 12;
+pub const MAX_HOLD_MS: u64 = 5_000;
+pub const MAX_WAIT_MS: u64 = 5_000;
+pub const DEFAULT_WAIT_TIMEOUT_MS: u64 = 5_000;
+pub const DEFAULT_STABLE_POLLS: u32 = 2;
+pub const ADAPTIVE_POLL_INTERVALS_MS: &[u64] = &[150, 250, 400, 650, 1_000];
+pub const MAX_SWIPE_MS: u64 = 5_000;
+pub const APP_SWITCHER_SWIPE_MS: u64 = 800;
+pub const APP_SWITCHER_END_HOLD_MS: u64 = 200;
+
+pub fn adaptive_poll_interval_ms(poll_index: usize) -> u64 {
+    ADAPTIVE_POLL_INTERVALS_MS
+        .get(poll_index)
+        .copied()
+        .unwrap_or(1_000)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ScreenElement {
+    #[serde(default, rename = "type", alias = "role")]
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+impl ScreenElement {
+    fn matches_text(&self, needle_lower: &str, exact: bool) -> bool {
+        let candidates = [
+            Some(self.label.as_str()),
+            self.text.as_deref(),
+            self.value.as_deref(),
+        ];
+        for candidate in candidates.into_iter().flatten() {
+            if candidate.is_empty() {
+                continue;
+            }
+            let lower = candidate.to_lowercase();
+            if exact {
+                if lower == needle_lower {
+                    return true;
+                }
+            } else if lower.contains(needle_lower) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ScreenSnapshot {
+    pub elements: Vec<ScreenElement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot_path: Option<String>,
+}
+
+impl ScreenSnapshot {
+    pub fn contains_text(&self, needle: &str, exact: bool) -> bool {
+        let needle_lower = needle.to_lowercase();
+        self.elements
+            .iter()
+            .any(|el| el.matches_text(&needle_lower, exact))
+    }
+
+    pub fn stability_signature(&self) -> String {
+        serde_json::to_string(&self.elements).unwrap_or_default()
+    }
+}
+
+fn unescape_label(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('\\') => out.push('\\'),
+            Some('"') => out.push('"'),
+            Some('/') => out.push('/'),
+            Some('u') => {
+                let mut hex = String::with_capacity(4);
+                let saved = chars.clone();
+                for _ in 0..4 {
+                    if let Some(h) = chars.next() {
+                        hex.push(h);
+                    }
+                }
+                if hex.len() == 4
+                    && let Ok(code) = u32::from_str_radix(&hex, 16)
+                    && let Some(decoded) = char::from_u32(code)
+                {
+                    out.push(decoded);
+                } else {
+                    chars = saved;
+                    out.push_str("\\u");
+                }
+            }
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn parse_quoted_label(input: &str) -> Option<(String, &str)> {
+    let mut chars = input.char_indices();
+    let (_, first) = chars.next()?;
+    if first != '"' {
+        return None;
+    }
+    let mut escaped = false;
+    for (idx, ch) in chars {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            let quoted = &input[..=idx];
+            let label = serde_json::from_str::<String>(quoted)
+                .unwrap_or_else(|_| unescape_label(&input[1..idx]));
+            return Some((label, &input[idx + 1..]));
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoordUnit {
+    Points,
+    Pixels,
+}
+
+fn parse_at_coords(input: &str) -> Option<(f64, f64, CoordUnit, &str)> {
+    let at_pos = if input.starts_with('@') {
+        0
+    } else {
+        input.find(" @").map(|p| p + 1)?
+    };
+    let after_at = &input[at_pos + 1..];
+    if let Some(inside) = after_at.strip_prefix('(') {
+        let close = inside.find(')')?;
+        let pair_str = &inside[..close];
+        let trailing = &inside[close + 1..];
+        let (x_str, y_str) = pair_str.split_once(',')?;
+        let x = x_str.trim().parse::<f64>().ok()?;
+        let y = y_str.trim().parse::<f64>().ok()?;
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        return Some((x, y, CoordUnit::Points, trailing));
+    }
+    let comma = after_at.find(',')?;
+    let x_part = after_at[..comma].trim();
+    let after_comma = after_at[comma + 1..].trim_start();
+    let y_end = after_comma
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '+' | '-')))
+        .unwrap_or(after_comma.len());
+    if y_end == 0 {
+        return None;
+    }
+    let y_part = &after_comma[..y_end];
+    let x = x_part.parse::<f64>().ok()?;
+    let y = y_part.parse::<f64>().ok()?;
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    Some((x, y, CoordUnit::Pixels, &after_comma[y_end..]))
+}
+
+fn parse_element_line(line: &str, pixel_scale: Option<f64>) -> Option<ScreenElement> {
+    let mut rest = line.trim();
+    if let Some(after_open) = rest.strip_prefix('[')
+        && let Some(close) = after_open.find(']')
+    {
+        let idx_str = &after_open[..close];
+        if !idx_str.is_empty() && idx_str.bytes().all(|b| b.is_ascii_digit()) {
+            rest = after_open[close + 1..].trim_start();
+        }
+    }
+    let (role, after_role) = rest.split_once(char::is_whitespace)?;
+    if role.is_empty()
+        || !role.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+        || !role
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return None;
+    }
+    let after_role = after_role.trim_start();
+    let (label, after_label) = parse_quoted_label(after_role)?;
+    let (raw_x, raw_y, unit, trailing) = parse_at_coords(after_label.trim_start())?;
+    let (x, y) = match (unit, pixel_scale) {
+        (CoordUnit::Pixels, Some(scale)) if scale.is_finite() && scale > 0.0 => {
+            (raw_x / scale, raw_y / scale)
+        }
+        _ => (raw_x, raw_y),
+    };
+    let trailing_lower = trailing.to_ascii_lowercase();
+    let enabled = if trailing_lower.split_whitespace().any(|tok| {
+        let clean = tok.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ','));
+        clean == "disabled" || clean == "enabled=false" || clean == "비활성"
+    }) {
+        Some(false)
+    } else if trailing_lower.split_whitespace().any(|tok| {
+        let clean = tok.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ','));
+        clean == "enabled=true"
+    }) {
+        Some(true)
+    } else {
+        None
+    };
+    Some(ScreenElement {
+        kind: role.to_owned(),
+        label,
+        text: None,
+        value: None,
+        x: Some(x),
+        y: Some(y),
+        enabled,
+    })
+}
+
+fn parse_screen_output_with_scale(
+    raw: &str,
+    pixel_scale: Option<f64>,
+) -> Result<ScreenSnapshot, BatchError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(ScreenSnapshot::default());
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if value.is_array() {
+            let elements: Vec<ScreenElement> = serde_json::from_value(value)
+                .map_err(|err| BatchError::Driver(format!("invalid elements array: {err}")))?;
+            return Ok(ScreenSnapshot {
+                elements,
+                screenshot_path: None,
+            });
+        }
+        if let Some(obj) = value.as_object()
+            && let Some(elements_val) = obj.get("elements")
+        {
+            let elements: Vec<ScreenElement> = serde_json::from_value(elements_val.clone())
+                .map_err(|err| BatchError::Driver(format!("invalid elements object: {err}")))?;
+            let screenshot_path = obj
+                .get("screenshot_path")
+                .or_else(|| obj.get("path"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            return Ok(ScreenSnapshot {
+                elements,
+                screenshot_path,
+            });
+        }
+    }
+    let elements = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            parse_element_line(line, pixel_scale).unwrap_or_else(|| ScreenElement {
+                kind: "Text".to_owned(),
+                label: line.to_owned(),
+                text: None,
+                value: None,
+                x: None,
+                y: None,
+                enabled: None,
+            })
+        })
+        .collect();
+    Ok(ScreenSnapshot {
+        elements,
+        screenshot_path: None,
+    })
+}
+
+pub fn parse_screen_output_for_display(
+    raw: &str,
+    display: &DisplayMetrics,
+) -> Result<ScreenSnapshot, BatchError> {
+    parse_screen_output_with_scale(raw, Some(display.scale_factor))
+}
+
+pub fn parse_screen_output(raw: &str) -> Result<ScreenSnapshot, BatchError> {
+    parse_screen_output_with_scale(raw, None)
+}
+
+pub fn parse_screenshot_output(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Some(s) = value.as_str() {
+            let path = s.trim();
+            return (!path.is_empty()).then(|| path.to_owned());
+        }
+        if let Some(obj) = value.as_object() {
+            return obj
+                .get("screenshot_path")
+                .or_else(|| obj.get("path"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+    }
+    trimmed
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WaitTimeoutInfo {
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still_present_text: Option<String>,
+    pub message: String,
+    pub elapsed_ms: u64,
+    pub polls: u32,
+    pub executed: usize,
+    pub screen: ScreenSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BatchOutcome {
+    pub executed: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<ScreenSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TapTextCandidate {
+    pub role: String,
+    pub label: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+fn is_interactive_role(kind: &str) -> bool {
+    matches!(
+        kind.trim().to_ascii_lowercase().as_str(),
+        "button"
+            | "tab"
+            | "switch"
+            | "input"
+            | "link"
+            | "textfield"
+            | "text_field"
+            | "securetextfield"
+            | "secure_text_field"
+            | "searchfield"
+            | "search_field"
+            | "toggle"
+            | "checkbox"
+            | "menuitem"
+            | "menu_item"
+            | "key"
+            | "keyboard_key"
+            | "cell"
+    )
+}
+
+fn narrow_candidates(matches: Vec<(TapTextCandidate, bool, bool)>) -> Vec<TapTextCandidate> {
+    let interactive = if matches.iter().any(|(_, interactive, _)| *interactive) {
+        matches
+            .into_iter()
+            .filter(|(_, interactive, _)| *interactive)
+            .collect()
+    } else {
+        matches
+    };
+    let enabled = if interactive.iter().any(|(_, _, enabled)| *enabled) {
+        interactive
+            .into_iter()
+            .filter(|(_, _, enabled)| *enabled)
+            .collect()
+    } else {
+        interactive
+    };
+    enabled
+        .into_iter()
+        .map(|(candidate, _, _)| candidate)
+        .collect()
+}
+
+pub fn resolve_tap_text(
+    snapshot: &ScreenSnapshot,
+    display: &DisplayMetrics,
+    text: &str,
+    exact: Option<bool>,
+) -> Result<TapTextCandidate, BatchError> {
+    let needle = text.trim().to_lowercase();
+    if needle.is_empty() || text.contains('\0') {
+        return Err(BatchError::InvalidAction("invalid tap_text label".into()));
+    }
+    let (w_pt, h_pt) = display.displayed_points()?;
+
+    let mut exact_matches: Vec<(TapTextCandidate, bool, bool)> = Vec::new();
+    let mut sub_matches: Vec<(TapTextCandidate, bool, bool)> = Vec::new();
+    let allow_substring = exact != Some(true);
+
+    for el in &snapshot.elements {
+        let (Some(x_pt), Some(y_pt)) = (el.x, el.y) else {
+            continue;
+        };
+        if !x_pt.is_finite() || !y_pt.is_finite() {
+            continue;
+        }
+        if x_pt < 0.0 || y_pt < 0.0 || x_pt > w_pt || y_pt > h_pt {
+            continue;
+        }
+        let labels = [Some(el.label.trim()), el.text.as_deref().map(str::trim)];
+        let mut matched_exact = false;
+        let mut matched_sub = false;
+        for cand_str in labels.into_iter().flatten() {
+            if cand_str.is_empty() {
+                continue;
+            }
+            let lower = cand_str.to_lowercase();
+            if lower == needle {
+                matched_exact = true;
+                break;
+            }
+            if allow_substring && lower.contains(&needle) {
+                matched_sub = true;
+            }
+        }
+        if !matched_exact && !matched_sub {
+            continue;
+        }
+        let display_label = if !el.label.trim().is_empty() {
+            el.label.trim().to_owned()
+        } else {
+            el.text.as_deref().unwrap_or("").trim().to_owned()
+        };
+        let candidate = TapTextCandidate {
+            role: el.kind.clone(),
+            label: display_label,
+            x: x_pt,
+            y: y_pt,
+        };
+        let interactive = is_interactive_role(&el.kind);
+        let enabled = el.enabled != Some(false);
+        if matched_exact {
+            exact_matches.push((candidate, interactive, enabled));
+        } else {
+            sub_matches.push((candidate, interactive, enabled));
+        }
+    }
+
+    let selected = if !exact_matches.is_empty() {
+        narrow_candidates(exact_matches)
+    } else if allow_substring {
+        narrow_candidates(sub_matches)
+    } else {
+        Vec::new()
+    };
+
+    match selected.len() {
+        0 => Err(BatchError::TapTextNotFound {
+            text: text.to_owned(),
+            screen: snapshot.clone(),
+            executed: 0,
+        }),
+        1 => Ok(selected.into_iter().next().unwrap()),
+        _ => Err(BatchError::AmbiguousTapText {
+            text: text.to_owned(),
+            candidates: selected,
+            executed: 0,
+        }),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BatchError {
+    Coords(CoordsError),
+    InvalidAction(String),
+    Driver(String),
+    NotSent(String),
+    ActionFailed {
+        executed: usize,
+        delivery_uncertain: bool,
+        error: String,
+    },
+    WaitTimeout(Box<WaitTimeoutInfo>),
+    AmbiguousTapText {
+        text: String,
+        candidates: Vec<TapTextCandidate>,
+        executed: usize,
+    },
+    TapTextNotFound {
+        text: String,
+        screen: ScreenSnapshot,
+        executed: usize,
+    },
+}
+
+impl fmt::Display for BatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Coords(err) => write!(f, "{err}"),
+            Self::InvalidAction(msg) => write!(f, "invalid batch action: {msg}"),
+            Self::Driver(msg) | Self::NotSent(msg) => write!(f, "device driver error: {msg}"),
+            Self::ActionFailed {
+                executed, error, ..
+            } => write!(f, "action {executed} failed: {error}"),
+            Self::WaitTimeout(info) => write!(f, "{}", info.message),
+            Self::AmbiguousTapText {
+                text, candidates, ..
+            } => write!(
+                f,
+                "ambiguous tap_text \"{text}\": {} matching candidates",
+                candidates.len()
+            ),
+            Self::TapTextNotFound { text, .. } => {
+                write!(f, "tap_text \"{text}\" not found on screen")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BatchError {}
+
+impl BatchError {
+    fn at_action(self, executed: usize, delivery_uncertain: bool) -> Self {
+        match self {
+            Self::WaitTimeout(_) => self,
+            Self::AmbiguousTapText {
+                text, candidates, ..
+            } => Self::AmbiguousTapText {
+                text,
+                candidates,
+                executed,
+            },
+            Self::TapTextNotFound { text, screen, .. } => Self::TapTextNotFound {
+                text,
+                screen,
+                executed,
+            },
+            other => Self::ActionFailed {
+                executed,
+                delivery_uncertain: delivery_uncertain && !matches!(other, Self::NotSent(_)),
+                error: other.to_string(),
+            },
+        }
+    }
+
+    pub fn failure_payload(&self) -> serde_json::Value {
+        use serde_json::json;
+        let (executed, uncertain, mut body) = match self {
+            Self::ActionFailed {
+                executed,
+                delivery_uncertain,
+                error,
+            } => (*executed, *delivery_uncertain, json!({ "error": error })),
+            Self::WaitTimeout(info) => {
+                let mut body = json!(info);
+                body["error"] = json!("wait_timeout");
+                (info.executed, false, body)
+            }
+            Self::AmbiguousTapText {
+                text,
+                candidates,
+                executed,
+            } => (
+                *executed,
+                false,
+                json!({ "error": "ambiguous_tap_text", "text": text, "candidates": candidates }),
+            ),
+            Self::TapTextNotFound {
+                text,
+                screen,
+                executed,
+            } => (
+                *executed,
+                false,
+                json!({ "error": "tap_text_not_found", "text": text, "screen": screen }),
+            ),
+            _ => (0, false, json!({ "error": self.to_string() })),
+        };
+        body["ok"] = json!(false);
+        body["executed"] = json!(executed);
+        body["failed_index"] = json!(executed);
+        body["delivery_uncertain"] = json!(uncertain);
+        body
+    }
+}
+
+impl From<CoordsError> for BatchError {
+    fn from(value: CoordsError) -> Self {
+        Self::Coords(value)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BatchAction {
+    Open {
+        #[serde(alias = "app")]
+        bundle_id: String,
+        #[serde(default)]
+        url: Option<String>,
+    },
+    OpenSetting {
+        name: String,
+    },
+    Tap {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        normalized: bool,
+        #[serde(default)]
+        hold_ms: Option<u64>,
+    },
+    TapText {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exact: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        same_screen: Option<bool>,
+    },
+    DoubleTap {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        normalized: bool,
+    },
+    LongPress {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        normalized: bool,
+        #[serde(default = "default_long_press_ms")]
+        duration_ms: u64,
+    },
+    Swipe {
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+        #[serde(default = "default_swipe_ms")]
+        duration_ms: u64,
+        #[serde(default)]
+        normalized: bool,
+    },
+    Type {
+        text: String,
+    },
+    Paste {
+        text: String,
+    },
+    Key {
+        #[serde(alias = "key")]
+        name: String,
+    },
+    Home {},
+    Wait {
+        #[serde(alias = "milliseconds")]
+        ms: u64,
+    },
+    WaitForText {
+        text: String,
+        #[serde(default = "default_wait_timeout_ms")]
+        timeout_ms: u64,
+        #[serde(default)]
+        exact: bool,
+    },
+    WaitForTextGone {
+        text: String,
+        #[serde(default = "default_wait_timeout_ms")]
+        timeout_ms: u64,
+        #[serde(default)]
+        exact: bool,
+    },
+    WaitForStable {
+        #[serde(default = "default_wait_timeout_ms")]
+        timeout_ms: u64,
+        #[serde(default = "default_stable_polls")]
+        stable_polls: u32,
+    },
+}
+
+fn default_swipe_ms() -> u64 {
+    300
+}
+
+fn default_long_press_ms() -> u64 {
+    DEFAULT_LONG_PRESS_MS
+}
+
+fn default_wait_timeout_ms() -> u64 {
+    DEFAULT_WAIT_TIMEOUT_MS
+}
+
+fn default_stable_polls() -> u32 {
+    DEFAULT_STABLE_POLLS
+}
+
+fn default_return_screen() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchSpec {
+    pub actions: Vec<BatchAction>,
+    pub return_screen: bool,
+    pub include_screenshot: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(untagged)]
+pub enum BatchInput {
+    List(Vec<BatchAction>),
+    Wrapped {
+        actions: Vec<BatchAction>,
+        #[serde(default = "default_return_screen")]
+        return_screen: bool,
+        #[serde(default)]
+        include_screenshot: bool,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct WrappedBatchInput {
+    actions: Vec<BatchAction>,
+    #[serde(default = "default_return_screen")]
+    return_screen: bool,
+    #[serde(default)]
+    include_screenshot: bool,
+}
+
+impl BatchInput {
+    pub fn parse_json(raw: &str) -> Result<Self, serde_json::Error> {
+        if raw.trim_start().starts_with('[') {
+            let actions: Vec<BatchAction> = serde_json::from_str(raw)?;
+            Ok(Self::List(actions))
+        } else {
+            let wrapped: WrappedBatchInput = serde_json::from_str(raw)?;
+            Ok(Self::Wrapped {
+                actions: wrapped.actions,
+                return_screen: wrapped.return_screen,
+                include_screenshot: wrapped.include_screenshot,
+            })
+        }
+    }
+
+    pub fn into_actions(self) -> Vec<BatchAction> {
+        match self {
+            Self::List(actions) | Self::Wrapped { actions, .. } => actions,
+        }
+    }
+
+    pub fn into_spec(self) -> BatchSpec {
+        match self {
+            Self::List(actions) => BatchSpec {
+                actions,
+                return_screen: true,
+                include_screenshot: false,
+            },
+            Self::Wrapped {
+                actions,
+                return_screen,
+                include_screenshot,
+            } => BatchSpec {
+                actions,
+                return_screen,
+                include_screenshot,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HidKeySpec {
+    pub code: u8,
+    pub shift: bool,
+    pub command: bool,
+}
+
+pub fn lookup_hid_key(name: &str) -> Option<HidKeySpec> {
+    let prefix = ["command+", "cmd+", "meta+"]
+        .into_iter()
+        .find_map(|p| name.strip_prefix(p));
+    let key = prefix.unwrap_or(name);
+    let command = prefix.is_some() || matches!(key, "spotlight" | "home");
+    let mut shift = false;
+    let code = match key {
+        "escape" | "esc" => 0x29,
+        "right" => 0x4f,
+        "left" => 0x50,
+        "down" => 0x51,
+        "up" => 0x52,
+        "tab" => 0x2b,
+        "space" | " " | "spotlight" => 0x2c,
+        "enter" | "return" => 0x28,
+        "delete" | "backspace" => 0x2a,
+        "home" => 0x0b,
+        _ if key.len() == 1 => {
+            let byte = key.as_bytes()[0];
+            if byte.is_ascii_alphabetic() {
+                shift = byte.is_ascii_uppercase();
+                4 + (byte.to_ascii_lowercase() - b'a')
+            } else {
+                let plain = b"1234567890-=[]\\;'`,./";
+                let shifted = b"!@#$%^&*()_+{}|:\"~<>?";
+                let index = plain.iter().position(|c| *c == byte).or_else(|| {
+                    shift = true;
+                    shifted.iter().position(|c| *c == byte)
+                })?;
+                [
+                    0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2d, 0x2e, 0x2f,
+                    0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
+                ][index]
+            }
+        }
+        _ => return None,
+    };
+    Some(HidKeySpec {
+        code,
+        shift,
+        command,
+    })
+}
+
+pub fn normalize_open_url(raw: &str) -> Result<String, BatchError> {
+    if raw.is_empty()
+        || raw.len() > 2048
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(BatchError::InvalidAction("invalid open url".into()));
+    }
+    if mobile_desk_control::input::https(raw) {
+        return Ok(raw.to_owned());
+    }
+    if let Some(rest) = raw.strip_prefix(concat!("http:", "/", "/")) {
+        let upgraded = format!("{}{rest}", concat!("https:", "/", "/"));
+        if mobile_desk_control::input::https(&upgraded) {
+            return Ok(upgraded);
+        }
+        return Err(BatchError::InvalidAction("invalid http url".into()));
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower == "app-settings:" || lower.starts_with("app-prefs:") {
+        return Ok(raw.to_owned());
+    }
+    Err(BatchError::InvalidAction(
+        "url must be https, http, or iOS Settings URL; use open_setting for named Settings screens"
+            .into(),
+    ))
+}
+
+pub fn supported_setting_names() -> String {
+    SETTINGS_SCREENS.map(|(name, _)| name).join(", ")
+}
+
+fn resolve_setting(name: &str) -> Result<&'static str, BatchError> {
+    settings_url(name).ok_or_else(|| {
+        BatchError::InvalidAction(format!(
+            "unknown setting {name:?}; supported names: {}",
+            supported_setting_names()
+        ))
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionChannel {
+    Touch,
+    Keyboard,
+    Paste,
+    App { with_url: bool },
+}
+
+pub fn is_retriable_presend_error(err: &BatchError) -> bool {
+    let BatchError::Driver(msg) = err else {
+        return false;
+    };
+    !(msg.contains("inner_unavailable")
+        || msg.starts_with("proxy error:")
+        || msg == "proxy address required"
+        || msg == "invalid proxy token"
+        || msg == "empty proxy header"
+        || msg == "invalid proxy tunnel parameters"
+        || msg == "proxy header exceeds limit"
+        || msg.starts_with("invalid proxy header")
+        || msg.starts_with("proxy header not UTF-8")
+        || msg.starts_with("encode attach request failed:")
+        || msg.starts_with("usbmuxd address error:")
+        || msg == "session reconnect unsupported"
+        || msg == "session reconnect target unavailable")
+}
+
+pub trait ControlDriver {
+    fn display(&self) -> &DisplayMetrics;
+    fn prepare_channel(
+        &mut self,
+        _channel: ActionChannel,
+    ) -> impl Future<Output = Result<(), BatchError>> + Send {
+        async { Ok(()) }
+    }
+    fn can_reconnect(&self) -> bool {
+        false
+    }
+    fn reconnect(&mut self) -> impl Future<Output = Result<(), BatchError>> + Send {
+        async { Err(BatchError::Driver("session reconnect unsupported".into())) }
+    }
+    fn refresh_display(&mut self) -> impl Future<Output = Result<(), BatchError>> + Send {
+        async { Ok(()) }
+    }
+    fn run_prepared(
+        &mut self,
+        _action: &PreparedAction<'_>,
+    ) -> impl Future<Output = Result<bool, BatchError>> + Send {
+        async { Ok(false) }
+    }
+    fn open_app(
+        &mut self,
+        bundle_id: &str,
+        url: Option<&str>,
+    ) -> impl Future<Output = Result<(), BatchError>> + Send;
+    fn touch_contact(
+        &mut self,
+        point: Point,
+        down: bool,
+    ) -> impl Future<Output = Result<(), BatchError>> + Send;
+    fn key_event(
+        &mut self,
+        usage: u8,
+        down: bool,
+    ) -> impl Future<Output = Result<(), BatchError>> + Send;
+    fn set_pasteboard(&mut self, text: &str)
+    -> impl Future<Output = Result<(), BatchError>> + Send;
+    fn sleep_ms(&mut self, ms: u64) -> impl Future<Output = Result<(), BatchError>> + Send;
+    fn has_screen_reader(&self) -> bool {
+        false
+    }
+    fn read_screen(
+        &mut self,
+        _include_screenshot: bool,
+    ) -> impl Future<Output = Result<ScreenSnapshot, BatchError>> + Send {
+        async {
+            Err(BatchError::InvalidAction(
+                "screen reader unavailable for wait_for_* or trailing screen".into(),
+            ))
+        }
+    }
+}
+
+fn resolve_point(
+    display: &DisplayMetrics,
+    x: f64,
+    y: f64,
+    normalized: bool,
+) -> Result<Point, BatchError> {
+    if normalized {
+        Ok(display.map_normalized(x, y)?)
+    } else {
+        Ok(display.map_display_point(x, y)?)
+    }
+}
+
+pub fn validate_batch(display: &DisplayMetrics, actions: &[BatchAction]) -> Result<(), BatchError> {
+    if actions.is_empty() {
+        return Err(BatchError::InvalidAction("empty action batch".into()));
+    }
+    let mut saw_open = false;
+    for action in actions {
+        match action {
+            BatchAction::Open { bundle_id, url, .. } => {
+                if bundle_id.trim().is_empty() || bundle_id.chars().any(char::is_control) {
+                    return Err(BatchError::InvalidAction("invalid bundle_id".into()));
+                }
+                if let Some(target_url) = url {
+                    normalize_open_url(target_url)?;
+                }
+                saw_open = true;
+            }
+            BatchAction::OpenSetting { name } => {
+                resolve_setting(name)?;
+                saw_open = true;
+            }
+            BatchAction::Tap {
+                x,
+                y,
+                normalized,
+                hold_ms,
+                ..
+            } => {
+                if !x.is_finite() || !y.is_finite() || *x < 0.0 || *y < 0.0 {
+                    return Err(BatchError::InvalidAction("invalid tap coordinates".into()));
+                }
+                if *normalized || !saw_open {
+                    resolve_point(display, *x, *y, *normalized)?;
+                }
+                if hold_ms == &Some(0) {
+                    return Err(BatchError::InvalidAction("tap hold_ms must be > 0".into()));
+                }
+            }
+            BatchAction::TapText { text, .. } => {
+                if text.trim().is_empty() || text.contains('\0') {
+                    return Err(BatchError::InvalidAction("invalid tap_text label".into()));
+                }
+            }
+            BatchAction::DoubleTap {
+                x, y, normalized, ..
+            } => {
+                if !x.is_finite() || !y.is_finite() || *x < 0.0 || *y < 0.0 {
+                    return Err(BatchError::InvalidAction(
+                        "invalid double_tap coordinates".into(),
+                    ));
+                }
+                if *normalized || !saw_open {
+                    resolve_point(display, *x, *y, *normalized)?;
+                }
+            }
+            BatchAction::LongPress {
+                x,
+                y,
+                normalized,
+                duration_ms,
+                ..
+            } => {
+                if !x.is_finite() || !y.is_finite() || *x < 0.0 || *y < 0.0 {
+                    return Err(BatchError::InvalidAction(
+                        "invalid long_press coordinates".into(),
+                    ));
+                }
+                if *duration_ms == 0 {
+                    return Err(BatchError::InvalidAction(
+                        "long_press duration_ms must be > 0".into(),
+                    ));
+                }
+                if *normalized || !saw_open {
+                    resolve_point(display, *x, *y, *normalized)?;
+                }
+            }
+            BatchAction::Swipe {
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+                duration_ms,
+                normalized,
+                ..
+            } => {
+                if ![from_x, from_y, to_x, to_y]
+                    .into_iter()
+                    .all(|v| v.is_finite() && *v >= 0.0)
+                {
+                    return Err(BatchError::InvalidAction(
+                        "invalid swipe coordinates".into(),
+                    ));
+                }
+                if *duration_ms == 0 {
+                    return Err(BatchError::InvalidAction(
+                        "swipe duration_ms must be > 0".into(),
+                    ));
+                }
+                if from_x == to_x && from_y == to_y {
+                    return Err(BatchError::InvalidAction(
+                        "swipe start and end must differ".into(),
+                    ));
+                }
+                if *normalized || !saw_open {
+                    let start = resolve_point(display, *from_x, *from_y, *normalized)?;
+                    let end = resolve_point(display, *to_x, *to_y, *normalized)?;
+                    if start == end {
+                        return Err(BatchError::InvalidAction(
+                            "swipe endpoints collapse to same point".into(),
+                        ));
+                    }
+                }
+            }
+            BatchAction::Type { text, .. } | BatchAction::Paste { text, .. } => {
+                if text.is_empty() || text.len() > 4096 || text.contains('\0') {
+                    return Err(BatchError::InvalidAction("invalid text payload".into()));
+                }
+            }
+            BatchAction::Key { name, .. } => {
+                if name != "app_switcher" && lookup_hid_key(name).is_none() {
+                    return Err(BatchError::InvalidAction(format!("unknown key: {name}")));
+                }
+            }
+            BatchAction::Home { .. } => {}
+            BatchAction::Wait { ms, .. } => {
+                if *ms == 0 {
+                    return Err(BatchError::InvalidAction("wait ms must be > 0".into()));
+                }
+            }
+            BatchAction::WaitForText {
+                text, timeout_ms, ..
+            }
+            | BatchAction::WaitForTextGone {
+                text, timeout_ms, ..
+            } => {
+                if text.trim().is_empty() || text.contains('\0') {
+                    return Err(BatchError::InvalidAction("invalid wait text".into()));
+                }
+                if *timeout_ms == 0 {
+                    return Err(BatchError::InvalidAction(
+                        "wait timeout_ms must be > 0".into(),
+                    ));
+                }
+            }
+            BatchAction::WaitForStable {
+                timeout_ms,
+                stable_polls,
+            } => {
+                if *timeout_ms == 0 {
+                    return Err(BatchError::InvalidAction(
+                        "wait timeout_ms must be > 0".into(),
+                    ));
+                }
+                if *stable_polls < 2 {
+                    return Err(BatchError::InvalidAction(
+                        "wait_for_stable stable_polls must be >= 2".into(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn send_key_spec<D: ControlDriver>(
+    driver: &mut D,
+    spec: HidKeySpec,
+) -> Result<(), BatchError> {
+    if spec.command {
+        driver.key_event(COMMAND_USAGE, true).await?;
+        driver.sleep_ms(KEY_HOLD_MS).await?;
+    }
+    if spec.shift {
+        driver.key_event(SHIFT_USAGE, true).await?;
+        driver.sleep_ms(KEY_HOLD_MS).await?;
+    }
+    driver.key_event(spec.code, true).await?;
+    driver.sleep_ms(KEY_HOLD_MS).await?;
+    driver.key_event(spec.code, false).await?;
+    if spec.shift {
+        driver.sleep_ms(KEY_HOLD_MS).await?;
+        driver.key_event(SHIFT_USAGE, false).await?;
+    }
+    if spec.command {
+        driver.sleep_ms(KEY_HOLD_MS).await?;
+        driver.key_event(COMMAND_USAGE, false).await?;
+    }
+    Ok(())
+}
+
+async fn paste_text<D: ControlDriver>(driver: &mut D, text: &str) -> Result<(), BatchError> {
+    if text.is_empty() || text.len() > 4096 || text.contains('\0') {
+        return Err(BatchError::InvalidAction("invalid paste text".into()));
+    }
+    driver.set_pasteboard(text).await?;
+    send_key_spec(
+        driver,
+        HidKeySpec {
+            code: 0x19,
+            shift: false,
+            command: true,
+        },
+    )
+    .await
+}
+
+async fn run_tap<D: ControlDriver>(
+    driver: &mut D,
+    point: Point,
+    hold_ms: u64,
+) -> Result<(), BatchError> {
+    driver.touch_contact(point, true).await?;
+    let hold_res = driver.sleep_ms(hold_ms).await;
+    let release_res = driver.touch_contact(point, false).await;
+    hold_res?;
+    release_res
+}
+
+async fn run_swipe<D: ControlDriver>(
+    driver: &mut D,
+    start: Point,
+    end: Point,
+    duration_ms: u64,
+    end_hold_ms: u64,
+) -> Result<(), BatchError> {
+    let clamped_duration = duration_ms.clamp(1, MAX_SWIPE_MS);
+    if start == end {
+        return Err(BatchError::InvalidAction("invalid swipe parameters".into()));
+    }
+    let steps = clamped_duration.div_ceil(16).max(1);
+    let step_delay = (clamped_duration / steps).max(1);
+    driver.touch_contact(start, true).await?;
+    let mut current = start;
+    let mut motion_err: Option<BatchError> = None;
+    for index in 1..=steps {
+        if let Err(err) = driver.sleep_ms(step_delay).await {
+            motion_err = Some(err);
+            break;
+        }
+        let t = index as f64 / steps as f64;
+        let interp =
+            |a: u16, b: u16| (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as u16;
+        current = (interp(start.0, end.0), interp(start.1, end.1));
+        if let Err(err) = driver.touch_contact(current, true).await {
+            motion_err = Some(err);
+            break;
+        }
+    }
+    if motion_err.is_none() && end_hold_ms > 0 {
+        let clamped_end_hold = end_hold_ms.min(MAX_HOLD_MS);
+        if let Err(err) = driver.sleep_ms(clamped_end_hold).await {
+            motion_err = Some(err);
+        }
+    }
+    let release_res = driver.touch_contact(current, false).await;
+    if let Some(err) = motion_err {
+        return Err(err);
+    }
+    release_res
+}
+
+pub enum PreparedAction<'a> {
+    Open {
+        bundle_id: &'a str,
+        url: Option<String>,
+    },
+    Tap {
+        point: Point,
+        hold_ms: u64,
+    },
+    DoubleTap {
+        point: Point,
+    },
+    Swipe {
+        start: Point,
+        end: Point,
+        duration_ms: u64,
+        end_hold_ms: u64,
+    },
+    Paste {
+        text: &'a str,
+    },
+    Key {
+        spec: HidKeySpec,
+    },
+    Wait {
+        ms: u64,
+    },
+}
+
+fn prepare_action<'a>(
+    display: &DisplayMetrics,
+    action: &'a BatchAction,
+) -> Result<Option<PreparedAction<'a>>, BatchError> {
+    match action {
+        BatchAction::Open { bundle_id, url, .. } => {
+            let normalized_url = url.as_deref().map(normalize_open_url).transpose()?;
+            Ok(Some(PreparedAction::Open {
+                bundle_id,
+                url: normalized_url,
+            }))
+        }
+        BatchAction::OpenSetting { name } => Ok(Some(PreparedAction::Open {
+            bundle_id: SETTINGS_BUNDLE,
+            url: Some(resolve_setting(name)?.to_owned()),
+        })),
+        BatchAction::Tap {
+            x,
+            y,
+            normalized,
+            hold_ms,
+            ..
+        } => {
+            let point = resolve_point(display, *x, *y, *normalized)?;
+            let hold_ms = hold_ms.unwrap_or(TAP_HOLD_MS).clamp(1, MAX_HOLD_MS);
+            Ok(Some(PreparedAction::Tap { point, hold_ms }))
+        }
+        BatchAction::DoubleTap {
+            x, y, normalized, ..
+        } => {
+            let point = resolve_point(display, *x, *y, *normalized)?;
+            Ok(Some(PreparedAction::DoubleTap { point }))
+        }
+        BatchAction::LongPress {
+            x,
+            y,
+            normalized,
+            duration_ms,
+            ..
+        } => {
+            let point = resolve_point(display, *x, *y, *normalized)?;
+            let hold_ms = (*duration_ms).max(1);
+            Ok(Some(PreparedAction::Tap { point, hold_ms }))
+        }
+        BatchAction::Swipe {
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            duration_ms,
+            normalized,
+            ..
+        } => {
+            let start = resolve_point(display, *from_x, *from_y, *normalized)?;
+            let end = resolve_point(display, *to_x, *to_y, *normalized)?;
+            Ok(Some(PreparedAction::Swipe {
+                start,
+                end,
+                duration_ms: *duration_ms,
+                end_hold_ms: 0,
+            }))
+        }
+        BatchAction::Type { text, .. } | BatchAction::Paste { text, .. } => {
+            Ok(Some(PreparedAction::Paste { text }))
+        }
+        BatchAction::Key { name, .. } => {
+            if name == "app_switcher" {
+                let start = display.map_normalized(0.5, 0.999)?;
+                let end = display.map_normalized(0.5, 0.60)?;
+                Ok(Some(PreparedAction::Swipe {
+                    start,
+                    end,
+                    duration_ms: APP_SWITCHER_SWIPE_MS,
+                    end_hold_ms: APP_SWITCHER_END_HOLD_MS,
+                }))
+            } else {
+                let spec = lookup_hid_key(name)
+                    .ok_or_else(|| BatchError::InvalidAction(format!("unknown key: {name}")))?;
+                Ok(Some(PreparedAction::Key { spec }))
+            }
+        }
+        BatchAction::Home { .. } => {
+            let spec = lookup_hid_key("home")
+                .ok_or_else(|| BatchError::InvalidAction("unknown key: home".into()))?;
+            Ok(Some(PreparedAction::Key { spec }))
+        }
+        BatchAction::Wait { ms, .. } => Ok(Some(PreparedAction::Wait {
+            ms: (*ms).clamp(1, MAX_WAIT_MS),
+        })),
+        BatchAction::TapText { .. }
+        | BatchAction::WaitForText { .. }
+        | BatchAction::WaitForTextGone { .. }
+        | BatchAction::WaitForStable { .. } => Ok(None),
+    }
+}
+
+async fn dispatch_prepared<D: ControlDriver>(
+    driver: &mut D,
+    prepared: PreparedAction<'_>,
+) -> Result<(), BatchError> {
+    if driver.run_prepared(&prepared).await? {
+        return Ok(());
+    }
+    match prepared {
+        PreparedAction::Open { bundle_id, url } => {
+            driver.open_app(bundle_id, url.as_deref()).await?;
+            driver.refresh_display().await
+        }
+        PreparedAction::Tap { point, hold_ms } => run_tap(driver, point, hold_ms).await,
+        PreparedAction::DoubleTap { point } => {
+            run_tap(driver, point, TAP_HOLD_MS).await?;
+            driver.sleep_ms(DOUBLE_TAP_GAP_MS).await?;
+            run_tap(driver, point, TAP_HOLD_MS).await
+        }
+        PreparedAction::Swipe {
+            start,
+            end,
+            duration_ms,
+            end_hold_ms,
+        } => run_swipe(driver, start, end, duration_ms, end_hold_ms).await,
+        PreparedAction::Paste { text } => paste_text(driver, text).await,
+        PreparedAction::Key { spec } => send_key_spec(driver, spec).await,
+        PreparedAction::Wait { ms } => driver.sleep_ms(ms).await,
+    }
+}
+
+async fn read_screen_with_timeout<D: ControlDriver>(
+    driver: &mut D,
+    include_screenshot: bool,
+    budget_ms: u64,
+) -> (Result<ScreenSnapshot, String>, u64, bool) {
+    let start = Instant::now();
+    let res = tokio::time::timeout(
+        Duration::from_millis(budget_ms.max(1)),
+        driver.read_screen(include_screenshot),
+    )
+    .await;
+    let real_ms = start.elapsed().as_millis() as u64;
+    match res {
+        Ok(Ok(snapshot)) => (Ok(snapshot), real_ms, false),
+        Ok(Err(err)) => (Err(err.to_string()), real_ms, false),
+        Err(_) => (
+            Err(format!(
+                "screen read timed out after {}ms",
+                budget_ms.max(1)
+            )),
+            real_ms,
+            true,
+        ),
+    }
+}
+
+async fn finalize_timeout_screen<D: ControlDriver>(
+    driver: &mut D,
+    last_snapshot: Option<ScreenSnapshot>,
+    include_screenshot: bool,
+    limit_ms: u64,
+    had_read_error: bool,
+) -> ScreenSnapshot {
+    let Some(snap) = last_snapshot else {
+        return ScreenSnapshot::default();
+    };
+    if include_screenshot && snap.screenshot_path.is_none() && !had_read_error {
+        let shot_budget = limit_ms.clamp(1, 2_000);
+        if let (Ok(with_shot), _, _) = read_screen_with_timeout(driver, true, shot_budget).await {
+            return with_shot;
+        }
+    }
+    snap
+}
+
+async fn run_wait_for_text<D: ControlDriver>(
+    driver: &mut D,
+    text: &str,
+    timeout_ms: u64,
+    exact: bool,
+    expect_present: bool,
+    executed: usize,
+    include_screenshot: bool,
+) -> Result<ScreenSnapshot, BatchError> {
+    if !driver.has_screen_reader() {
+        return Err(BatchError::InvalidAction(
+            "screen reader (--elements-cmd) required for wait_for_text".into(),
+        ));
+    }
+    let limit_ms = timeout_ms.max(1);
+    let mut elapsed_ms: u64 = 0;
+    let mut poll_index: usize = 0;
+    let mut polls: u32 = 0;
+    let mut last_snapshot: Option<ScreenSnapshot> = None;
+    let mut last_error: Option<String> = None;
+
+    loop {
+        let remaining_before = limit_ms.saturating_sub(elapsed_ms);
+        let (read_res, poll_real_ms, timed_out) =
+            read_screen_with_timeout(driver, false, remaining_before.max(1)).await;
+        polls += 1;
+
+        match read_res {
+            Ok(snapshot) => {
+                elapsed_ms = elapsed_ms.saturating_add(poll_real_ms);
+                last_error = None;
+                let matched = snapshot.contains_text(text, exact);
+                if matched == expect_present {
+                    return Ok(snapshot);
+                }
+                last_snapshot = Some(snapshot);
+            }
+            Err(err) => {
+                if timed_out {
+                    elapsed_ms = limit_ms.max(elapsed_ms.saturating_add(poll_real_ms));
+                } else {
+                    elapsed_ms = elapsed_ms.saturating_add(poll_real_ms);
+                }
+                if !timed_out || remaining_before > 0 || last_snapshot.is_none() {
+                    last_error = Some(err);
+                }
+            }
+        }
+
+        if elapsed_ms >= limit_ms {
+            let final_screen = finalize_timeout_screen(
+                driver,
+                last_snapshot,
+                include_screenshot,
+                limit_ms,
+                last_error.is_some(),
+            )
+            .await;
+            let error_suffix = last_error
+                .as_deref()
+                .map(|e| format!(" (last screen read error: {e})"))
+                .unwrap_or_default();
+            let (op, missing_text, still_present_text, message) = if expect_present {
+                (
+                    "wait_for_text".to_owned(),
+                    Some(text.to_owned()),
+                    None,
+                    format!(
+                        "wait_for_text timed out after {elapsed_ms}ms: text \"{text}\" not found on screen{error_suffix}"
+                    ),
+                )
+            } else {
+                (
+                    "wait_for_text_gone".to_owned(),
+                    None,
+                    Some(text.to_owned()),
+                    format!(
+                        "wait_for_text_gone timed out after {elapsed_ms}ms: text \"{text}\" still present on screen{error_suffix}"
+                    ),
+                )
+            };
+            return Err(BatchError::WaitTimeout(Box::new(WaitTimeoutInfo {
+                op,
+                missing_text,
+                still_present_text,
+                message,
+                elapsed_ms,
+                polls,
+                executed,
+                screen: final_screen,
+                screen_error: last_error,
+            })));
+        }
+
+        let remaining = limit_ms.saturating_sub(elapsed_ms);
+        let delay = adaptive_poll_interval_ms(poll_index).min(remaining).max(1);
+        poll_index += 1;
+        let sleep_start = Instant::now();
+        driver.sleep_ms(delay).await?;
+        let sleep_real_ms = sleep_start.elapsed().as_millis() as u64;
+        elapsed_ms = elapsed_ms.saturating_add(delay.max(sleep_real_ms));
+    }
+}
+
+async fn run_wait_for_stable<D: ControlDriver>(
+    driver: &mut D,
+    timeout_ms: u64,
+    stable_polls: u32,
+    executed: usize,
+    include_screenshot: bool,
+) -> Result<ScreenSnapshot, BatchError> {
+    if !driver.has_screen_reader() {
+        return Err(BatchError::InvalidAction(
+            "screen reader (--elements-cmd) required for wait_for_stable".into(),
+        ));
+    }
+    let limit_ms = timeout_ms.max(1);
+    let required = stable_polls.max(2);
+    let mut elapsed_ms: u64 = 0;
+    let mut poll_index: usize = 0;
+    let mut polls: u32 = 0;
+    let mut last_sig: Option<String> = None;
+    let mut consecutive: u32 = 0;
+    let mut last_snapshot: Option<ScreenSnapshot> = None;
+    let mut last_error: Option<String> = None;
+
+    loop {
+        let remaining_before = limit_ms.saturating_sub(elapsed_ms);
+        let (read_res, poll_real_ms, timed_out) =
+            read_screen_with_timeout(driver, false, remaining_before.max(1)).await;
+        polls += 1;
+
+        match read_res {
+            Ok(snapshot) => {
+                elapsed_ms = elapsed_ms.saturating_add(poll_real_ms);
+                last_error = None;
+                let sig = snapshot.stability_signature();
+                if last_sig.as_deref() == Some(sig.as_str()) {
+                    consecutive += 1;
+                } else {
+                    last_sig = Some(sig);
+                    consecutive = 1;
+                }
+                if consecutive >= required {
+                    return Ok(snapshot);
+                }
+                last_snapshot = Some(snapshot);
+            }
+            Err(err) => {
+                if timed_out {
+                    elapsed_ms = limit_ms.max(elapsed_ms.saturating_add(poll_real_ms));
+                } else {
+                    elapsed_ms = elapsed_ms.saturating_add(poll_real_ms);
+                }
+                last_sig = None;
+                consecutive = 0;
+                if !timed_out || remaining_before > 0 || last_snapshot.is_none() {
+                    last_error = Some(err);
+                }
+            }
+        }
+
+        if elapsed_ms >= limit_ms {
+            let final_screen = finalize_timeout_screen(
+                driver,
+                last_snapshot,
+                include_screenshot,
+                limit_ms,
+                last_error.is_some(),
+            )
+            .await;
+            let error_suffix = last_error
+                .as_deref()
+                .map(|e| format!(" (last screen read error: {e})"))
+                .unwrap_or_default();
+            return Err(BatchError::WaitTimeout(Box::new(WaitTimeoutInfo {
+                op: "wait_for_stable".to_owned(),
+                missing_text: None,
+                still_present_text: None,
+                message: format!(
+                    "wait_for_stable timed out after {elapsed_ms}ms: screen did not stabilize ({consecutive}/{required} consecutive matching polls){error_suffix}"
+                ),
+                elapsed_ms,
+                polls,
+                executed,
+                screen: final_screen,
+                screen_error: last_error,
+            })));
+        }
+
+        let remaining = limit_ms.saturating_sub(elapsed_ms);
+        let delay = adaptive_poll_interval_ms(poll_index).min(remaining).max(1);
+        poll_index += 1;
+        let sleep_start = Instant::now();
+        driver.sleep_ms(delay).await?;
+        let sleep_real_ms = sleep_start.elapsed().as_millis() as u64;
+        elapsed_ms = elapsed_ms.saturating_add(delay.max(sleep_real_ms));
+    }
+}
+
+fn action_channel(action: &BatchAction) -> Option<ActionChannel> {
+    match action {
+        BatchAction::Open { url, .. } => Some(ActionChannel::App {
+            with_url: url.is_some(),
+        }),
+        BatchAction::OpenSetting { .. } => Some(ActionChannel::App { with_url: true }),
+        BatchAction::Tap { .. }
+        | BatchAction::TapText { .. }
+        | BatchAction::DoubleTap { .. }
+        | BatchAction::LongPress { .. }
+        | BatchAction::Swipe { .. } => Some(ActionChannel::Touch),
+        BatchAction::Key { name, .. } if name == "app_switcher" => Some(ActionChannel::Touch),
+        BatchAction::Key { .. } | BatchAction::Home { .. } => Some(ActionChannel::Keyboard),
+        BatchAction::Type { .. } | BatchAction::Paste { .. } => Some(ActionChannel::Paste),
+        BatchAction::Wait { .. }
+        | BatchAction::WaitForText { .. }
+        | BatchAction::WaitForTextGone { .. }
+        | BatchAction::WaitForStable { .. } => None,
+    }
+}
+
+async fn prepare_action_channel<D: ControlDriver>(
+    driver: &mut D,
+    channel: ActionChannel,
+) -> Result<(), BatchError> {
+    match driver.prepare_channel(channel).await {
+        Ok(()) => Ok(()),
+        Err(err) if driver.can_reconnect() && is_retriable_presend_error(&err) => {
+            driver.reconnect().await?;
+            driver.prepare_channel(channel).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+pub async fn execute_batch_with_options<D: ControlDriver>(
+    driver: &mut D,
+    spec: &BatchSpec,
+) -> Result<BatchOutcome, BatchError> {
+    validate_batch(driver.display(), &spec.actions)?;
+    if !driver.has_screen_reader()
+        && spec.actions.iter().any(|action| {
+            matches!(
+                action,
+                BatchAction::TapText { .. }
+                    | BatchAction::WaitForText { .. }
+                    | BatchAction::WaitForTextGone { .. }
+                    | BatchAction::WaitForStable { .. }
+            )
+        })
+    {
+        return Err(BatchError::InvalidAction(
+            "screen reader (--elements-cmd) required for tap_text and wait_for_* actions".into(),
+        ));
+    }
+    let mut executed: usize = 0;
+    let mut last_screen: Option<ScreenSnapshot> = None;
+    let mut tap_text_cache: Option<ScreenSnapshot> = None;
+
+    for action in &spec.actions {
+        let before_send = |err: BatchError| err.at_action(executed, false);
+        let after_send = |err: BatchError| err.at_action(executed, true);
+        if let BatchAction::TapText {
+            text,
+            exact,
+            same_screen,
+            ..
+        } = action
+        {
+            let use_cache = *same_screen == Some(true);
+            let candidate = if use_cache && let Some(cached) = tap_text_cache.as_ref() {
+                match resolve_tap_text(cached, driver.display(), text, *exact) {
+                    Ok(cand) => cand,
+                    Err(BatchError::TapTextNotFound { .. }) => {
+                        let fresh = driver.read_screen(false).await.map_err(before_send)?;
+                        let res = resolve_tap_text(&fresh, driver.display(), text, *exact)
+                            .map_err(before_send);
+                        tap_text_cache = Some(fresh);
+                        res?
+                    }
+                    Err(err) => return Err(before_send(err)),
+                }
+            } else {
+                let fresh = driver.read_screen(false).await.map_err(before_send)?;
+                let res =
+                    resolve_tap_text(&fresh, driver.display(), text, *exact).map_err(before_send);
+                tap_text_cache = Some(fresh);
+                res?
+            };
+
+            prepare_action_channel(driver, ActionChannel::Touch)
+                .await
+                .map_err(before_send)?;
+            let point = resolve_point(driver.display(), candidate.x, candidate.y, false)
+                .map_err(before_send)?;
+
+            let tap = PreparedAction::Tap {
+                point,
+                hold_ms: TAP_HOLD_MS,
+            };
+            dispatch_prepared(driver, tap).await.map_err(after_send)?;
+            last_screen = None;
+            executed += 1;
+            continue;
+        }
+
+        let channel = action_channel(action);
+        if let Some(channel) = channel {
+            prepare_action_channel(driver, channel)
+                .await
+                .map_err(before_send)?;
+        }
+
+        if let Some(prepared) = prepare_action(driver.display(), action).map_err(before_send)? {
+            dispatch_prepared(driver, prepared)
+                .await
+                .map_err(|err| err.at_action(executed, channel.is_some()))?;
+            last_screen = None;
+            tap_text_cache = None;
+            executed += 1;
+        } else {
+            let snap = match action {
+                BatchAction::WaitForText {
+                    text,
+                    timeout_ms,
+                    exact,
+                } => run_wait_for_text(
+                    driver,
+                    text,
+                    *timeout_ms,
+                    *exact,
+                    true,
+                    executed,
+                    spec.include_screenshot,
+                )
+                .await
+                .map_err(before_send)?,
+                BatchAction::WaitForTextGone {
+                    text,
+                    timeout_ms,
+                    exact,
+                } => run_wait_for_text(
+                    driver,
+                    text,
+                    *timeout_ms,
+                    *exact,
+                    false,
+                    executed,
+                    spec.include_screenshot,
+                )
+                .await
+                .map_err(before_send)?,
+                BatchAction::WaitForStable {
+                    timeout_ms,
+                    stable_polls,
+                } => run_wait_for_stable(
+                    driver,
+                    *timeout_ms,
+                    *stable_polls,
+                    executed,
+                    spec.include_screenshot,
+                )
+                .await
+                .map_err(before_send)?,
+                _ => unreachable!("non-wait action returned None from prepare_action"),
+            };
+            tap_text_cache = None;
+            last_screen = Some(snap);
+            executed += 1;
+        }
+    }
+
+    let (screen, screen_error) = if spec.return_screen && driver.has_screen_reader() {
+        match last_screen {
+            Some(snap) if !spec.include_screenshot || snap.screenshot_path.is_some() => {
+                (Some(snap), None)
+            }
+            fallback => match driver.read_screen(spec.include_screenshot).await {
+                Ok(snap) => (Some(snap), None),
+                Err(err) => (fallback, Some(err.to_string())),
+            },
+        }
+    } else {
+        (None, None)
+    };
+
+    Ok(BatchOutcome {
+        executed,
+        screen,
+        screen_error,
+    })
+}
+
+pub async fn execute_batch<D: ControlDriver>(
+    driver: &mut D,
+    actions: &[BatchAction],
+) -> Result<usize, BatchError> {
+    let spec = BatchSpec {
+        actions: actions.to_vec(),
+        return_screen: false,
+        include_screenshot: false,
+    };
+    execute_batch_with_options(driver, &spec)
+        .await
+        .map(|outcome| outcome.executed)
+}

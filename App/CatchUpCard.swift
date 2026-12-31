@@ -1,0 +1,1832 @@
+import Foundation
+
+enum AgentTaskStatus: String, Sendable, Codable, Equatable, CaseIterable {
+    case inProgress
+    case needsReply
+    case stalled
+    case completed
+    case failed
+    case skipped
+
+    var koreanLabel: String {
+        switch self {
+        case .inProgress: "진행 중"
+        case .needsReply: "답이 필요함"
+        case .stalled: "멈춤"
+        case .completed: "끝남"
+        case .failed: "실패"
+        case .skipped: "건너뜀"
+        }
+    }
+
+    var englishLabel: String {
+        switch self {
+        case .inProgress: "In progress"
+        case .needsReply: "Needs reply"
+        case .stalled: "Stalled"
+        case .completed: "Done"
+        case .failed: "Failed"
+        case .skipped: "Skipped"
+        }
+    }
+}
+
+enum CatchUpTriageState: String, Sendable, Codable, Equatable {
+    case unread
+    case acknowledged
+    case snoozed
+    case pendingSend
+    case answered
+    case awaitingAgentReply
+    case agentReplyArrived
+}
+
+enum EvidenceStatus: String, Sendable, Codable, Equatable {
+    case neutral
+    case warning
+    case pending
+    case done
+    case failed
+}
+
+struct CatchUpEvidenceItem: Identifiable, Sendable, Codable, Equatable {
+    let id: String
+    var title: String
+    var subtitle: String?
+    var metric: String?
+    var status: EvidenceStatus
+
+    init(
+        id: String,
+        title: String,
+        subtitle: String? = nil,
+        metric: String? = nil,
+        status: EvidenceStatus = .neutral
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.metric = metric
+        self.status = status
+    }
+}
+
+struct CatchUpChoiceOption: Identifiable, Sendable, Codable, Equatable {
+    let id: String
+    let ordinal: Int
+    let label: String
+    let detail: String?
+    let recommended: Bool
+    let recommendationPercent: Int?
+
+    init(
+        id: String,
+        ordinal: Int,
+        label: String,
+        detail: String? = nil,
+        recommended: Bool = false,
+        recommendationPercent: Int? = nil
+    ) {
+        self.id = id
+        self.ordinal = ordinal
+        self.label = label
+        self.detail = detail
+        self.recommended = recommended
+        self.recommendationPercent = recommendationPercent
+    }
+
+    var isRecommended: Bool {
+        recommended
+    }
+
+    var recommendationBadgeText: String {
+        recommendationPercent.map { "추천 \($0)%" } ?? "추천"
+    }
+}
+
+struct CatchUpQuestion: Sendable, Codable, Equatable {
+    let prompt: String
+    let options: [CatchUpChoiceOption]
+    let multiple: Bool
+
+    init(prompt: String, options: [CatchUpChoiceOption], multiple: Bool = false) {
+        self.prompt = prompt
+        self.options = options
+        self.multiple = multiple
+    }
+
+    var recommendedOptions: [CatchUpChoiceOption] {
+        options.filter(\.recommended)
+    }
+
+    var effectiveRecommendedOptions: [CatchUpChoiceOption] {
+        let explicit = recommendedOptions
+        if !explicit.isEmpty {
+            return explicit
+        }
+        let positivePercent = options.filter { ($0.recommendationPercent ?? 0) > 0 }
+        guard let maxPercent = positivePercent.compactMap(\.recommendationPercent).max() else {
+            return []
+        }
+        let top = positivePercent.filter { $0.recommendationPercent == maxPercent }
+        return top.count == 1 ? top : []
+    }
+
+    var primaryRecommendedOption: CatchUpChoiceOption? {
+        let candidates = effectiveRecommendedOptions
+        guard !candidates.isEmpty else { return nil }
+        return candidates.enumerated().max { lhs, rhs in
+            let lPct = lhs.element.recommendationPercent ?? -1
+            let rPct = rhs.element.recommendationPercent ?? -1
+            if lPct == rPct {
+                return lhs.offset > rhs.offset
+            }
+            return lPct < rPct
+        }?.element
+    }
+
+    func isEffectiveRecommended(_ option: CatchUpChoiceOption) -> Bool {
+        effectiveRecommendedOptions.contains { $0.id == option.id }
+    }
+
+    var hasRecommendation: Bool {
+        !effectiveRecommendedOptions.isEmpty
+    }
+
+    var allowsDecisionSwipe: Bool {
+        hasRecommendation && !options.isEmpty
+    }
+}
+
+typealias CatchUpSwipeDirection = KitSwipeDirection
+
+enum CatchUpOverlayTint: String, Sendable, Codable, Equatable {
+    case positive
+    case caution
+    case deferNeutral
+}
+
+enum CatchUpGestureCategory: String, Sendable, Codable, Equatable {
+    case decision
+    case buttonOnly
+    case review
+}
+
+enum CatchUpSendFailureKind: String, Sendable, Codable, Equatable {
+    case confirmedNotSent
+    case uncertainDelivery
+}
+
+enum CatchUpSubmissionKind: Sendable, Codable, Equatable {
+    case selection(ordinals: [Int], labels: [String])
+    case rejectAllOpinion(text: String)
+    case freeformReply(text: String)
+    case retrySkipped
+    case retryFailed
+}
+
+struct CatchUpSwipeAction: Sendable, Equatable {
+    let direction: CatchUpSwipeDirection
+    let badgeTitle: String
+    let badgeDetail: String?
+    let hintLabel: String
+    let submission: CatchUpSubmissionKind?
+    let triageResult: CatchUpTriageState
+    let tint: CatchUpOverlayTint
+
+    var isDecisionSubmission: Bool {
+        submission != nil
+    }
+
+    var isRejectAction: Bool {
+        guard let submission else { return false }
+        switch submission {
+        case .rejectAllOpinion:
+            return true
+        case .selection(let ordinals, _):
+            return ordinals.isEmpty
+        case .freeformReply, .retrySkipped, .retryFailed:
+            return false
+        }
+    }
+}
+
+struct CatchUpExchange: Identifiable, Sendable, Codable, Equatable {
+    let id: String
+    let idempotencyKey: String
+    let userText: String
+    var agentReply: String?
+    var isSending: Bool
+    var failureReason: String?
+    var uncertainDelivery: Bool
+    let keepsDecisionOpen: Bool
+    let submission: CatchUpSubmissionKind?
+
+    init(
+        id: String,
+        idempotencyKey: String? = nil,
+        userText: String,
+        agentReply: String? = nil,
+        isSending: Bool = false,
+        failureReason: String? = nil,
+        uncertainDelivery: Bool = false,
+        keepsDecisionOpen: Bool = false,
+        submission: CatchUpSubmissionKind? = nil
+    ) {
+        self.id = id
+        self.idempotencyKey = idempotencyKey ?? id
+        self.userText = userText
+        self.agentReply = agentReply
+        self.isSending = isSending
+        self.failureReason = failureReason
+        self.uncertainDelivery = uncertainDelivery
+        self.keepsDecisionOpen = keepsDecisionOpen
+        self.submission = submission
+    }
+}
+
+struct CatchUpPendingOpinionRecord: Codable, Sendable, Equatable {
+    let userText: String
+    let baselineAgentReply: String?
+    let idempotencyKey: String
+}
+
+struct CatchUpTriageSnapshot: Codable, Sendable, Equatable {
+    var acknowledgedIDs: Set<String> = []
+    var snoozedIDs: Set<String> = []
+    var suppressedDecisionIDs: Set<String> = []
+    var pendingOpinionCardIDs: Set<String> = []
+    var pendingOpinions: [String: CatchUpPendingOpinionRecord] = [:]
+}
+
+final class CatchUpTriageStore: Sendable {
+    private let fileURL: URL
+
+    init(directory: URL? = nil, fileName: String = "catchup-triage.json") {
+        let dir: URL
+        if let directory {
+            dir = directory
+        } else {
+            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            dir = support.appendingPathComponent("MobileDesk", isDirectory: true)
+        }
+        self.fileURL = dir.appendingPathComponent(fileName)
+    }
+
+    func load() -> CatchUpTriageSnapshot {
+        guard let data = try? Data(contentsOf: fileURL),
+              let decoded = try? JSONDecoder().decode(CatchUpTriageSnapshot.self, from: data) else {
+            return CatchUpTriageSnapshot()
+        }
+        return decoded
+    }
+
+    func save(_ snapshot: CatchUpTriageSnapshot) throws {
+        let dir = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(snapshot)
+        #if os(iOS)
+        try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try data.write(to: fileURL, options: [.atomic])
+        #endif
+    }
+}
+
+struct CatchUpDispatchedSubmission: Sendable, Equatable {
+    let entryID: String
+    let cardID: String
+    let exchangeID: String
+    let idempotencyKey: String
+    let previousTriage: CatchUpTriageState
+    let submission: CatchUpSubmissionKind
+    let checkBeforeRetry: Bool
+
+    init(
+        entryID: String,
+        cardID: String,
+        exchangeID: String,
+        idempotencyKey: String,
+        previousTriage: CatchUpTriageState,
+        submission: CatchUpSubmissionKind,
+        checkBeforeRetry: Bool = false
+    ) {
+        self.entryID = entryID
+        self.cardID = cardID
+        self.exchangeID = exchangeID
+        self.idempotencyKey = idempotencyKey
+        self.previousTriage = previousTriage
+        self.submission = submission
+        self.checkBeforeRetry = checkBeforeRetry
+    }
+}
+
+enum CatchUpReplyPhase: Sendable, Codable, Equatable {
+    case idle
+    case sending(replyText: String)
+    case delivered(replyText: String, resultSummary: String, keepsDecisionOpen: Bool)
+    case failed(replyText: String, reason: String)
+
+    var isSettled: Bool {
+        if case .delivered(_, _, let keepsOpen) = self {
+            return !keepsOpen
+        }
+        return false
+    }
+
+    var hasReplyContent: Bool {
+        switch self {
+        case .idle: false
+        case .sending, .delivered, .failed: true
+        }
+    }
+}
+
+struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
+    static let rejectAllDeliveredSummary = "거절했다고 전했습니다. 에이전트가 다시 정리합니다"
+    static let decisionClosedElsewhereMessage = "이미 마감된 결정입니다"
+
+    let id: String
+    var sourceLabel: String
+    var agentID: String
+    var title: String
+    var summary: String
+    var status: AgentTaskStatus
+    var headlineMetric: String?
+    var headlineBadge: String?
+    var headlineBadgeStatus: EvidenceStatus
+    var evidence: [CatchUpEvidenceItem]
+    var skipReason: String?
+    var failureReason: String?
+    var question: CatchUpQuestion?
+    var triage: CatchUpTriageState
+    var replyPhase: CatchUpReplyPhase
+    var exchanges: [CatchUpExchange]
+    var suppressedDecisionLocally: Bool
+    var failedDraftText: String?
+    var createdAtLabel: String
+    var decisionRequestID: String?
+    var latestAgentReply: String?
+    var threadID: String?
+    var simulatedReplySummary: String?
+    var simulatedReplyBadge: String?
+    var simulatedFailureReason: String?
+
+    init(
+        id: String,
+        sourceLabel: String,
+        agentID: String,
+        title: String,
+        summary: String,
+        status: AgentTaskStatus,
+        headlineMetric: String? = nil,
+        headlineBadge: String? = nil,
+        headlineBadgeStatus: EvidenceStatus = .neutral,
+        evidence: [CatchUpEvidenceItem] = [],
+        skipReason: String? = nil,
+        failureReason: String? = nil,
+        question: CatchUpQuestion? = nil,
+        triage: CatchUpTriageState = .unread,
+        replyPhase: CatchUpReplyPhase = .idle,
+        exchanges: [CatchUpExchange] = [],
+        suppressedDecisionLocally: Bool = false,
+        failedDraftText: String? = nil,
+        createdAtLabel: String = "",
+        decisionRequestID: String? = nil,
+        latestAgentReply: String? = nil,
+        threadID: String? = nil,
+        simulatedReplySummary: String? = nil,
+        simulatedReplyBadge: String? = nil,
+        simulatedFailureReason: String? = nil
+    ) {
+        self.id = id
+        self.sourceLabel = sourceLabel
+        self.agentID = agentID
+        self.title = title
+        self.summary = summary
+        self.status = status
+        self.headlineMetric = headlineMetric
+        self.headlineBadge = headlineBadge
+        self.headlineBadgeStatus = headlineBadgeStatus
+        self.evidence = evidence
+        self.skipReason = skipReason
+        self.failureReason = failureReason
+        self.question = question
+        self.triage = triage
+        self.replyPhase = replyPhase
+        self.exchanges = exchanges
+        self.suppressedDecisionLocally = suppressedDecisionLocally
+        self.failedDraftText = failedDraftText
+        self.createdAtLabel = createdAtLabel
+        self.decisionRequestID = decisionRequestID
+        self.latestAgentReply = latestAgentReply
+        self.threadID = threadID
+        self.simulatedReplySummary = simulatedReplySummary
+        self.simulatedReplyBadge = simulatedReplyBadge
+        self.simulatedFailureReason = simulatedFailureReason
+    }
+
+    var isDecisionCard: Bool {
+        decisionRequestID != nil || id.hasPrefix("decision:")
+    }
+
+    var bridgeTargetID: String {
+        if let decisionRequestID, !decisionRequestID.isEmpty {
+            return "decision:\(decisionRequestID)"
+        }
+        return id
+    }
+
+    static func fromBridgeItem(
+        _ item: CatchUpItem,
+        agentName: String? = nil,
+        now: Date = Date(),
+        timeZone: TimeZone = TimeZone(identifier: "Asia/Seoul") ?? .current
+    ) -> CatchUpCard {
+        let status: AgentTaskStatus
+        let badge: String
+        let badgeStatus: EvidenceStatus
+        let evidenceStatus: EvidenceStatus
+        switch item.kind {
+        case .needsReply:
+            status = .needsReply
+            badge = item.multiple ? "복수 선택" : "답변 대기"
+            badgeStatus = .pending
+            evidenceStatus = .neutral
+        case .completed:
+            status = .completed
+            badge = "끝남"
+            badgeStatus = .done
+            evidenceStatus = .done
+        case .failed:
+            status = .failed
+            badge = "실패"
+            badgeStatus = .failed
+            evidenceStatus = .failed
+        case .stalled, .skipped:
+            status = item.kind == .stalled ? .stalled : .skipped
+            badge = status.koreanLabel
+            badgeStatus = .warning
+            evidenceStatus = .warning
+        }
+
+        let mappedEvidence: [CatchUpEvidenceItem] = item.evidence.enumerated().map { idx, line in
+            CatchUpEvidenceItem(
+                id: "\(item.id)-ev-\(idx)",
+                title: line,
+                status: evidenceStatus
+            )
+        }
+
+        let mappedQuestion: CatchUpQuestion?
+        if item.kind == .needsReply {
+            let mappedOptions = item.options.map { opt in
+                CatchUpChoiceOption(
+                    id: "\(item.id)-opt-\(opt.ordinal)",
+                    ordinal: opt.ordinal,
+                    label: opt.label,
+                    detail: nil,
+                    recommended: opt.recommended,
+                    recommendationPercent: opt.recommendationPercent
+                )
+            }
+            mappedQuestion = CatchUpQuestion(
+                prompt: "",
+                options: mappedOptions,
+                multiple: item.multiple
+            )
+        } else {
+            mappedQuestion = nil
+        }
+
+        let trimmedName = agentName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedSource = trimmedName.isEmpty ? item.agentID : trimmedName
+        let trimmedSummary = item.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let skipReason = item.kind == .skipped ? (trimmedSummary.isEmpty ? item.evidence.first : trimmedSummary) : nil
+        let failureReason = item.kind == .failed ? (trimmedSummary.isEmpty ? item.evidence.first : trimmedSummary) : nil
+        let metric = (item.kind == .needsReply && !item.options.isEmpty) ? "\(item.options.count)개 선택지" : nil
+
+        return CatchUpCard(
+            id: item.id,
+            sourceLabel: resolvedSource,
+            agentID: item.agentID,
+            title: item.title,
+            summary: item.summary,
+            status: status,
+            headlineMetric: metric,
+            headlineBadge: badge,
+            headlineBadgeStatus: badgeStatus,
+            evidence: mappedEvidence,
+            skipReason: skipReason,
+            failureReason: failureReason,
+            question: mappedQuestion,
+            triage: .unread,
+            replyPhase: .idle,
+            exchanges: [],
+            suppressedDecisionLocally: false,
+            failedDraftText: nil,
+            createdAtLabel: formatTimestamp(item.createdAt, now: now, timeZone: timeZone),
+            decisionRequestID: item.decisionRequestID,
+            latestAgentReply: item.latestAgentReply,
+            threadID: item.threadID
+        )
+    }
+
+    static func formatTimestamp(
+        _ raw: String,
+        now: Date = Date(),
+        timeZone: TimeZone = TimeZone(identifier: "Asia/Seoul") ?? .current
+    ) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        guard let date = fractional.date(from: trimmed) ?? standard.date(from: trimmed) else {
+            return trimmed
+        }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let comps = cal.dateComponents([.month, .day, .hour, .minute], from: date)
+        let hh = String(format: "%02d", comps.hour ?? 0)
+        let mm = String(format: "%02d", comps.minute ?? 0)
+        if cal.isDate(date, inSameDayAs: now) {
+            return "오늘 \(hh):\(mm)"
+        }
+        if let yesterday = cal.date(byAdding: .day, value: -1, to: now),
+           cal.isDate(date, inSameDayAs: yesterday) {
+            return "어제 \(hh):\(mm)"
+        }
+        let month = comps.month ?? 1
+        let day = comps.day ?? 1
+        return "\(month)월 \(day)일 \(hh):\(mm)"
+    }
+
+    var hasConversationContent: Bool {
+        !exchanges.isEmpty || replyPhase.hasReplyContent
+    }
+
+    var latestReturnedAgentExchange: CatchUpExchange? {
+        guard triage == .agentReplyArrived else { return nil }
+        return exchanges.last { ($0.agentReply?.isEmpty == false) && $0.keepsDecisionOpen }
+    }
+
+    func matchingUncertainExchange(for submission: CatchUpSubmissionKind) -> CatchUpExchange? {
+        guard let last = exchanges.last,
+              last.uncertainDelivery,
+              last.failureReason != nil else {
+            return nil
+        }
+        if last.submission == submission {
+            return last
+        }
+        if last.submission == nil,
+           case .freeformReply(let text) = submission,
+           last.keepsDecisionOpen,
+           last.userText.trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines) {
+            return last
+        }
+        return nil
+    }
+
+    var isDecisionSubmissionInFlight: Bool {
+        if case .sending = replyPhase {
+            if let last = exchanges.last, last.keepsDecisionOpen {
+                return false
+            }
+            return true
+        }
+        return false
+    }
+
+    var isUnansweredQuestion: Bool {
+        guard status == .needsReply else { return false }
+        if suppressedDecisionLocally {
+            return false
+        }
+        if triage == .answered || triage == .pendingSend {
+            return false
+        }
+        if isDecisionSubmissionInFlight {
+            return false
+        }
+        return !replyPhase.isSettled
+    }
+
+    var needsAttentionInBundle: Bool {
+        if suppressedDecisionLocally {
+            return false
+        }
+        switch triage {
+        case .unread, .snoozed, .agentReplyArrived:
+            return true
+        case .awaitingAgentReply:
+            return false
+        case .acknowledged, .answered, .pendingSend:
+            return isUnansweredQuestion
+        }
+    }
+
+    var swipeGestureCategory: CatchUpGestureCategory {
+        if status == .needsReply && !isDecisionSubmissionInFlight && !replyPhase.isSettled {
+            if question?.allowsDecisionSwipe == true {
+                return .decision
+            }
+            return .buttonOnly
+        }
+        return .review
+    }
+
+    func swipeAction(for direction: CatchUpSwipeDirection) -> CatchUpSwipeAction? {
+        if isUnansweredQuestion, let question {
+            switch direction {
+            case .up:
+                return CatchUpSwipeAction(
+                    direction: .up,
+                    badgeTitle: "나중에 보기",
+                    badgeDetail: "답하지 않고 보류",
+                    hintLabel: "나중에",
+                    submission: nil,
+                    triageResult: .snoozed,
+                    tint: .deferNeutral
+                )
+            case .right:
+                guard question.allowsDecisionSwipe else { return nil }
+                if question.multiple {
+                    let recs = question.effectiveRecommendedOptions
+                    let title = recs.count == 1
+                        ? "추천대로 · \(recs[0].label)"
+                        : "추천 \(recs.count)개 선택"
+                    let detail = recs.count > 1 ? recs.map(\.label).joined(separator: ", ") : nil
+                    let hint = recs.count == 1 ? recs[0].label : "추천대로"
+                    return CatchUpSwipeAction(
+                        direction: .right,
+                        badgeTitle: title,
+                        badgeDetail: detail,
+                        hintLabel: hint,
+                        submission: .selection(ordinals: recs.map(\.ordinal), labels: recs.map(\.label)),
+                        triageResult: .pendingSend,
+                        tint: .positive
+                    )
+                }
+                guard let rec = question.primaryRecommendedOption else { return nil }
+                let detail = rec.recommendationPercent.map { "추천 \($0)%" }
+                return CatchUpSwipeAction(
+                    direction: .right,
+                    badgeTitle: "추천대로 · \(rec.label)",
+                    badgeDetail: detail,
+                    hintLabel: rec.label,
+                    submission: .selection(ordinals: [rec.ordinal], labels: [rec.label]),
+                    triageResult: .pendingSend,
+                    tint: .positive
+                )
+            case .left:
+                guard question.allowsDecisionSwipe else { return nil }
+                if question.multiple {
+                    return CatchUpSwipeAction(
+                        direction: .left,
+                        badgeTitle: "모두 선택 안 함",
+                        badgeDetail: nil,
+                        hintLabel: "모두 선택 안 함",
+                        submission: .selection(ordinals: [], labels: []),
+                        triageResult: .pendingSend,
+                        tint: .caution
+                    )
+                }
+                if question.options.count == 2,
+                   let rec = question.primaryRecommendedOption,
+                   let other = question.options.first(where: { $0.id != rec.id }) {
+                    return CatchUpSwipeAction(
+                        direction: .left,
+                        badgeTitle: other.label,
+                        badgeDetail: "다른 선택지",
+                        hintLabel: other.label,
+                        submission: .selection(ordinals: [other.ordinal], labels: [other.label]),
+                        triageResult: .pendingSend,
+                        tint: .caution
+                    )
+                }
+                if question.options.count >= 3 {
+                    return CatchUpSwipeAction(
+                        direction: .left,
+                        badgeTitle: "모두 거절",
+                        badgeDetail: "의견만 보내고 결정은 남겨 둠",
+                        hintLabel: "모두 거절",
+                        submission: .rejectAllOpinion(text: "모두 거절"),
+                        triageResult: .pendingSend,
+                        tint: .caution
+                    )
+                }
+                return nil
+            }
+        }
+
+        switch direction {
+        case .right:
+            return CatchUpSwipeAction(
+                direction: .right,
+                badgeTitle: "확인함",
+                badgeDetail: nil,
+                hintLabel: "확인함",
+                submission: nil,
+                triageResult: .acknowledged,
+                tint: .positive
+            )
+        case .left:
+            return CatchUpSwipeAction(
+                direction: .left,
+                badgeTitle: "나중에 보기",
+                badgeDetail: nil,
+                hintLabel: "나중에 보기",
+                submission: nil,
+                triageResult: .snoozed,
+                tint: .caution
+            )
+        case .up:
+            return nil
+        }
+    }
+}
+
+struct CatchUpPendingUndo: Identifiable, Sendable, Equatable {
+    let id: String
+    let cardID: String
+    let previousTriage: CatchUpTriageState
+    let action: CatchUpSwipeAction?
+    let isOpinionAdvance: Bool
+    let createdAt: Date
+    let dispatchAt: Date?
+    var dispatched: Bool
+
+    var isDecisionGraceWindow: Bool {
+        dispatchAt != nil && !dispatched
+    }
+
+    func remainingFraction(at now: Date, graceInterval: TimeInterval) -> Double {
+        guard let dispatchAt, !dispatched, graceInterval > 0 else { return 0 }
+        let remaining = dispatchAt.timeIntervalSince(now)
+        return max(0, min(1, remaining / graceInterval))
+    }
+}
+
+struct CatchUpDeckSummary: Sendable, Equatable {
+    let snoozedCount: Int
+    let unansweredReplyCount: Int
+    let awaitingAgentReplyCount: Int
+    let arrivedAgentReplyCount: Int
+    let totalRemainingCount: Int
+
+    var isAllClear: Bool {
+        totalRemainingCount == 0 && awaitingAgentReplyCount == 0 && arrivedAgentReplyCount == 0
+    }
+
+    var headlineText: String {
+        if isAllClear {
+            return "모두 확인했습니다"
+        }
+        var parts: [String] = []
+        if arrivedAgentReplyCount > 0 {
+            parts.append("새 답 \(arrivedAgentReplyCount)개")
+        }
+        if awaitingAgentReplyCount > 0 {
+            parts.append("답 기다리는 중 \(awaitingAgentReplyCount)개")
+        }
+        if snoozedCount > 0 {
+            parts.append("나중에 볼 것 \(snoozedCount)개")
+        }
+        if unansweredReplyCount > 0 {
+            parts.append("답할 것 \(unansweredReplyCount)개")
+        }
+        if parts.isEmpty {
+            return "남은 소식 \(totalRemainingCount)개"
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+struct CatchUpDeckEngine: Sendable, Equatable {
+    static let defaultGraceInterval: TimeInterval = 3.5
+
+    var cards: [CatchUpCard]
+    var activeOrder: [String]
+    var undoStack: [CatchUpPendingUndo]
+    var acknowledgedIDs: Set<String>
+    var snoozedIDs: Set<String>
+    var suppressedDecisionIDs: Set<String>
+    var pendingOpinions: [String: CatchUpPendingOpinionRecord]
+    var graceInterval: TimeInterval
+    var passTotal: Int
+
+    init(
+        cards: [CatchUpCard],
+        graceInterval: TimeInterval = CatchUpDeckEngine.defaultGraceInterval,
+        triageSnapshot: CatchUpTriageSnapshot? = nil
+    ) {
+        self.cards = cards
+        let initialQueue = Self.orderedQueueIDs(from: cards)
+        self.activeOrder = initialQueue
+        self.undoStack = []
+        self.acknowledgedIDs = Set(cards.filter { $0.triage == .acknowledged }.map(\.id))
+        self.snoozedIDs = Set(cards.filter { $0.triage == .snoozed }.map(\.id))
+        self.suppressedDecisionIDs = Set(cards.filter(\.suppressedDecisionLocally).map(\.id))
+        self.pendingOpinions = [:]
+        self.graceInterval = graceInterval
+        self.passTotal = initialQueue.count
+        if let triageSnapshot {
+            applyTriageSnapshot(triageSnapshot)
+        }
+    }
+
+    func triageSnapshot() -> CatchUpTriageSnapshot {
+        CatchUpTriageSnapshot(
+            acknowledgedIDs: acknowledgedIDs,
+            snoozedIDs: snoozedIDs,
+            suppressedDecisionIDs: suppressedDecisionIDs,
+            pendingOpinionCardIDs: Set(pendingOpinions.keys),
+            pendingOpinions: pendingOpinions
+        )
+    }
+
+    mutating func applyTriageSnapshot(_ snapshot: CatchUpTriageSnapshot) {
+        acknowledgedIDs.formUnion(snapshot.acknowledgedIDs)
+        snoozedIDs.formUnion(snapshot.snoozedIDs)
+        suppressedDecisionIDs.formUnion(snapshot.suppressedDecisionIDs)
+        for (cardID, record) in snapshot.pendingOpinions {
+            pendingOpinions[cardID] = record
+        }
+        for cardID in snapshot.pendingOpinionCardIDs where pendingOpinions[cardID] == nil {
+            pendingOpinions[cardID] = CatchUpPendingOpinionRecord(
+                userText: "",
+                baselineAgentReply: nil,
+                idempotencyKey: "pending-\(cardID)"
+            )
+        }
+    }
+
+    static func orderedQueueIDs(from cards: [CatchUpCard]) -> [String] {
+        let attention = cards.filter(\.needsAttentionInBundle)
+        let replyCards = attention.filter { $0.isUnansweredQuestion && $0.triage != .agentReplyArrived }
+        let reviewCards = attention.filter { !$0.isUnansweredQuestion && $0.triage != .agentReplyArrived }
+        let returnedCards = attention.filter { $0.triage == .agentReplyArrived }
+        return (replyCards + reviewCards + returnedCards).map(\.id)
+    }
+
+    static func didGestureCategoryChange(from previous: CatchUpCard?, to current: CatchUpCard?) -> Bool {
+        guard let previous, let current, previous.id != current.id else { return false }
+        return previous.swipeGestureCategory != current.swipeGestureCategory
+    }
+
+    var currentCard: CatchUpCard? {
+        guard let id = activeOrder.first else { return nil }
+        return card(for: id)
+    }
+
+    var nextCard: CatchUpCard? {
+        guard activeOrder.count > 1 else { return nil }
+        return card(for: activeOrder[1])
+    }
+
+    var thirdCard: CatchUpCard? {
+        guard activeOrder.count > 2 else { return nil }
+        return card(for: activeOrder[2])
+    }
+
+    func card(for id: String) -> CatchUpCard? {
+        cards.first { $0.id == id }
+    }
+
+    func isSuppressedDecision(_ cardID: String) -> Bool {
+        suppressedDecisionIDs.contains(cardID)
+    }
+
+    var unseenCount: Int {
+        cards.filter(\.needsAttentionInBundle).count
+    }
+
+    var awaitingAgentReplyCount: Int {
+        cards.filter { $0.triage == .awaitingAgentReply && !$0.suppressedDecisionLocally }.count
+    }
+
+    var arrivedAgentReplyCount: Int {
+        cards.filter { $0.triage == .agentReplyArrived && !$0.suppressedDecisionLocally }.count
+    }
+
+    var showsBundleBanner: Bool {
+        unseenCount > 0 || awaitingAgentReplyCount > 0
+    }
+
+    var summary: CatchUpDeckSummary {
+        let arrived = arrivedAgentReplyCount
+        let awaiting = awaitingAgentReplyCount
+        let snoozedOnly = cards.filter { $0.triage == .snoozed && !$0.isUnansweredQuestion && !$0.suppressedDecisionLocally }.count
+        let unanswered = cards.filter {
+            $0.isUnansweredQuestion && $0.triage != .awaitingAgentReply && $0.triage != .agentReplyArrived
+        }.count
+        let total = cards.filter(\.needsAttentionInBundle).count
+        return CatchUpDeckSummary(
+            snoozedCount: snoozedOnly,
+            unansweredReplyCount: unanswered,
+            awaitingAgentReplyCount: awaiting,
+            arrivedAgentReplyCount: arrived,
+            totalRemainingCount: total
+        )
+    }
+
+    var bundleHeadline: String {
+        if arrivedAgentReplyCount > 0 && cards.filter({ $0.triage == .unread && !$0.suppressedDecisionLocally }).isEmpty {
+            return summary.headlineText
+        }
+        let untouched = cards.filter { $0.triage == .unread && !$0.suppressedDecisionLocally }.count
+        if untouched > 0 {
+            return "자리를 비운 동안 · 소식 \(unseenCount)개"
+        }
+        return summary.headlineText
+    }
+
+    var bundleSubtitle: String {
+        let remainingCards = cards.filter(\.needsAttentionInBundle)
+        let arrivedCount = arrivedAgentReplyCount
+        let awaitingCount = awaitingAgentReplyCount
+        let replyCount = remainingCards.filter { $0.isUnansweredQuestion && $0.triage != .agentReplyArrived }.count
+        let doneCount = remainingCards.filter { $0.status == .completed && $0.triage != .agentReplyArrived }.count
+        let stalledCount = remainingCards.filter { $0.status == .stalled && $0.triage != .agentReplyArrived }.count
+        let skippedCount = remainingCards.filter { $0.status == .skipped && $0.triage != .agentReplyArrived }.count
+        var parts: [String] = []
+        if arrivedCount > 0 { parts.append("새 답 \(arrivedCount)개") }
+        if awaitingCount > 0 { parts.append("답 기다리는 중 \(awaitingCount)개") }
+        if replyCount > 0 { parts.append("답할 것 \(replyCount)개") }
+        if doneCount > 0 { parts.append("끝낸 것 \(doneCount)개") }
+        if stalledCount > 0 { parts.append("멈춤 \(stalledCount)개") }
+        if skippedCount > 0 { parts.append("건너뛴 것 \(skippedCount)개") }
+        if parts.isEmpty {
+            return remainingCards.first?.title ?? ""
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var progressCompletedCount: Int {
+        max(0, passTotal - activeOrder.count)
+    }
+
+    var progressCurrentPosition: Int {
+        guard !activeOrder.isEmpty else { return passTotal }
+        return min(passTotal, progressCompletedCount + 1)
+    }
+
+    var activePendingDispatch: CatchUpPendingUndo? {
+        undoStack.last { $0.isDecisionGraceWindow }
+    }
+
+    func canUndo(at now: Date) -> Bool {
+        undoStack.contains { entry in
+            guard !entry.dispatched else { return false }
+            if let dispatchAt = entry.dispatchAt, now >= dispatchAt {
+                return false
+            }
+            return true
+        }
+    }
+
+    @discardableResult
+    mutating func swipeCurrentCard(
+        _ direction: CatchUpSwipeDirection,
+        now: Date
+    ) -> CatchUpSwipeAction? {
+        flushExpiredDispatches(now: now)
+        guard let id = activeOrder.first,
+              let index = cards.firstIndex(where: { $0.id == id }) else { return nil }
+        let current = cards[index]
+        guard let action = current.swipeAction(for: direction) else {
+            return nil
+        }
+        let previousTriage = current.triage
+        cards[index].triage = action.triageResult
+        if action.triageResult == .acknowledged {
+            acknowledgedIDs.insert(id)
+            snoozedIDs.remove(id)
+        } else if action.triageResult == .snoozed {
+            snoozedIDs.insert(id)
+            acknowledgedIDs.remove(id)
+        }
+        activeOrder.removeFirst()
+
+        let dispatchAt = action.isDecisionSubmission ? now.addingTimeInterval(graceInterval) : nil
+        let entry = CatchUpPendingUndo(
+            id: "\(id)-\(undoStack.count)-\(Int(now.timeIntervalSince1970 * 1000))",
+            cardID: id,
+            previousTriage: previousTriage,
+            action: action,
+            isOpinionAdvance: false,
+            createdAt: now,
+            dispatchAt: dispatchAt,
+            dispatched: false
+        )
+        undoStack.append(entry)
+        return action
+    }
+
+    @discardableResult
+    mutating func advanceAfterOpinionSent(
+        cardID: String,
+        now: Date
+    ) -> Bool {
+        flushExpiredDispatches(now: now)
+        guard let index = cards.firstIndex(where: { $0.id == cardID }) else { return false }
+        let previousTriage = cards[index].triage
+        cards[index].triage = .awaitingAgentReply
+        cards[index].failedDraftText = nil
+        acknowledgedIDs.remove(cardID)
+        snoozedIDs.remove(cardID)
+        let lastExchange = cards[index].exchanges.last
+        pendingOpinions[cardID] = CatchUpPendingOpinionRecord(
+            userText: lastExchange?.userText ?? "",
+            baselineAgentReply: cards[index].latestAgentReply,
+            idempotencyKey: lastExchange?.idempotencyKey ?? "opinion-\(cardID)"
+        )
+        activeOrder.removeAll { $0 == cardID }
+
+        let entry = CatchUpPendingUndo(
+            id: "opinion-\(cardID)-\(undoStack.count)-\(Int(now.timeIntervalSince1970 * 1000))",
+            cardID: cardID,
+            previousTriage: previousTriage,
+            action: nil,
+            isOpinionAdvance: true,
+            createdAt: now,
+            dispatchAt: nil,
+            dispatched: false
+        )
+        undoStack.append(entry)
+        return true
+    }
+
+    mutating func deliverOpinionAgentReply(
+        cardID: String,
+        exchangeID: String? = nil,
+        replyText: String,
+        updatedEvidence: [CatchUpEvidenceItem]? = nil
+    ) {
+        guard let cardIndex = cards.firstIndex(where: { $0.id == cardID }) else { return }
+        var card = cards[cardIndex]
+        let resolvedExIndex: Int?
+        if let exchangeID {
+            resolvedExIndex = card.exchanges.firstIndex { $0.id == exchangeID }
+        } else {
+            resolvedExIndex = card.exchanges.indices.last
+        }
+        let userText: String
+        if let idx = resolvedExIndex {
+            userText = card.exchanges[idx].userText
+            card.exchanges[idx].agentReply = replyText
+            card.exchanges[idx].isSending = false
+            card.exchanges[idx].failureReason = nil
+            card.exchanges[idx].uncertainDelivery = false
+        } else {
+            userText = ""
+        }
+        card.replyPhase = .delivered(
+            replyText: userText,
+            resultSummary: replyText,
+            keepsDecisionOpen: true
+        )
+        if let updatedEvidence {
+            card.evidence = updatedEvidence
+        }
+        card.triage = .agentReplyArrived
+        card.latestAgentReply = replyText
+        card.failedDraftText = nil
+        cards[cardIndex] = card
+
+        pendingOpinions.removeValue(forKey: cardID)
+        snoozedIDs.remove(cardID)
+        acknowledgedIDs.remove(cardID)
+        undoStack.removeAll { $0.cardID == cardID && $0.isOpinionAdvance }
+
+        if !activeOrder.isEmpty {
+            if !activeOrder.contains(cardID) {
+                activeOrder.append(cardID)
+                passTotal += 1
+            }
+        }
+    }
+
+    mutating func failOpinionSend(
+        cardID: String,
+        exchangeID: String? = nil,
+        reason: String,
+        uncertainDelivery: Bool = false
+    ) {
+        guard let cardIndex = cards.firstIndex(where: { $0.id == cardID }) else { return }
+        var card = cards[cardIndex]
+        let resolvedExIndex: Int?
+        if let exchangeID {
+            resolvedExIndex = card.exchanges.firstIndex { $0.id == exchangeID }
+        } else {
+            resolvedExIndex = card.exchanges.indices.last
+        }
+        let preservedText: String
+        if let idx = resolvedExIndex {
+            preservedText = card.exchanges[idx].userText
+            card.exchanges[idx].isSending = false
+            card.exchanges[idx].failureReason = reason
+            card.exchanges[idx].uncertainDelivery = uncertainDelivery
+        } else {
+            switch card.replyPhase {
+            case .sending(let text), .failed(let text, _), .delivered(let text, _, _):
+                preservedText = text
+            case .idle:
+                preservedText = ""
+            }
+        }
+        let restoredTriage = undoStack.last(where: { $0.cardID == cardID && $0.isOpinionAdvance })?.previousTriage ?? .unread
+        undoStack.removeAll { $0.cardID == cardID && $0.isOpinionAdvance }
+        pendingOpinions.removeValue(forKey: cardID)
+
+        card.triage = restoredTriage
+        if restoredTriage == .snoozed {
+            snoozedIDs.insert(cardID)
+        }
+        card.replyPhase = .failed(replyText: preservedText, reason: reason)
+        if card.status != .failed {
+            card.failureReason = reason
+        }
+        card.failedDraftText = preservedText
+        cards[cardIndex] = card
+
+        if !activeOrder.contains(cardID) {
+            if activeOrder.isEmpty {
+                activeOrder.append(cardID)
+                passTotal = max(passTotal, activeOrder.count)
+            } else {
+                activeOrder.insert(cardID, at: 0)
+                passTotal += 1
+            }
+        }
+    }
+
+    @discardableResult
+    mutating func flushExpiredDispatches(now: Date) -> [CatchUpDispatchedSubmission] {
+        var flushed: [CatchUpDispatchedSubmission] = []
+        for idx in undoStack.indices {
+            guard !undoStack[idx].dispatched,
+                  let dispatchAt = undoStack[idx].dispatchAt,
+                  now >= dispatchAt else { continue }
+            undoStack[idx].dispatched = true
+            let entry = undoStack[idx]
+            if let dispatch = beginDispatchedSubmission(for: entry) {
+                flushed.append(dispatch)
+            }
+        }
+        return flushed
+    }
+
+    private mutating func beginDispatchedSubmission(for entry: CatchUpPendingUndo) -> CatchUpDispatchedSubmission? {
+        guard let cardIndex = cards.firstIndex(where: { $0.id == entry.cardID }),
+              let submission = entry.action?.submission else { return nil }
+        let userText: String
+        let keepsOpen: Bool
+        switch submission {
+        case .selection(_, let labels):
+            userText = labels.isEmpty ? "모두 선택 안 함" : labels.joined(separator: ", ")
+            keepsOpen = false
+        case .rejectAllOpinion(let text):
+            userText = text
+            keepsOpen = true
+        case .freeformReply(let text):
+            userText = text
+            keepsOpen = true
+        case .retrySkipped, .retryFailed:
+            userText = "다시 해 줘"
+            keepsOpen = false
+        }
+        if let uncertain = cards[cardIndex].matchingUncertainExchange(for: submission),
+           let lastIdx = cards[cardIndex].exchanges.indices.last,
+           cards[cardIndex].exchanges[lastIdx].id == uncertain.id {
+            cards[cardIndex].exchanges[lastIdx].isSending = true
+            cards[cardIndex].exchanges[lastIdx].failureReason = nil
+            cards[cardIndex].exchanges[lastIdx].uncertainDelivery = false
+            cards[cardIndex].replyPhase = .sending(replyText: userText)
+            cards[cardIndex].triage = .pendingSend
+            return CatchUpDispatchedSubmission(
+                entryID: entry.id,
+                cardID: entry.cardID,
+                exchangeID: uncertain.id,
+                idempotencyKey: uncertain.idempotencyKey,
+                previousTriage: entry.previousTriage,
+                submission: submission,
+                checkBeforeRetry: true
+            )
+        }
+        let exchangeID = "dispatch-\(entry.cardID)-\(cards[cardIndex].exchanges.count)"
+        let idempotencyKey = UUID().uuidString.lowercased()
+        cards[cardIndex].exchanges.append(
+            CatchUpExchange(
+                id: exchangeID,
+                idempotencyKey: idempotencyKey,
+                userText: userText,
+                agentReply: nil,
+                isSending: true,
+                failureReason: nil,
+                uncertainDelivery: false,
+                keepsDecisionOpen: keepsOpen,
+                submission: submission
+            )
+        )
+        cards[cardIndex].replyPhase = .sending(replyText: userText)
+        cards[cardIndex].triage = .pendingSend
+        return CatchUpDispatchedSubmission(
+            entryID: entry.id,
+            cardID: entry.cardID,
+            exchangeID: exchangeID,
+            idempotencyKey: idempotencyKey,
+            previousTriage: entry.previousTriage,
+            submission: submission,
+            checkBeforeRetry: false
+        )
+    }
+
+    mutating func confirmDispatchedDecision(
+        cardID: String,
+        exchangeID: String? = nil,
+        submission: CatchUpSubmissionKind,
+        resultSummary: String? = nil,
+        updatedHeadlineBadge: String? = nil,
+        updatedEvidence: [CatchUpEvidenceItem]? = nil
+    ) {
+        guard let cardIndex = cards.firstIndex(where: { $0.id == cardID }) else { return }
+        var card = cards[cardIndex]
+        let resolvedExIndex: Int?
+        if let exchangeID {
+            resolvedExIndex = card.exchanges.firstIndex { $0.id == exchangeID }
+        } else {
+            resolvedExIndex = card.exchanges.indices.last
+        }
+        switch submission {
+        case .selection(_, let labels):
+            let text = labels.isEmpty ? "모두 선택 안 함" : labels.joined(separator: ", ")
+            let summaryText = resultSummary ?? card.simulatedReplySummary ?? "선택을 반영했습니다."
+            card.triage = .answered
+            card.status = .completed
+            card.replyPhase = .delivered(replyText: text, resultSummary: summaryText, keepsDecisionOpen: false)
+            if let idx = resolvedExIndex {
+                card.exchanges[idx].agentReply = summaryText
+                card.exchanges[idx].isSending = false
+                card.exchanges[idx].failureReason = nil
+                card.exchanges[idx].uncertainDelivery = false
+            } else {
+                card.exchanges.append(
+                    CatchUpExchange(
+                        id: "dispatch-\(card.id)-\(card.exchanges.count)",
+                        userText: text,
+                        agentReply: summaryText,
+                        isSending: false,
+                        failureReason: nil,
+                        keepsDecisionOpen: false,
+                        submission: submission
+                    )
+                )
+            }
+            if let badge = updatedHeadlineBadge ?? card.simulatedReplyBadge {
+                card.headlineBadge = badge
+                card.headlineBadgeStatus = .done
+            }
+            if let updatedEvidence {
+                card.evidence = updatedEvidence
+            }
+            snoozedIDs.remove(card.id)
+            acknowledgedIDs.remove(card.id)
+            pendingOpinions.removeValue(forKey: card.id)
+        case .rejectAllOpinion(let text):
+            let summaryText = resultSummary ?? CatchUpCard.rejectAllDeliveredSummary
+            card.triage = .answered
+            card.suppressedDecisionLocally = true
+            card.replyPhase = .delivered(
+                replyText: text,
+                resultSummary: summaryText,
+                keepsDecisionOpen: true
+            )
+            if let idx = resolvedExIndex {
+                card.exchanges[idx].agentReply = summaryText
+                card.exchanges[idx].isSending = false
+                card.exchanges[idx].failureReason = nil
+                card.exchanges[idx].uncertainDelivery = false
+            } else {
+                card.exchanges.append(
+                    CatchUpExchange(
+                        id: "reject-\(card.id)-\(card.exchanges.count)",
+                        userText: text,
+                        agentReply: summaryText,
+                        isSending: false,
+                        failureReason: nil,
+                        keepsDecisionOpen: true,
+                        submission: submission
+                    )
+                )
+            }
+            suppressedDecisionIDs.insert(card.id)
+            snoozedIDs.remove(card.id)
+            acknowledgedIDs.remove(card.id)
+            pendingOpinions.removeValue(forKey: card.id)
+        case .freeformReply(let text):
+            let summaryText = resultSummary ?? "의견을 전달했습니다."
+            card.replyPhase = .delivered(replyText: text, resultSummary: summaryText, keepsDecisionOpen: true)
+            if let idx = resolvedExIndex {
+                card.exchanges[idx].agentReply = summaryText
+                card.exchanges[idx].isSending = false
+                card.exchanges[idx].failureReason = nil
+                card.exchanges[idx].uncertainDelivery = false
+            }
+        case .retrySkipped, .retryFailed:
+            card.triage = .answered
+            card.status = .completed
+            if let idx = resolvedExIndex {
+                card.exchanges[idx].agentReply = resultSummary ?? "다시 실행을 요청했습니다."
+                card.exchanges[idx].isSending = false
+                card.exchanges[idx].failureReason = nil
+                card.exchanges[idx].uncertainDelivery = false
+            }
+            snoozedIDs.remove(card.id)
+        }
+        cards[cardIndex] = card
+    }
+
+    mutating func failDispatchedDecision(
+        cardID: String,
+        exchangeID: String? = nil,
+        previousTriage: CatchUpTriageState = .unread,
+        reason: String,
+        uncertainDelivery: Bool = false
+    ) {
+        guard let cardIndex = cards.firstIndex(where: { $0.id == cardID }) else { return }
+        var card = cards[cardIndex]
+        let resolvedExIndex: Int?
+        if let exchangeID {
+            resolvedExIndex = card.exchanges.firstIndex { $0.id == exchangeID }
+        } else {
+            resolvedExIndex = card.exchanges.indices.last
+        }
+        let userText: String
+        var isFreeform = false
+        if let idx = resolvedExIndex {
+            userText = card.exchanges[idx].userText
+            card.exchanges[idx].isSending = false
+            card.exchanges[idx].failureReason = reason
+            card.exchanges[idx].uncertainDelivery = uncertainDelivery
+            if case .freeformReply = card.exchanges[idx].submission {
+                isFreeform = true
+            }
+        } else {
+            switch card.replyPhase {
+            case .sending(let text), .failed(let text, _), .delivered(let text, _, _):
+                userText = text
+            case .idle:
+                userText = ""
+            }
+        }
+        let restoredTriage = (previousTriage == .pendingSend || previousTriage == .answered) ? .unread : previousTriage
+        card.triage = restoredTriage
+        if restoredTriage == .snoozed {
+            snoozedIDs.insert(cardID)
+        }
+        card.replyPhase = .failed(replyText: userText, reason: reason)
+        if card.status != .failed {
+            card.failureReason = reason
+        }
+        card.failedDraftText = isFreeform ? userText : nil
+        cards[cardIndex] = card
+
+        if !activeOrder.contains(cardID) {
+            if activeOrder.isEmpty {
+                activeOrder.append(cardID)
+                passTotal = max(passTotal, activeOrder.count)
+            } else {
+                activeOrder.insert(cardID, at: 0)
+                passTotal += 1
+            }
+        }
+    }
+
+    @discardableResult
+    mutating func undo(now: Date) -> CatchUpCard? {
+        flushExpiredDispatches(now: now)
+        guard let targetIndex = undoStack.lastIndex(where: { !$0.dispatched }) else { return nil }
+        return undoEntry(at: targetIndex)
+    }
+
+    @discardableResult
+    mutating func undo(id: String, now: Date) -> CatchUpCard? {
+        flushExpiredDispatches(now: now)
+        guard let targetIndex = undoStack.firstIndex(where: { $0.id == id && !$0.dispatched }) else {
+            return nil
+        }
+        return undoEntry(at: targetIndex)
+    }
+
+    private mutating func undoEntry(at targetIndex: Int) -> CatchUpCard? {
+        let entry = undoStack.remove(at: targetIndex)
+        guard let cardIndex = cards.firstIndex(where: { $0.id == entry.cardID }) else { return nil }
+        if !entry.isOpinionAdvance {
+            cards[cardIndex].triage = entry.previousTriage
+            if entry.previousTriage == .acknowledged {
+                acknowledgedIDs.insert(entry.cardID)
+                snoozedIDs.remove(entry.cardID)
+            } else if entry.previousTriage == .snoozed {
+                snoozedIDs.insert(entry.cardID)
+                acknowledgedIDs.remove(entry.cardID)
+            } else {
+                acknowledgedIDs.remove(entry.cardID)
+                snoozedIDs.remove(entry.cardID)
+            }
+        }
+        activeOrder.removeAll { $0 == entry.cardID }
+        activeOrder.insert(entry.cardID, at: 0)
+        return cards[cardIndex]
+    }
+
+    @discardableResult
+    mutating func beginInlineReply(
+        cardID: String,
+        replyText: String,
+        keepsDecisionOpen: Bool = false
+    ) -> Bool {
+        beginInlineExchange(cardID: cardID, replyText: replyText, keepsDecisionOpen: keepsDecisionOpen) != nil
+    }
+
+    @discardableResult
+    mutating func beginInlineExchange(
+        cardID: String,
+        replyText: String,
+        keepsDecisionOpen: Bool = false,
+        reusingIdempotencyKey: String? = nil,
+        submission: CatchUpSubmissionKind? = nil
+    ) -> String? {
+        let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let cardIndex = cards.firstIndex(where: { $0.id == cardID }) else { return nil }
+        if let reusingIdempotencyKey,
+           let lastIdx = cards[cardIndex].exchanges.indices.last,
+           cards[cardIndex].exchanges[lastIdx].idempotencyKey == reusingIdempotencyKey,
+           cards[cardIndex].exchanges[lastIdx].failureReason != nil {
+            cards[cardIndex].exchanges[lastIdx].isSending = true
+            cards[cardIndex].exchanges[lastIdx].failureReason = nil
+            cards[cardIndex].exchanges[lastIdx].uncertainDelivery = false
+            cards[cardIndex].replyPhase = .sending(replyText: trimmed)
+            cards[cardIndex].failedDraftText = nil
+            if !keepsDecisionOpen {
+                undoStack.removeAll { $0.cardID == cardID && !$0.dispatched }
+            }
+            return cards[cardIndex].exchanges[lastIdx].id
+        }
+        let exchangeID = "\(cardID)-ex-\(cards[cardIndex].exchanges.count)"
+        let key = reusingIdempotencyKey ?? UUID().uuidString.lowercased()
+        cards[cardIndex].exchanges.append(
+            CatchUpExchange(
+                id: exchangeID,
+                idempotencyKey: key,
+                userText: trimmed,
+                agentReply: nil,
+                isSending: true,
+                failureReason: nil,
+                uncertainDelivery: false,
+                keepsDecisionOpen: keepsDecisionOpen,
+                submission: submission
+            )
+        )
+        cards[cardIndex].replyPhase = .sending(replyText: trimmed)
+        cards[cardIndex].failedDraftText = nil
+        if !keepsDecisionOpen {
+            undoStack.removeAll { $0.cardID == cardID && !$0.dispatched }
+        }
+        return exchangeID
+    }
+
+    mutating func updateStreamingReply(
+        cardID: String,
+        exchangeID: String,
+        partialText: String
+    ) {
+        guard let cardIndex = cards.firstIndex(where: { $0.id == cardID }),
+              let exIndex = cards[cardIndex].exchanges.firstIndex(where: { $0.id == exchangeID }) else { return }
+        cards[cardIndex].exchanges[exIndex].agentReply = partialText
+    }
+
+    mutating func completeInlineReply(
+        cardID: String,
+        exchangeID: String? = nil,
+        resultSummary: String,
+        updatedHeadlineBadge: String? = nil,
+        updatedEvidence: [CatchUpEvidenceItem]? = nil,
+        keepsDecisionOpen: Bool = false,
+        suppressDecisionLocally: Bool = false
+    ) {
+        guard let cardIndex = cards.firstIndex(where: { $0.id == cardID }) else { return }
+        var card = cards[cardIndex]
+        let resolvedExIndex: Int?
+        if let exchangeID {
+            resolvedExIndex = card.exchanges.firstIndex { $0.id == exchangeID }
+        } else {
+            resolvedExIndex = card.exchanges.indices.last
+        }
+        let replyText: String
+        if let idx = resolvedExIndex {
+            replyText = card.exchanges[idx].userText
+            card.exchanges[idx].agentReply = resultSummary
+            card.exchanges[idx].isSending = false
+            card.exchanges[idx].failureReason = nil
+            card.exchanges[idx].uncertainDelivery = false
+        } else {
+            switch card.replyPhase {
+            case .sending(let text), .failed(let text, _), .delivered(let text, _, _):
+                replyText = text
+            case .idle:
+                replyText = ""
+            }
+        }
+        card.replyPhase = .delivered(
+            replyText: replyText,
+            resultSummary: resultSummary,
+            keepsDecisionOpen: keepsDecisionOpen
+        )
+        if suppressDecisionLocally {
+            card.suppressedDecisionLocally = true
+            card.triage = .answered
+            suppressedDecisionIDs.insert(cardID)
+            snoozedIDs.remove(cardID)
+            acknowledgedIDs.remove(cardID)
+            pendingOpinions.removeValue(forKey: cardID)
+        } else if !keepsDecisionOpen {
+            card.triage = .answered
+            card.status = .completed
+            snoozedIDs.remove(cardID)
+            acknowledgedIDs.remove(cardID)
+            pendingOpinions.removeValue(forKey: cardID)
+        }
+        if let updatedHeadlineBadge {
+            card.headlineBadge = updatedHeadlineBadge
+            card.headlineBadgeStatus = keepsDecisionOpen ? .pending : .done
+        }
+        if let updatedEvidence {
+            card.evidence = updatedEvidence
+        }
+        cards[cardIndex] = card
+    }
+
+    mutating func failInlineReply(
+        cardID: String,
+        exchangeID: String? = nil,
+        reason: String,
+        uncertainDelivery: Bool = false
+    ) {
+        guard let cardIndex = cards.firstIndex(where: { $0.id == cardID }) else { return }
+        var card = cards[cardIndex]
+        let resolvedExIndex: Int?
+        if let exchangeID {
+            resolvedExIndex = card.exchanges.firstIndex { $0.id == exchangeID }
+        } else {
+            resolvedExIndex = card.exchanges.indices.last
+        }
+        let replyText: String
+        var shouldRestoreDraft = false
+        if let idx = resolvedExIndex {
+            replyText = card.exchanges[idx].userText
+            card.exchanges[idx].isSending = false
+            card.exchanges[idx].failureReason = reason
+            card.exchanges[idx].uncertainDelivery = uncertainDelivery
+            if case .freeformReply = card.exchanges[idx].submission {
+                shouldRestoreDraft = true
+            } else if card.exchanges[idx].submission == nil && card.exchanges[idx].keepsDecisionOpen {
+                shouldRestoreDraft = true
+            }
+        } else {
+            switch card.replyPhase {
+            case .sending(let text), .failed(let text, _), .delivered(let text, _, _):
+                replyText = text
+            case .idle:
+                replyText = ""
+            }
+        }
+        if card.triage == .pendingSend || card.triage == .answered {
+            card.triage = snoozedIDs.contains(cardID) ? .snoozed : .unread
+        }
+        card.replyPhase = .failed(replyText: replyText, reason: reason)
+        if card.status != .failed {
+            card.failureReason = reason
+        }
+        card.failedDraftText = shouldRestoreDraft ? replyText : nil
+        cards[cardIndex] = card
+    }
+
+    mutating func markOpinionDecisionClosedElsewhere(
+        cardID: String,
+        exchangeID: String? = nil,
+        reason: String = CatchUpCard.decisionClosedElsewhereMessage
+    ) {
+        guard let cardIndex = cards.firstIndex(where: { $0.id == cardID }) else { return }
+        var card = cards[cardIndex]
+        let resolvedExIndex: Int?
+        if let exchangeID {
+            resolvedExIndex = card.exchanges.firstIndex { $0.id == exchangeID }
+        } else {
+            resolvedExIndex = card.exchanges.indices.last
+        }
+        let userText: String
+        if let idx = resolvedExIndex {
+            userText = card.exchanges[idx].userText
+            card.exchanges[idx].agentReply = nil
+            card.exchanges[idx].isSending = false
+            card.exchanges[idx].failureReason = reason
+            card.exchanges[idx].uncertainDelivery = false
+        } else {
+            switch card.replyPhase {
+            case .sending(let text), .failed(let text, _), .delivered(let text, _, _):
+                userText = text
+            case .idle:
+                userText = ""
+            }
+        }
+        card.replyPhase = .failed(replyText: userText, reason: reason)
+        card.failedDraftText = nil
+        card.suppressedDecisionLocally = false
+        card.triage = .answered
+        pendingOpinions.removeValue(forKey: cardID)
+        snoozedIDs.remove(cardID)
+        activeOrder.removeAll { $0 == cardID }
+        cards[cardIndex] = card
+    }
+
+    mutating func mergeIncomingCards(_ incoming: [CatchUpCard], removeAbsent: Bool = false) {
+        let wasActiveEmpty = activeOrder.isEmpty
+        for item in incoming {
+            if suppressedDecisionIDs.contains(item.id) && item.status == .needsReply {
+                if !cards.contains(where: { $0.id == item.id }) {
+                    var suppressed = item
+                    suppressed.suppressedDecisionLocally = true
+                    suppressed.triage = .answered
+                    cards.append(suppressed)
+                }
+                continue
+            }
+            if let existingIndex = cards.firstIndex(where: { $0.id == item.id }) {
+                let existing = cards[existingIndex]
+                if existing.suppressedDecisionLocally && item.status == .needsReply {
+                    continue
+                }
+                var merged = item
+                merged.exchanges = existing.exchanges
+                merged.replyPhase = existing.replyPhase
+                merged.failedDraftText = existing.failedDraftText
+                merged.suppressedDecisionLocally = existing.suppressedDecisionLocally
+
+                if existing.status == .needsReply && item.status != .needsReply {
+                    merged.triage = .answered
+                    if case .failed = existing.replyPhase {
+                        merged.replyPhase = .idle
+                        merged.failureReason = item.failureReason
+                    } else if case .sending(let text) = existing.replyPhase {
+                        if existing.exchanges.last?.keepsDecisionOpen == true {
+                            merged.replyPhase = .failed(
+                                replyText: text,
+                                reason: CatchUpCard.decisionClosedElsewhereMessage
+                            )
+                            if let lastIdx = merged.exchanges.indices.last {
+                                merged.exchanges[lastIdx].isSending = false
+                                merged.exchanges[lastIdx].uncertainDelivery = false
+                                merged.exchanges[lastIdx].agentReply = nil
+                                merged.exchanges[lastIdx].failureReason = CatchUpCard.decisionClosedElsewhereMessage
+                            }
+                        } else {
+                            merged.replyPhase = .delivered(replyText: text, resultSummary: "반영됨", keepsDecisionOpen: false)
+                            if let lastIdx = merged.exchanges.indices.last {
+                                merged.exchanges[lastIdx].isSending = false
+                                merged.exchanges[lastIdx].uncertainDelivery = false
+                                merged.exchanges[lastIdx].agentReply = "반영됨"
+                                merged.exchanges[lastIdx].failureReason = nil
+                            }
+                        }
+                    }
+                    snoozedIDs.remove(merged.id)
+                    pendingOpinions.removeValue(forKey: merged.id)
+                    activeOrder.removeAll { $0 == merged.id }
+                    cards[existingIndex] = merged
+                } else if existing.triage == .awaitingAgentReply {
+                    let baseline = pendingOpinions[merged.id]?.baselineAgentReply ?? existing.latestAgentReply
+                    let trimmedReply = item.latestAgentReply?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !trimmedReply.isEmpty && trimmedReply != baseline {
+                        merged.triage = .awaitingAgentReply
+                        cards[existingIndex] = merged
+                        deliverOpinionAgentReply(cardID: merged.id, replyText: trimmedReply)
+                    } else {
+                        merged.triage = .awaitingAgentReply
+                        cards[existingIndex] = merged
+                    }
+                } else if existing.triage == .agentReplyArrived {
+                    merged.triage = .agentReplyArrived
+                    let trimmedReply = item.latestAgentReply?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !trimmedReply.isEmpty && trimmedReply != existing.latestAgentReply {
+                        if let exIdx = merged.exchanges.indices.last {
+                            merged.exchanges[exIdx].agentReply = trimmedReply
+                        }
+                        merged.latestAgentReply = trimmedReply
+                    }
+                    cards[existingIndex] = merged
+                } else if existing.triage == .pendingSend || existing.isDecisionSubmissionInFlight {
+                    merged.triage = existing.triage
+                    cards[existingIndex] = merged
+                } else {
+                    merged.triage = existing.triage
+                    cards[existingIndex] = merged
+                }
+            } else {
+                var card = item
+                if let pending = pendingOpinions[card.id] {
+                    if card.status != .needsReply {
+                        card.triage = .answered
+                        pendingOpinions.removeValue(forKey: card.id)
+                    } else {
+                        let trimmedReply = card.latestAgentReply?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if !trimmedReply.isEmpty && trimmedReply != pending.baselineAgentReply {
+                            card.exchanges = [
+                                CatchUpExchange(
+                                    id: "\(card.id)-ex-0",
+                                    idempotencyKey: pending.idempotencyKey,
+                                    userText: pending.userText,
+                                    agentReply: trimmedReply,
+                                    isSending: false,
+                                    failureReason: nil,
+                                    uncertainDelivery: false,
+                                    keepsDecisionOpen: true,
+                                    submission: pending.userText.isEmpty ? nil : .freeformReply(text: pending.userText)
+                                )
+                            ]
+                            card.replyPhase = .delivered(
+                                replyText: pending.userText,
+                                resultSummary: trimmedReply,
+                                keepsDecisionOpen: true
+                            )
+                            card.triage = .agentReplyArrived
+                            pendingOpinions.removeValue(forKey: card.id)
+                        } else {
+                            if !pending.userText.isEmpty {
+                                card.exchanges = [
+                                    CatchUpExchange(
+                                        id: "\(card.id)-ex-0",
+                                        idempotencyKey: pending.idempotencyKey,
+                                        userText: pending.userText,
+                                        agentReply: nil,
+                                        isSending: false,
+                                        failureReason: nil,
+                                        uncertainDelivery: false,
+                                        keepsDecisionOpen: true,
+                                        submission: .freeformReply(text: pending.userText)
+                                    )
+                                ]
+                            }
+                            card.triage = .awaitingAgentReply
+                        }
+                    }
+                } else if acknowledgedIDs.contains(card.id) && card.status != .needsReply {
+                    card.triage = .acknowledged
+                } else if snoozedIDs.contains(card.id) {
+                    card.triage = .snoozed
+                }
+                cards.append(card)
+                if !wasActiveEmpty && card.needsAttentionInBundle && !activeOrder.contains(card.id) {
+                    activeOrder.append(card.id)
+                    passTotal += 1
+                }
+            }
+        }
+        if removeAbsent {
+            let incomingIDs = Set(incoming.map(\.id))
+            let removableIDs = Set(
+                cards.filter {
+                    !incomingIDs.contains($0.id)
+                        && $0.triage != .pendingSend
+                        && !$0.isDecisionSubmissionInFlight
+                }.map(\.id)
+            )
+            if !removableIDs.isEmpty {
+                cards.removeAll { removableIDs.contains($0.id) }
+                activeOrder.removeAll { removableIDs.contains($0) }
+            }
+        }
+        if wasActiveEmpty {
+            let queue = Self.orderedQueueIDs(from: cards)
+            activeOrder = queue
+            passTotal = queue.count
+        }
+    }
+
+    mutating func reopenRemaining() {
+        let remaining = Self.orderedQueueIDs(from: cards)
+        activeOrder = remaining
+        passTotal = remaining.count
+    }
+
+    mutating func markAllSettledForCallSingleCardCheck(cardID: String, status: AgentTaskStatus, failureReason: String? = nil) {
+        guard let index = cards.firstIndex(where: { $0.id == cardID }) else { return }
+        cards[index].status = status
+        cards[index].failureReason = failureReason
+    }
+}

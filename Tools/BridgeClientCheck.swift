@@ -1,0 +1,1282 @@
+import CryptoKit
+import Foundation
+import Synchronization
+
+private let checks = Mutex(0)
+
+private struct CheckFailure: Error, CustomStringConvertible {
+    let message: String
+    var description: String { message }
+}
+
+private func expect(_ condition: @autoclosure () -> Bool, _ message: String, line: Int = #line) throws {
+    checks.withLock { $0 += 1 }
+    guard condition() else {
+        throw CheckFailure(message: "line \(line): \(message)")
+    }
+}
+
+private func decodeBase64URL(_ text: String) throws -> Data {
+    var padded = text
+        .replacingOccurrences(of: "-", with: "+")
+        .replacingOccurrences(of: "_", with: "/")
+    let rem = padded.count % 4
+    if rem != 0 {
+        padded += String(repeating: "=", count: 4 - rem)
+    }
+    guard let data = Data(base64Encoded: padded) else {
+        throw CheckFailure(message: "invalid base64url")
+    }
+    return data
+}
+
+private func verifyDPoP(
+    token: String,
+    expectedMethod: String,
+    expectedHTU: String,
+    expectedIssuedAt: Int64
+) throws {
+    let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+    try expect(parts.count == 3, "DPoP JWT must have 3 parts")
+    let headerData = try decodeBase64URL(String(parts[0]))
+    let claimsData = try decodeBase64URL(String(parts[1]))
+    let sigData = try decodeBase64URL(String(parts[2]))
+
+    let header = try JSONSerialization.jsonObject(with: headerData) as? [String: Any]
+    let claims = try JSONSerialization.jsonObject(with: claimsData) as? [String: Any]
+    try expect(header?["typ"] as? String == "dpop+jwt", "typ must be dpop+jwt")
+    try expect(header?["alg"] as? String == "ES256", "alg must be ES256")
+    let jwk = header?["jwk"] as? [String: Any]
+    try expect(jwk?["kty"] as? String == "EC", "jwk kty must be EC")
+    try expect(jwk?["crv"] as? String == "P-256", "jwk crv must be P-256")
+    let xData = try decodeBase64URL(try (jwk?["x"] as? String) ?? { throw CheckFailure(message: "missing x") }())
+    let yData = try decodeBase64URL(try (jwk?["y"] as? String) ?? { throw CheckFailure(message: "missing y") }())
+    try expect(xData.count == 32 && yData.count == 32, "P-256 coordinates must be 32 bytes each")
+
+    try expect(claims?["htm"] as? String == expectedMethod, "htm mismatch")
+    try expect(claims?["htu"] as? String == expectedHTU, "htu mismatch (must strip query)")
+    try expect((claims?["iat"] as? NSNumber)?.int64Value == expectedIssuedAt, "iat mismatch")
+    let jti = claims?["jti"] as? String ?? ""
+    try expect(UUID(uuidString: jti) != nil, "jti must be valid UUID")
+
+    let pubKey = try P256.Signing.PublicKey(rawRepresentation: xData + yData)
+    let sig = try P256.Signing.ECDSASignature(rawRepresentation: sigData)
+    let signingInput = Data((String(parts[0]) + "." + String(parts[1])).utf8)
+    try expect(pubKey.isValidSignature(sig, for: signingInput), "ECDSA P-256 signature must verify")
+}
+
+private actor MockBridgeTransport {
+    var unavailableProof: String?
+    var ownerPaired = false
+    var forceOffline = false
+    var forceUnauthorized = false
+    var forceTimeout = false
+    var forceURLErrorCancelled = false
+    var forcedHTTPStatus: (Int, String)?
+    var persistent503 = false
+    var partialCatchUpMode = false
+    var recordedRequests: [(String, String, String?, String?)] = []
+    var lastPostBody: [String: Any]?
+    var lastTimeoutInterval: TimeInterval?
+    var createdAutomationBodies: [Data] = []
+    var automationSeq = 0
+
+    func handle(_ request: URLRequest) throws -> (Data, URLResponse) {
+        if forceURLErrorCancelled {
+            throw URLError(.cancelled)
+        }
+        if forceTimeout {
+            throw URLError(.timedOut)
+        }
+        if forceOffline {
+            throw URLError(.cannotConnectToHost)
+        }
+        guard let url = request.url, let method = request.httpMethod else {
+            throw CheckFailure(message: "missing url/method")
+        }
+        try expect(request.value(forHTTPHeaderField: "Authorization") == nil, "must never send Authorization with DPoP")
+        let dpop = request.value(forHTTPHeaderField: "DPoP") ?? ""
+        var clean = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        clean.query = nil
+        try verifyDPoP(
+            token: dpop,
+            expectedMethod: method,
+            expectedHTU: clean.url!.absoluteString,
+            expectedIssuedAt: 1_798_691_200
+        )
+        let grantHeader = request.value(forHTTPHeaderField: "mobile-grant-version")
+        lastTimeoutInterval = request.timeoutInterval
+        recordedRequests.append((method, url.path, url.query, grantHeader))
+        if method == "POST", let body = request.httpBody,
+           let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+            lastPostBody = json
+        }
+
+        func respond(_ status: Int, _ json: String) -> (Data, URLResponse) {
+            let resp = HTTPURLResponse(
+                url: url,
+                statusCode: status,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json", "Cache-Control": "no-store"]
+            )!
+            return (Data(json.utf8), resp)
+        }
+
+        if persistent503 {
+            return respond(503, #"{"error":"unauthorized","context":{"reason":"device_revoked"}}"#)
+        }
+        if let forced = forcedHTTPStatus, forced.0 == 503 {
+            unavailableProof = dpop
+            forcedHTTPStatus = nil
+            return respond(forced.0, forced.1)
+        }
+        if let previous = unavailableProof {
+            try expect(previous.split(separator: ".")[1] != dpop.split(separator: ".")[1], "fresh jti after 503")
+            unavailableProof = nil
+        }
+        if let forced = forcedHTTPStatus {
+            return respond(forced.0, forced.1)
+        }
+
+        if forceUnauthorized {
+            return respond(401, #"{"error":"unauthorized"}"#)
+        }
+
+        switch (method, url.path) {
+        case ("POST", "/api/mobile/v1/pairings"):
+            return respond(201, #"{"pairing_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","display_code":"123456","expires_in":300}"#)
+        case ("GET", "/api/mobile/v1/pairings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"):
+            return respond(200, #"{"pairing_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","state":"approved","expires_in":250}"#)
+        case ("POST", "/api/mobile/v1/pairings/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/redeem"):
+            return respond(200, #"""
+            {"agents":["alpha","beta"],"agent_details":[
+              {"id":"alpha","name":"Alpha","name_ko":"알파 비서","display_name":"알파 비서","avatar_emoji":"A","channels":[
+                {"id":"ch-alpha-cc","name":"alpha-cc","provider":"claude"},
+                {"id":"ch-alpha-cdx","name":"alpha-cdx","provider":"codex"},
+                {"id":"ch-alpha-ag","name":"alpha-ag","provider":"antigravity"}
+              ]},
+              {"id":"beta","name":"Beta","name_ko":"베타 홈","display_name":"베타 홈","avatar_emoji":"B","channels":[
+                {"id":"ch-beta-cc","name":"beta-cc","provider":"claude"}
+              ]}
+            ],"grant_version":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","expires_in":2592000}
+            """#)
+        case ("GET", "/api/mobile/v1/agents"):
+            return respond(200, #"""
+            {"agents":["alpha"],"agent_details":[
+              {"id":"alpha","name":"Alpha","name_ko":"알파 비서","display_name":"알파 비서","avatar_emoji":"A","channels":[
+                {"id":"ch-alpha-cc","name":"alpha-cc","provider":"claude"},
+                {"id":"ch-alpha-ag","name":"alpha-ag","provider":"antigravity"}
+              ]}
+            ],"grant_version":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","expires_in":2592000}
+            """#)
+        case ("GET", "/api/mobile/v1/catchup"):
+            try expect(grantHeader == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "grant header required for catchup")
+            if partialCatchUpMode {
+                return respond(200, #"""
+                {
+                  "owner_session_ready": false,
+                  "partial_errors": [
+                    {"source": "routines_yesterday", "reason": "HTTP 503"},
+                    {"source": "transcripts:alpha", "reason": "HTTP 500"}
+                  ],
+                  "items": [
+                    {
+                      "id": "decision:req-1",
+                      "kind": "needs_reply",
+                      "agent_id": "alpha",
+                      "title": "배포 채널 선택",
+                      "summary": "내부 테스트 먼저 할까요?",
+                      "created_at": "2026-12-31T04:10:00Z",
+                      "evidence": ["posted"],
+                      "options": [
+                        {"ordinal": 1, "label": "내부 테스트", "recommended": true, "recommendation_percent": 85}
+                      ],
+                      "multiple": false,
+                      "decision_request_id": "req-1",
+                      "latest_agent_reply": null,
+                      "thread_id": "thr-1"
+                    }
+                  ]
+                }
+                """#)
+            }
+            return respond(200, #"""
+            {
+              "owner_session_ready": false,
+              "partial_errors": [],
+              "items": [
+                {
+                  "id": "decision:req-1",
+                  "kind": "needs_reply",
+                  "agent_id": "alpha",
+                  "title": "배포 채널 선택",
+                  "summary": "내부 테스트 먼저 할까요?",
+                  "created_at": "2026-12-31T04:10:00Z",
+                  "evidence": ["posted"],
+                  "options": [
+                    {"ordinal": 1, "label": "내부 테스트", "recommended": true, "recommendation_percent": 85},
+                    {"ordinal": 2, "label": "전체 배포", "recommended": false, "recommendation_percent": 15}
+                  ],
+                  "multiple": false,
+                  "decision_request_id": "req-1",
+                  "latest_agent_reply": "내부 테스트 준비 완료",
+                  "thread_id": "thr-1"
+                },
+                {
+                  "id": "routine:run-1",
+                  "kind": "completed",
+                  "agent_id": "alpha",
+                  "title": "아침 브리핑",
+                  "summary": "morning.js",
+                  "created_at": "2026-12-31T03:00:00Z",
+                  "evidence": ["morning.js"],
+                  "options": [],
+                  "multiple": false,
+                  "decision_request_id": null,
+                  "latest_agent_reply": null,
+                  "thread_id": null
+                },
+                {
+                  "id": "routine:run-2",
+                  "kind": "failed",
+                  "agent_id": "beta",
+                  "title": "센서 점검",
+                  "summary": "timeout",
+                  "created_at": "2026-12-31T02:00:00Z",
+                  "evidence": ["sensor.js", "timeout"],
+                  "options": [],
+                  "multiple": false,
+                  "decision_request_id": null,
+                  "latest_agent_reply": null,
+                  "thread_id": null
+                },
+                {
+                  "id": "routine:run-3",
+                  "kind": "skipped",
+                  "agent_id": "alpha",
+                  "title": "야간 동기화",
+                  "summary": "paused",
+                  "created_at": "2026-12-31T01:00:00Z",
+                  "evidence": [],
+                  "options": [],
+                  "multiple": false,
+                  "decision_request_id": null,
+                  "latest_agent_reply": null,
+                  "thread_id": null
+                }
+              ]
+            }
+            """#)
+        case ("POST", "/api/mobile/v1/catchup/decision:req-1/selection"):
+            if !ownerPaired {
+                return respond(403, #"{"error":"owner_session_required"}"#)
+            }
+            return respond(201, #"{"recorded":true,"lifecycle":"closed"}"#)
+        case ("POST", "/api/mobile/v1/catchup/decision:req-1/opinion"):
+            if !ownerPaired {
+                return respond(403, #"{"error":"owner_session_required"}"#)
+            }
+            return respond(201, #"{"recorded":true,"event_id":"ev-99"}"#)
+        case ("GET", "/api/mobile/v1/agents/delta/messages"):
+            return respond(200, #"""
+            {
+              "agent_id": "delta",
+              "next_before": null,
+              "messages": [
+                {"id": "t9:user", "turn_id": "t9", "role": "user", "text": "빌드 됐어?", "created_at": "2026-12-31 08:23:30", "channel_id": "cc", "model": null},
+                {"id": "t9:assistant", "turn_id": "t9", "role": "assistant", "text": "빌드가 끝났습니다.", "created_at": "2026-12-31 08:23:30", "channel_id": "cc", "model": null},
+                {"id": "t10:user", "turn_id": "t10", "role": "user", "text": "[사용자 결정 ref=r1 · owner] 닫힌 결정 제목 → 선택: A", "created_at": "2026-12-31 08:43:56", "channel_id": "cc", "model": null}
+              ]
+            }
+            """#)
+        case ("GET", "/api/mobile/v1/agents/epsilon/messages"), ("GET", "/api/mobile/v1/agents/zeta/messages"):
+            let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                .first { $0.name == "before" }?.value.flatMap(Int.init) ?? 0
+            if cursor == 2, url.path.contains("epsilon") {
+                return respond(200, #"""
+                {"agent_id": "epsilon", "next_before": "3", "messages": [
+                  {"id": "e1:assistant", "turn_id": "e1", "role": "assistant", "text": "결정 이전 답", "created_at": "2026-12-31 07:00:00", "channel_id": "cc", "model": null}
+                ]}
+                """#)
+            }
+            return respond(200, #"""
+            {"agent_id": "paged", "next_before": "\#(cursor + 1)", "messages": [
+              {"id": "d\#(cursor):user", "turn_id": "d\#(cursor)", "role": "user", "text": "[사용자 결정 ref=r\#(cursor)] 닫힌 결정", "created_at": "2026-12-31 08:00:00", "channel_id": "cc", "model": null}
+            ]}
+            """#)
+        case ("GET", "/api/mobile/v1/agents/alpha/messages"):
+            if url.query?.contains("channel_id=ch-alpha-ag") == true {
+                return respond(200, #"""
+                {
+                  "agent_id": "alpha",
+                  "next_before": null,
+                  "messages": [
+                    {"id": "ag1:assistant", "turn_id": "ag1", "role": "assistant", "text": "AG 채널 응답", "created_at": "2026-12-31T04:05:00Z", "channel_id": "ch-alpha-ag", "model": "antigravity", "attachments": []}
+                  ]
+                }
+                """#)
+            }
+            return respond(200, #"""
+            {
+              "agent_id": "alpha",
+              "next_before": "cur-1",
+              "messages": [
+                {"id": "t1:user", "turn_id": "t1", "role": "user", "text": "안녕", "created_at": "2026-12-31T04:00:00Z", "channel_id": "ch-1", "model": null},
+                {"id": "t1:assistant", "turn_id": "t1", "role": "assistant", "text": "안녕하세요!", "created_at": "2026-12-31T04:00:05Z", "channel_id": "ch-1", "model": "claude-sonnet-5-6"}
+              ]
+            }
+            """#)
+        case ("POST", "/api/mobile/v1/agents/alpha/messages"):
+            guard let originID = lastPostBody?["origin_id"] as? String else {
+                throw CheckFailure(message: "missing origin_id")
+            }
+            return respond(202, #"{"ok":true,"agent_id":"alpha","origin_id":"\#(originID)","turn_id":"turn-new-42","delivery":"started","reason":"accepted","mirrored":false}"#)
+        case ("GET", "/api/mobile/v1/automations"):
+            try expect(grantHeader == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "grant header required for automations")
+            return respond(200, #"""
+            {
+              "capabilities": { "file_watch": true },
+              "automations": [
+                {
+                  "id": "rtn-1",
+                  "name": "아침 브리핑",
+                  "agent_id": "alpha",
+                  "trigger_kind": "time",
+                  "schedule_label": "매일 09:00",
+                  "paused": false,
+                  "pause_reason": null,
+                  "next_due_at": "2027-01-01T00:00:00Z",
+                  "last_run_status": "succeeded",
+                  "last_run_at": "2026-12-31T00:00:02Z",
+                  "one_shot": false,
+                  "schedule": "0 9 * * *",
+                  "description": "오늘 일정 요약",
+                  "in_flight": false
+                },
+                {
+                  "id": "rtn-2",
+                  "name": "공지 페이지 감시",
+                  "agent_id": "alpha",
+                  "trigger_kind": "web",
+                  "schedule_label": "5분마다 확인",
+                  "paused": true,
+                  "pause_reason": "expired",
+                  "next_due_at": null,
+                  "last_run_status": "check_not_met",
+                  "last_run_at": "2026-12-31T01:00:00Z",
+                  "one_shot": true,
+                  "schedule": "@every 5m",
+                  "description": null,
+                  "in_flight": false
+                }
+              ]
+            }
+            """#)
+        case ("POST", "/api/mobile/v1/automations"):
+            try expect(grantHeader == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "grant header required for create automation")
+            guard let body = request.httpBody,
+                  let obj = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let agentID = obj["agent_id"] as? String,
+                  let triggerKind = obj["trigger_kind"] as? String,
+                  let prompt = obj["prompt"] as? String else {
+                return respond(400, #"{"error":"invalid_request"}"#)
+            }
+            createdAutomationBodies.append(body)
+            automationSeq += 1
+            let name = (obj["name"] as? String) ?? prompt
+            let label = triggerKind == "time" ? "매일 09:00" : "5분마다 확인"
+            let created: [String: Any] = [
+                "automation": [
+                    "id": "rtn-new-\(automationSeq)",
+                    "name": name,
+                    "agent_id": agentID,
+                    "trigger_kind": triggerKind,
+                    "schedule_label": label,
+                    "paused": false,
+                    "one_shot": triggerKind != "time",
+                    "in_flight": false
+                ]
+            ]
+            let encoded = try JSONSerialization.data(withJSONObject: created)
+            return respond(201, String(decoding: encoded, as: UTF8.self))
+        case ("POST", "/api/mobile/v1/automations/rtn-1/pause"):
+            return respond(200, #"""
+            {"paused":true,"automation":{"id":"rtn-1","name":"아침 브리핑","agent_id":"alpha","trigger_kind":"time","schedule_label":"매일 09:00","paused":true,"one_shot":false,"in_flight":false}}
+            """#)
+        case ("POST", "/api/mobile/v1/automations/rtn-1/resume"):
+            return respond(200, #"""
+            {"paused":false,"automation":{"id":"rtn-1","name":"아침 브리핑","agent_id":"alpha","trigger_kind":"time","schedule_label":"매일 09:00","paused":false,"one_shot":false,"in_flight":false}}
+            """#)
+        case ("DELETE", "/api/mobile/v1/automations/rtn-2"):
+            return respond(200, #"{"deleted":true,"id":"rtn-2"}"#)
+        case ("DELETE", "/api/mobile/v1/grant"):
+            return respond(200, #"{"revoked":true}"#)
+        default:
+            return respond(404, #"{"error":"not_found"}"#)
+        }
+    }
+
+    func setOwnerPaired(_ value: Bool) {
+        ownerPaired = value
+    }
+
+    func setPartialCatchUpMode(_ value: Bool) {
+        partialCatchUpMode = value
+    }
+
+    func setForceOffline(_ value: Bool) {
+        forceOffline = value
+    }
+
+    func setForceUnauthorized(_ value: Bool) {
+        forceUnauthorized = value
+    }
+
+    func setForceTimeout(_ value: Bool) {
+        forceTimeout = value
+    }
+
+    func setForceURLErrorCancelled(_ value: Bool) {
+        forceURLErrorCancelled = value
+    }
+
+    func setForcedHTTPStatus(_ value: (Int, String)?) {
+        forcedHTTPStatus = value
+    }
+
+    func setPersistent503(_ enabled: Bool) {
+        persistent503 = enabled
+    }
+
+    func latestTimeoutInterval() -> TimeInterval? {
+        lastTimeoutInterval
+    }
+
+    func latestPostAttachments() -> [[String: String]] {
+        lastPostBody?["attachments"] as? [[String: String]] ?? []
+    }
+
+    func latestPostChannelID() -> String? {
+        lastPostBody?["channel_id"] as? String
+    }
+
+    func automationBodies() -> [Data] {
+        createdAutomationBodies
+    }
+}
+
+private func message(_ id: String, _ role: String, _ text: String, _ createdAt: String) -> BridgeMessage {
+    BridgeMessage(id: id, turnID: id, role: role, text: text, createdAt: createdAt, channelID: nil, model: nil)
+}
+
+private func checkLatestMessage() throws {
+    let closedDecision = CatchUpItem(
+        id: "decision:r1", kind: .completed, agentID: "theta", title: "닫힌 결정 제목", summary: "",
+        createdAt: "2026-12-31T09:00:00Z", evidence: [], options: [], multiple: false,
+        decisionRequestID: "r1", latestAgentReply: nil, threadID: nil
+    )
+    var snapshot = BridgeCacheSnapshot(
+        catchUp: CatchUpFeed(items: [closedDecision], ownerSessionReady: true, partialErrors: [])
+    )
+    try expect(snapshot.latestMessage(for: "theta") == nil, "a closed decision never stands in for a message")
+
+    snapshot.messagesByAgent = [
+        "theta#cc": [
+            message("t1:user", "user", "질문", "2026-12-30T10:00:00Z"),
+            message("t1:assistant", "assistant", "어제 답", "2026-12-30T10:00:00Z")
+        ],
+        "theta#cdx": [message("t2:assistant", "assistant", "오늘 답", "2026-12-31T16:30:00+09:00")],
+        "theta-two": [message("t3:assistant", "assistant", "다른 에이전트", "2026-12-31T08:59:00Z")]
+    ]
+    let across = snapshot.latestMessage(for: "theta")
+    try expect(across?.text == "오늘 답" && across?.createdAt == "2026-12-31T16:30:00+09:00",
+               "preview and time come from one message, newest across channels and UTC offsets")
+
+    snapshot.latestMessageByAgent["theta"] = message("t4:assistant", "assistant", "방금 답", "2026-12-31T08:00:00Z")
+    let refreshed = snapshot.latestMessage(for: "theta")
+    try expect(refreshed?.text == "방금 답" && refreshed?.createdAt == "2026-12-31T08:00:00Z",
+               "a fetched message newer than the cache supplies both preview and time")
+
+    snapshot.messagesByAgent["theta#cc"]?.append(
+        message("t5:user", "user", "[사용자 결정 ref=r1] 닫힌 결정 제목 → 선택: A", "2026-12-31T08:50:00Z")
+    )
+    try expect(snapshot.latestMessage(for: "theta") == refreshed, "a decision receipt is not a conversation message")
+
+    let sameTurn = [
+        message("t6:assistant", "assistant", "답", "2026-12-31T08:00:00Z"),
+        message("t6:user", "user", "질문", "2026-12-31T08:00:00Z")
+    ]
+    try expect(sameTurn.latestConversationMessage()?.text == "답", "the reply wins when a turn shares one timestamp")
+}
+
+private func checkUnread() throws {
+    func reply(_ id: String, _ createdAt: String, channel: String?, role: String = "assistant") -> BridgeMessage {
+        BridgeMessage(id: id, turnID: id, role: role, text: "답", createdAt: createdAt, channelID: channel, model: nil)
+    }
+    let agent = BridgeAgent(id: "theta", name: "Theta", channels: [
+        BridgeAgentChannel(id: "cc", name: "claude", provider: "claude"),
+        BridgeAgentChannel(id: "ag", name: "antigravity", provider: "antigravity")
+    ])
+    var snapshot = BridgeCacheSnapshot(
+        messagesByAgent: ["theta#cc": [reply("old", "2026-12-31T08:00:00Z", channel: "cc")]],
+        lastReadMessageIDByConversation: ["theta#cc": "old"]
+    )
+    try expect(!snapshot.hasAnyUnread(for: agent), "a read conversation has no dot")
+
+    snapshot.latestMessageByAgent["theta"] = reply("new", "2026-12-31T08:10:00Z", channel: "cc")
+    try expect(snapshot.hasAnyUnread(for: agent), "a fetched reply on a read agent shows the dot")
+    try expect(snapshot.hasUnread(for: agent, channelID: "cc") && !snapshot.hasUnread(for: agent, channelID: "ag"),
+               "only the channel that received the reply is unread")
+
+    snapshot.lastReadMessageIDByConversation["theta#cc"] = "new"
+    try expect(!snapshot.hasAnyUnread(for: agent), "reading the fetched reply clears the dot")
+
+    snapshot.messagesByAgent["theta#cc"]?.append(reply("newest", "2026-12-31T08:20:00Z", channel: "cc"))
+    snapshot.lastReadMessageIDByConversation["theta#cc"] = "newest"
+    try expect(!snapshot.hasAnyUnread(for: agent), "an older fetched reply never revives the dot")
+
+    snapshot.latestMessageByAgent["theta"] = reply("mine", "2026-12-31T08:30:00Z", channel: "cc", role: "user")
+    try expect(!snapshot.hasAnyUnread(for: agent), "a fetched user message is not an unread reply")
+
+    let single = BridgeAgent(id: "solo", name: "Solo", channels: [
+        BridgeAgentChannel(id: "cc", name: "claude", provider: "claude")
+    ])
+    snapshot.latestMessageByAgent["solo"] = reply("solo-new", "2026-12-31T08:30:00Z", channel: nil)
+    try expect(snapshot.hasUnread(for: single, channelID: "cc") && !snapshot.hasUnread(for: single, channelID: nil),
+               "a reply without a channel belongs to the only channel")
+}
+
+private func checkTimeline() throws {
+    let ko = Locale(identifier: "ko_KR")
+    try expect(BridgeTimestamp.normalized("2026-12-31 08:22:04") == "2026-12-31T08:22:04Z", "server UTC timestamps gain a zone")
+    try expect(BridgeTimestamp.normalized("2026-12-31T17:22:04+09:00") == "2026-12-31T17:22:04+09:00", "zoned timestamps are kept")
+    try expect(BridgeTimestamp.normalized("soon") == "soon", "unknown timestamps are kept")
+    try expect(ChatTimeline.timeLabel("2026-12-31T08:22:04Z", locale: ko) == "오후 5:22", "sent time is KST")
+    try expect(!ChatTimeline.startsNewDay("2026-12-31T14:59:59Z", after: "2026-12-30T15:00:00Z"), "same KST day")
+    try expect(ChatTimeline.startsNewDay("2026-12-31T15:00:00Z", after: "2026-12-31T14:59:59Z"), "KST midnight starts a day")
+    try expect(ChatTimeline.startsNewDay("2026-12-31T15:00:00Z", after: nil), "first message starts a day")
+
+    guard let now = BridgeTimestamp.date("2026-12-31T08:00:00Z") else { throw CheckFailure(message: "now") }
+    func day(_ raw: String) -> String? { ChatTimeline.dayLabel(raw, now: now, locale: ko) }
+    try expect(day("2026-12-30T15:00:00Z") == "오늘", "today")
+    try expect(day("2026-12-30T14:59:59Z") == "어제", "yesterday")
+    try expect(day("2026-12-29T03:00:00Z") == "12월 29일 화요일", "earlier this year")
+    try expect(day("2025-12-31T03:00:00Z") == "2025년 12월 31일 수요일", "another year")
+}
+
+@main
+struct BridgeClientCheck {
+    private static func checkContract(directory: URL, origin: String) async throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Bridge/tests/fixtures/mobile_v1_contract.json")
+        guard let samples = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: [String: Any]] else {
+            throw CheckFailure(message: "invalid mobile v1 fixture")
+        }
+        let store = BridgeLocalStore(directory: directory)
+        try await store.update {
+            $0.bridgeURL = origin
+            $0.grantVersion = "test-grant"
+            $0.draftsByConversation = ["alpha": "Unsent"]
+        }
+        let keyStore = InMemoryBridgeKeyStore()
+        func client(_ sample: String, statusOverride: Int? = nil) throws -> BridgeClient {
+            guard let entry = samples[sample], let status = entry["status"] as? Int,
+                  let body = entry["body"] as? [String: Any] else {
+                throw CheckFailure(message: "missing sample \(sample)")
+            }
+            let response = try JSONSerialization.data(withJSONObject: body)
+            let expected = try entry["request"].map { try JSONSerialization.data(withJSONObject: $0, options: .sortedKeys) }
+            return BridgeClient(store: store, keyStore: keyStore, transport: { request in
+                if let expected {
+                    let actual = try JSONSerialization.jsonObject(with: request.httpBody ?? Data())
+                    let encoded = try JSONSerialization.data(withJSONObject: actual, options: .sortedKeys)
+                    try expect(encoded == expected, "unexpected request \(sample)")
+                }
+                return (response, HTTPURLResponse(url: request.url!, statusCode: statusOverride ?? status,
+                                                  httpVersion: nil, headerFields: nil)!)
+            })
+        }
+        let agents = try await client("agents").fetchAgents()
+        try expect(agents.first?.id == "alpha" && agents.first?.avatarEmoji == "A", "agent details")
+        try expect(agents.first?.channels.map(\.id) == ["1001", "1002", "1003"], "agent channels")
+        let page = try await client("messages").fetchMessages(agentID: "alpha")
+        try expect(page.nextBefore == "cursor-2" && page.messages.first?.turnID == "turn-101", "messages")
+        let feed = try await client("catchup").fetchCatchUp()
+        try expect(feed.items.first?.options.first?.recommendationPercent == 85, "catchup options")
+        try expect(feed.items.first?.decisionRequestID == "req-alpha-1", "decision ID")
+        let decision = "decision:req-alpha-1"
+        let selection = try await client("selection").submitCatchUpSelection(id: decision, optionOrdinal: 1)
+        try expect(selection.recorded && selection.lifecycle == "closed", "selection")
+        let opinion = try await client("opinion").submitCatchUpOpinion(id: decision, text: "Check again", originID: "op-1")
+        try expect(opinion.recorded && opinion.eventID == "op-ev-1", "opinion")
+        let prior = await store.current()
+        for (key, status, expected) in [
+            ("owner", nil, BridgeError.ownerSessionRequired(action: "pair_owner_session")),
+            ("upstream_denied", 403, .unavailable),
+            ("upstream_denied", nil, .unavailable),
+            ("send_failed", nil, .sendFailed),
+            ("delivery_unknown", nil, .deliveryUnknown)
+        ] {
+            do {
+                _ = try await client(key, statusOverride: status).sendMessage(agentID: "alpha", text: "Check again", originID: "retry-1")
+                throw CheckFailure(message: "unexpected success for \(key)")
+            } catch let error as BridgeError {
+                try expect(error == expected, "wrong failure for \(key)")
+            }
+            let after = await store.current()
+            try expect(after == prior, "failure changed cached messages, grant or drafts")
+        }
+        let receipt = try await client("send").sendMessage(agentID: "alpha", text: "Check again", originID: "retry-1")
+        try expect(receipt.ok && receipt.mirrored && receipt.turnID == "turn-retry-1", "retry receipt")
+        do {
+            _ = try await client("unauthorized").fetchAgents()
+            throw CheckFailure(message: "expected grant rejection")
+        } catch BridgeError.unauthorized {}
+        let saved = await BridgeLocalStore(directory: directory).current()
+        try expect(saved.grantVersion == nil && saved.draftsByConversation == ["alpha": "Unsent"], "401 must preserve drafts")
+    }
+
+    static func main() async throws {
+        let https = "https:" + String(repeating: "/", count: 2)
+        let http = "http:" + String(repeating: "/", count: 2)
+        let bridgeOrigin = https + "mac.example.ts.net:8446"
+
+        for bad in [http + "example.com:8446", https + "user@mac.ts.net", bridgeOrigin + "?a=1", "not-a-url"] {
+            do {
+                _ = try BridgeClient.normalizedBaseURL(bad)
+                throw CheckFailure(message: "accepted invalid url: \(bad)")
+            } catch BridgeError.invalidURL {}
+        }
+        _ = try BridgeClient.normalizedBaseURL(http + "127.0.0.1:8447")
+        _ = try BridgeClient.normalizedBaseURL(bridgeOrigin)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bridge-client-check-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        try await checkContract(directory: tempDir.appendingPathComponent("contract"), origin: bridgeOrigin)
+        let mock = MockBridgeTransport()
+        let keyStore = InMemoryBridgeKeyStore()
+        let store = BridgeLocalStore(directory: tempDir)
+        let client = BridgeClient(
+            store: store,
+            keyStore: keyStore,
+            now: { 1_798_691_200 },
+            retryDelay: .zero,
+            transport: { try await mock.handle($0) }
+        )
+
+        await mock.setForcedHTTPStatus((503, #"{"error":"unauthorized"}"#))
+        let pairing = try await client.startPairing(bridgeURL: bridgeOrigin)
+        try expect(pairing.displayCode == "123456" && !pairing.approved, "startPairing mismatch")
+        let checked = try await client.checkPairingStatus(
+            bridgeURL: bridgeOrigin,
+            pairingID: pairing.pairingID,
+            displayCode: pairing.displayCode
+        )
+        try expect(checked.approved, "checkPairingStatus should be approved")
+
+        await mock.setForcedHTTPStatus((503, "{}"))
+        let grant = try await client.redeemPairing(bridgeURL: bridgeOrigin, pairingID: pairing.pairingID)
+        let before503 = try keyStore.loadOrCreateKey().publicKey.rawRepresentation
+        await mock.setForcedHTTPStatus((503, #"{"error":"unauthorized","context":{"reason":"device_revoked"}}"#))
+        _ = try await client.fetchAgents()
+        await mock.setPersistent503(true)
+        let start = await mock.recordedRequests.count
+        do {
+            _ = try await client.fetchAgents()
+            throw CheckFailure(message: "persistent 503 must fail")
+        } catch BridgeError.serviceUnavailable {}
+        let attempts = await mock.recordedRequests.count - start
+        try expect(attempts == 4, "at most three retries after 503")
+        do {
+            _ = try await client.fetchAgents(retryOnServiceUnavailable: false)
+            throw CheckFailure(message: "status probe must fail on 503")
+        } catch BridgeError.serviceUnavailable {}
+        do {
+            _ = try await client.checkPairingStatus(bridgeURL: bridgeOrigin, pairingID: pairing.pairingID,
+                                                    displayCode: pairing.displayCode)
+            throw CheckFailure(message: "pairing status must fail on 503")
+        } catch BridgeError.serviceUnavailable {}
+        do {
+            try await client.revokeGrant()
+            throw CheckFailure(message: "disconnect must fail on 503")
+        } catch BridgeError.serviceUnavailable {}
+        let probes = await mock.recordedRequests.count - start - attempts
+        try expect(probes == 3, "status probes and disconnect use one attempt each")
+        await mock.setPersistent503(false)
+        let after503 = try keyStore.loadOrCreateKey().publicKey.rawRepresentation
+        let savedGrant = await store.current().grantVersion
+        try expect(before503 == after503 && savedGrant == grant.grantVersion, "503 keeps the key and grant")
+        try expect(grant.grantVersion == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "grant version mismatch")
+        try expect(grant.agents.count == 2, "expected 2 agents")
+        try expect(grant.agents[0].title(Locale(identifier: "ko_KR")) == "알파 비서", "Korean title mismatch")
+        try expect(grant.agents[0].channels.count == 3, "expected 3 channels for alpha")
+        try expect(grant.agents[0].channels.map(\.shortBadge) == ["cc", "cdx", "ag"], "channel badges mismatch")
+        try expect(grant.agents[0].matches("cdx") && grant.agents[0].matches("alpha-ag"), "channel search match failed")
+
+        await client.setSelectedConversation(agentID: "beta", channelID: "ch-beta-cc")
+        let refreshedAgents = try await client.fetchAgents()
+        try expect(refreshedAgents.map(\.id) == ["alpha"], "fetchAgents should return refreshed list")
+        let snapAfterMissing = await client.cachedSnapshot()
+        try expect(snapAfterMissing.selectedAgentID == "beta", "fetchAgents must not silently switch away from missing selectedAgentID")
+        try expect(
+            BridgeClient.resolvedSelection(currentAgentID: "beta", currentChannelID: "ch-beta-cc", available: refreshedAgents)
+                == .missingAgent(agentID: "beta"),
+            "missing agent must stay missingAgent without silent switch"
+        )
+        try expect(
+            BridgeClient.resolvedSelection(currentAgentID: "alpha", currentChannelID: "ch-alpha-cdx", available: refreshedAgents)
+                == .missingChannel(agentID: "alpha", channelID: "ch-alpha-cdx"),
+            "missing channel must stay missingChannel without silent switch"
+        )
+        try expect(
+            BridgeClient.resolvedSelection(currentAgentID: nil, currentChannelID: nil, available: refreshedAgents)
+                == .ready(agentID: "alpha", channelID: "ch-alpha-cc"),
+            "empty selection should default to first available agent and first channel"
+        )
+        try expect(
+            BridgeClient.resolvedSelectedAgentID(current: nil, available: refreshedAgents) == "alpha",
+            "empty selectedAgentID should default to first available agent"
+        )
+        try expect(
+            BridgeClient.resolvedSelectedAgentID(current: "", available: refreshedAgents) == "alpha",
+            "blank selectedAgentID should default to first available agent"
+        )
+        try expect(
+            BridgeClient.resolvedSelectedAgentID(current: "beta", available: refreshedAgents) == "beta",
+            "non-empty missing selectedAgentID must be preserved"
+        )
+        await client.setSelectedConversation(agentID: "alpha", channelID: "ch-alpha-ag")
+
+        let feed = try await client.fetchCatchUp()
+        try expect(!feed.ownerSessionReady, "owner_session_ready should be false")
+        try expect(feed.items.count == 4, "expected 4 catchup items")
+        let first = feed.items[0]
+        try expect(first.kind == .needsReply, "kind mismatch")
+        try expect(first.options.count == 2 && first.options[0].recommended && first.options[0].recommendationPercent == 85, "options mismatch")
+        try expect(first.latestAgentReply == "내부 테스트 준비 완료", "latest_agent_reply mismatch")
+        try expect(first.threadID == "thr-1", "thread_id mismatch")
+        try expect(feed.items[1].kind == .completed, "completed kind mismatch")
+        try expect(feed.items[2].kind == .failed, "failed kind mismatch")
+        try expect(feed.items[3].kind == .skipped, "skipped kind mismatch")
+
+        do {
+            _ = try await client.submitCatchUpSelection(id: "decision:req-1", optionOrdinal: 1)
+            throw CheckFailure(message: "selection should fail with owner_session_required")
+        } catch BridgeError.ownerSessionRequired(let action) {
+            try expect(action == "pair_owner_session", "action mismatch")
+        }
+
+        do {
+            _ = try await client.submitCatchUpOpinion(id: "decision:req-1", text: "보류하자")
+            throw CheckFailure(message: "opinion should fail with owner_session_required")
+        } catch BridgeError.ownerSessionRequired(let action) {
+            try expect(action == "pair_owner_session", "action mismatch")
+        }
+
+        await mock.setOwnerPaired(true)
+        let selResult = try await client.submitCatchUpSelection(id: "decision:req-1", optionOrdinal: 1)
+        try expect(selResult.recorded && selResult.lifecycle == "closed", "selection result mismatch")
+        let opResult = try await client.submitCatchUpOpinion(id: "decision:req-1", text: "내일 진행")
+        try expect(opResult.recorded && opResult.eventID == "ev-99", "opinion result mismatch")
+
+        let page = try await client.fetchMessages(agentID: "alpha", limit: 20)
+        try expect(page.messages.count == 2 && page.nextBefore == "cur-1", "messages page mismatch")
+        let agPage = try await client.fetchMessages(agentID: "alpha", limit: 20, channelID: "ch-alpha-ag")
+        try expect(agPage.messages.count == 1 && agPage.messages[0].text == "AG 채널 응답", "channel-scoped messages mismatch")
+
+        await client.setDraft("cc 초안", agentID: "alpha", channelID: "ch-alpha-cc")
+        await client.setDraft("ag 초안", agentID: "alpha", channelID: "ch-alpha-ag")
+        await client.setScrollAnchor("t1:user", agentID: "alpha", channelID: "ch-alpha-cc")
+        await client.setScrollAnchor("ag1:assistant", agentID: "alpha", channelID: "ch-alpha-ag")
+        let ccDraft = await client.draft(agentID: "alpha", channelID: "ch-alpha-cc")
+        let agDraft = await client.draft(agentID: "alpha", channelID: "ch-alpha-ag")
+        let ccAnchor = await client.scrollAnchor(agentID: "alpha", channelID: "ch-alpha-cc")
+        let agAnchor = await client.scrollAnchor(agentID: "alpha", channelID: "ch-alpha-ag")
+        try expect(ccDraft == "cc 초안", "cc draft mismatch")
+        try expect(agDraft == "ag 초안", "ag draft mismatch")
+        try expect(ccAnchor == "t1:user", "cc scroll anchor mismatch")
+        try expect(agAnchor == "ag1:assistant", "ag scroll anchor mismatch")
+
+        for badFilename in ["../secret.png", "sub/a.png", "a\\b.png", "", "bad\0.png"] {
+            do {
+                _ = try BridgeAttachmentPayload(filename: badFilename, mimeType: "image/png", data: Data("x".utf8))
+                throw CheckFailure(message: "must reject bad attachment filename: \(badFilename)")
+            } catch BridgeError.invalidInput {}
+        }
+        let photoPayload = try BridgeAttachmentPayload(
+            filename: "capture.png",
+            mimeType: "image/png",
+            data: Data("png-bytes".utf8)
+        )
+        let attachReceipt = try await client.sendMessage(
+            agentID: "alpha",
+            text: "",
+            originID: "orig-att",
+            channelID: "ch-alpha-ag",
+            attachments: [photoPayload]
+        )
+        try expect(attachReceipt.ok, "attachment-only send must succeed")
+        let attachTimeout = await mock.latestTimeoutInterval()
+        try expect(attachTimeout == 120, "attachment upload timeout must be 120s")
+        let postedAttachments = await mock.latestPostAttachments()
+        try expect(postedAttachments.count == 1, "expected 1 encoded attachment")
+        try expect(postedAttachments[0]["filename"] == "capture.png", "attachment filename mismatch")
+        try expect(postedAttachments[0]["mime_type"] == "image/png", "attachment mime mismatch")
+        try expect(postedAttachments[0]["data_base64"] == Data("png-bytes".utf8).base64EncodedString(), "attachment base64 mismatch")
+        let postedChannelID = await mock.latestPostChannelID()
+        try expect(postedChannelID == "ch-alpha-ag", "post channel_id mismatch")
+
+        let longNFC = String(repeating: "한", count: 60) + ".png"
+        let trimmedNFC = try BridgeAttachmentPayload.sanitizedFilename(longNFC)
+        try expect(trimmedNFC.utf8.count <= 120 && trimmedNFC.hasSuffix(".png"), "long NFC filename must preserve .png within 120 UTF-8 bytes")
+
+        let nfdSyllable = "\u{1112}\u{1161}\u{11AB}"
+        let longNFD = String(repeating: nfdSyllable, count: 30) + ".pdf"
+        let trimmedNFD = try BridgeAttachmentPayload.sanitizedFilename(longNFD)
+        try expect(trimmedNFD.utf8.count <= 120 && trimmedNFD.hasSuffix(".pdf"), "long NFD filename must preserve .pdf within 120 UTF-8 bytes")
+
+        let photoPayloadSame = try BridgeAttachmentPayload(
+            filename: "capture.png",
+            mimeType: "image/png",
+            data: Data("png-bytes".utf8)
+        )
+        let photoPayloadDifferent = try BridgeAttachmentPayload(
+            filename: "capture.png",
+            mimeType: "image/png",
+            data: Data("different-png-bytes".utf8)
+        )
+        let retry1 = BridgeClient.resolveRetryOriginID(
+            existing: nil,
+            text: "재전송",
+            attachments: [photoPayload],
+            makeOriginID: { "retry-origin-1" }
+        )
+        await client.setPendingRetry(retry1, agentID: "alpha", channelID: "ch-alpha-ag")
+        let storedRetry = await client.pendingRetry(agentID: "alpha", channelID: "ch-alpha-ag")
+        try expect(storedRetry == retry1, "pending retry must persist per conversation")
+        let retryReused = BridgeClient.resolveRetryOriginID(
+            existing: storedRetry,
+            text: "재전송",
+            attachments: [photoPayloadSame],
+            makeOriginID: { "retry-origin-new" }
+        )
+        try expect(retryReused.originID == "retry-origin-1", "identical text and attachment fingerprint must reuse originID")
+        let retryChangedAttachment = BridgeClient.resolveRetryOriginID(
+            existing: storedRetry,
+            text: "재전송",
+            attachments: [photoPayloadDifferent],
+            makeOriginID: { "retry-origin-2" }
+        )
+        try expect(retryChangedAttachment.originID == "retry-origin-2", "changed attachment bytes must mint a new originID")
+        let retryChangedText = BridgeClient.resolveRetryOriginID(
+            existing: storedRetry,
+            text: "수정된 텍스트",
+            attachments: [photoPayloadSame],
+            makeOriginID: { "retry-origin-3" }
+        )
+        try expect(retryChangedText.originID == "retry-origin-3", "changed text must mint a new originID")
+
+        let longText = String(repeating: "가", count: 2500)
+        try expect(longText.utf8.count > 4096, "test text must exceed 4096 UTF-8 bytes")
+        let receipt = try await client.sendMessage(agentID: "alpha", text: longText, originID: "orig-1")
+        let textTimeout = await mock.latestTimeoutInterval()
+        try expect(textTimeout == 20, "text-only send timeout must remain 20s")
+        try expect(receipt.ok && receipt.turnID == "turn-new-42" && receipt.delivery == "started" && !receipt.mirrored, "send receipt mismatch")
+
+        await mock.setForcedHTTPStatus((413, #"{"error":"payload_too_large"}"#))
+        do {
+            _ = try await client.sendMessage(agentID: "alpha", text: "크기 초과", originID: "orig-413", attachments: [photoPayload])
+            throw CheckFailure(message: "413 must throw payloadTooLarge")
+        } catch BridgeError.payloadTooLarge {
+            try expect(!BridgeError.payloadTooLarge.isTransportOffline, "413 must not be treated as transport offline")
+        }
+
+        await mock.setForcedHTTPStatus((502, #"{"error":"upstream_denied"}"#))
+        do {
+            _ = try await client.sendMessage(agentID: "alpha", text: "상위 403", originID: "orig-502")
+            throw CheckFailure(message: "upstream_denied must throw unavailable")
+        } catch BridgeError.unavailable {
+            try expect(!BridgeError.unavailable.isTransportOffline, "upstream_denied must not be treated as transport offline")
+            let stillPaired = await client.cachedSnapshot()
+            try expect(stillPaired.grantVersion == grant.grantVersion, "502 upstream auth error must not clear device grant")
+        }
+
+        await mock.setForcedHTTPStatus((409, #"{"error":"origin_conflict"}"#))
+        do {
+            _ = try await client.sendMessage(agentID: "alpha", text: "충돌", originID: "orig-409")
+            throw CheckFailure(message: "409 must throw conflict")
+        } catch BridgeError.conflict {
+            try expect(!BridgeError.conflict.isTransportOffline, "409 must not be treated as transport offline")
+        }
+        await mock.setForcedHTTPStatus(nil)
+
+        await mock.setPartialCatchUpMode(true)
+        let partialFeed = try await client.fetchCatchUp()
+        try expect(partialFeed.partialErrors.count == 2, "expected 2 partial_errors")
+        try expect(partialFeed.items.count == 4, "partial failure must preserve prior cached routine items")
+        let preservedDecision = partialFeed.items.first { $0.id == "decision:req-1" }
+        try expect(preservedDecision?.latestAgentReply == "내부 테스트 준비 완료", "transcript partial failure must preserve cached latestAgentReply")
+        await mock.setPartialCatchUpMode(false)
+
+        await mock.setForceURLErrorCancelled(true)
+        do {
+            _ = try await client.fetchMessages(agentID: "alpha")
+            throw CheckFailure(message: "URLError.cancelled must throw")
+        } catch let urlError as URLError where urlError.code == .cancelled {}
+        await mock.setForceURLErrorCancelled(false)
+
+        await mock.setForceTimeout(true)
+        do {
+            _ = try await client.sendMessage(agentID: "alpha", text: "타임아웃 테스트", originID: "orig-timeout")
+            throw CheckFailure(message: "URLError.timedOut must throw timedOut")
+        } catch BridgeError.timedOut {}
+        await mock.setForceTimeout(false)
+
+        for gatewayStatus in [502, 504] {
+            await mock.setForcedHTTPStatus((gatewayStatus, #"{"error":"upstream_error"}"#))
+            do {
+                _ = try await client.submitCatchUpOpinion(id: "decision:req-1", text: "게이트웨이 테스트")
+                throw CheckFailure(message: "HTTP \(gatewayStatus) must throw timedOut")
+            } catch BridgeError.timedOut {}
+        }
+        await mock.setForcedHTTPStatus(nil)
+
+        let reloadedStore = BridgeLocalStore(directory: tempDir)
+        let offlineSnap = await reloadedStore.current()
+        try expect(offlineSnap.bridgeURL == bridgeOrigin, "persisted bridgeURL mismatch")
+        try expect(offlineSnap.grantVersion == grant.grantVersion, "persisted grant mismatch")
+        try expect(offlineSnap.selectedAgentID == "alpha" && offlineSnap.selectedChannelID == "ch-alpha-ag", "persisted conversation selection mismatch")
+        try expect(offlineSnap.catchUp?.items.count == 4, "persisted catchup mismatch")
+        try expect(offlineSnap.messagesByAgent["alpha"]?.count == 3, "persisted optimistic + fetched messages mismatch")
+        try expect(offlineSnap.messagesByAgent["alpha#ch-alpha-ag"]?.count == 2, "persisted channel-isolated messages mismatch")
+        try expect(offlineSnap.draftsByConversation["alpha#ch-alpha-cc"] == "cc 초안", "persisted cc draft mismatch")
+        try expect(offlineSnap.draftsByConversation["alpha#ch-alpha-ag"] == "ag 초안", "persisted ag draft mismatch")
+        try expect(offlineSnap.pendingRetriesByConversation["alpha#ch-alpha-ag"]?.originID == "retry-origin-1", "persisted pending retry mismatch")
+        try expect(offlineSnap.scrollAnchorByConversation["alpha#ch-alpha-cc"] == "t1:user", "persisted cc scroll anchor mismatch")
+        try expect(offlineSnap.scrollAnchorByConversation["alpha#ch-alpha-ag"] == "ag1:assistant", "persisted ag scroll anchor mismatch")
+
+        try checkLatestMessage()
+        try checkUnread()
+        try checkTimeline()
+        let refreshedSnapshot = try await client.refreshLatestMessages(agentIDs: ["delta", "unreachable-agent"])
+        let latest = refreshedSnapshot.latestMessage(for: "delta")
+        try expect(latest?.text == "빌드가 끝났습니다." && latest?.createdAt == "2026-12-31T08:23:30Z",
+                   "refresh skips the closed decision and keeps the reply with its own time")
+        try expect(refreshedSnapshot.latestMessage(for: "unreachable-agent") == nil, "failed refresh leaves no message")
+        try expect(refreshedSnapshot.messagesByAgent == offlineSnap.messagesByAgent, "refresh leaves cached conversations alone")
+
+        let pagedSnapshot = try await client.refreshLatestMessages(agentIDs: ["epsilon", "zeta"])
+        try expect(pagedSnapshot.latestMessage(for: "epsilon")?.text == "결정 이전 답",
+                   "refresh pages past closed decisions to the last conversation message")
+        try expect(pagedSnapshot.latestMessage(for: "zeta") == nil, "decision-only history yields no message")
+        let zetaRequests = await mock.recordedRequests.filter { $0.1.hasSuffix("/zeta/messages") }
+        try expect(zetaRequests.count == 3, "paging stops after three pages")
+
+        let deniedStore = BridgeLocalStore(directory: tempDir.appendingPathComponent("denied"))
+        try await deniedStore.update {
+            $0.bridgeURL = bridgeOrigin
+            $0.grantVersion = "revoked-grant"
+            $0.agents = [BridgeAgent(id: "delta", name: "Delta")]
+            $0.messagesByAgent = ["delta": [message("t0:assistant", "assistant", "이전 답", "2026-12-31T08:00:00Z")]]
+        }
+        let deniedClient = BridgeClient(
+            store: deniedStore,
+            keyStore: keyStore,
+            now: { 1_798_691_200 },
+            transport: { try await mock.handle($0) }
+        )
+        await mock.setForceUnauthorized(true)
+        do {
+            _ = try await deniedClient.refreshLatestMessages(agentIDs: ["delta", "epsilon"])
+            throw CheckFailure(message: "a 401 during refresh must throw unauthorized")
+        } catch BridgeError.unauthorized {}
+        await mock.setForceUnauthorized(false)
+        let deniedSnapshot = await deniedClient.cachedSnapshot()
+        try expect(deniedSnapshot.grantVersion == nil && deniedSnapshot.agents.isEmpty && deniedSnapshot.messagesByAgent.isEmpty,
+                   "a 401 during refresh clears the stored connection")
+
+        #if canImport(Observation)
+        await MainActor.run {
+            let router = ChatNavigationRouter()
+            router.open(agentID: "alpha", channelID: "ch-alpha-ag")
+            let target = router.consume()
+            assert(target == ChatNavigationTarget(agentID: "alpha", channelID: "ch-alpha-ag"))
+            assert(router.consume() == nil)
+        }
+        #endif
+
+        let legacy = try JSONDecoder().decode(BridgeCacheSnapshot.self, from: Data("{}".utf8))
+        try expect(legacy.automations.isEmpty && !legacy.fileWatchSupported, "legacy cache defaults")
+        let fetchedAutomations = try await client.fetchAutomations()
+        try expect(fetchedAutomations.count == 2, "expected 2 automations")
+        try expect(fetchedAutomations[0].triggerKind == .time && !fetchedAutomations[0].paused, "first automation mismatch")
+        try expect(fetchedAutomations[1].triggerKind == .web && fetchedAutomations[1].paused && fetchedAutomations[1].pauseReason == "expired", "second automation pause_reason mismatch")
+        let snapWithCaps = await client.cachedSnapshot()
+        try expect(snapWithCaps.fileWatchSupported, "capabilities.file_watch must persist")
+
+        let timeCreated = try await client.createAutomation(BridgeAutomationDraft(
+            agentID: "alpha",
+            triggerKind: .time,
+            originID: "fixed-origin-1",
+            name: "아침 요약",
+            prompt: "일정 알려 줘",
+            schedule: "0 9 * * *"
+        ))
+        try expect(timeCreated.triggerKind == .time, "time trigger mismatch")
+
+        let mailCreated = try await client.createAutomation(BridgeAutomationDraft(
+            agentID: "alpha",
+            triggerKind: .mail,
+            prompt: "청구서 메일 요약",
+            fromContains: "billing@example.com",
+            subjectContains: "명세서"
+        ))
+        try expect(mailCreated.triggerKind == .mail, "mail trigger mismatch")
+
+        let webCreated = try await client.createAutomation(BridgeAutomationDraft(
+            agentID: "alpha",
+            triggerKind: .web,
+            prompt: "공지 확인",
+            oneShot: false,
+            url: https + "example.org/notice",
+            webContains: "v2"
+        ))
+        try expect(webCreated.triggerKind == .web, "web trigger mismatch")
+
+        let buildCreated = try await client.createAutomation(BridgeAutomationDraft(
+            agentID: "alpha",
+            triggerKind: .build,
+            prompt: "빌드 결과 정리",
+            repo: "example/project",
+            runID: 12345
+        ))
+        try expect(buildCreated.triggerKind == .build, "build trigger mismatch")
+
+        let fileCreated = try await client.createAutomation(BridgeAutomationDraft(
+            agentID: "alpha",
+            triggerKind: .file,
+            name: "파일 감지",
+            prompt: "CSV 확인",
+            oneShot: false,
+            path: "/tmp/out.csv",
+            fileContains: "OK"
+        ))
+        try expect(fileCreated.triggerKind == .file, "file trigger mismatch")
+
+        let createdBodies = await mock.automationBodies()
+        try expect(createdBodies.count == 5, "all 5 trigger payloads must be sent")
+        let p0 = try JSONSerialization.jsonObject(with: createdBodies[0]) as? [String: Any] ?? [:]
+        try expect(p0["trigger_kind"] as? String == "time" && p0["schedule"] as? String == "0 9 * * *" && p0["origin_id"] as? String == "fixed-origin-1", "time payload mismatch")
+        let p1 = try JSONSerialization.jsonObject(with: createdBodies[1]) as? [String: Any] ?? [:]
+        try expect(p1["trigger_kind"] as? String == "mail" && p1["from_contains"] as? String == "billing@example.com" && (p1["origin_id"] as? String)?.isEmpty == false, "mail payload mismatch")
+        let p2 = try JSONSerialization.jsonObject(with: createdBodies[2]) as? [String: Any] ?? [:]
+        try expect(p2["trigger_kind"] as? String == "web" && p2["url"] as? String == https + "example.org/notice" && (p2["one_shot"] as? Bool) == false, "web payload mismatch")
+        let p3 = try JSONSerialization.jsonObject(with: createdBodies[3]) as? [String: Any] ?? [:]
+        try expect(p3["trigger_kind"] as? String == "build" && p3["repo"] as? String == "example/project" && (p3["run_id"] as? Int) == 12345, "build payload mismatch")
+        let p4 = try JSONSerialization.jsonObject(with: createdBodies[4]) as? [String: Any] ?? [:]
+        try expect(p4["trigger_kind"] as? String == "file" && p4["path"] as? String == "/tmp/out.csv" && p4["file_contains"] as? String == "OK" && (p4["one_shot"] as? Bool) == false, "file payload mismatch")
+
+        for badDraft in [
+            BridgeAutomationDraft(agentID: "alpha", triggerKind: .web, prompt: "잘못된 주소", url: "ftp:bad"),
+            BridgeAutomationDraft(agentID: "alpha", triggerKind: .web, prompt: "HTTP 거부", url: http + "example.org"),
+            BridgeAutomationDraft(agentID: "alpha", triggerKind: .mail, prompt: "제목 없음", fromContains: "a@b.com"),
+            BridgeAutomationDraft(agentID: "alpha", triggerKind: .mail, prompt: "보낸이 없음", subjectContains: "청구서"),
+            BridgeAutomationDraft(agentID: "alpha", triggerKind: .file, prompt: String(repeating: "x", count: 2100), path: "/tmp/a.txt")
+        ] {
+            do {
+                _ = try await client.createAutomation(badDraft)
+                throw CheckFailure(message: "invalid automation draft must fail client validation")
+            } catch BridgeError.invalidInput {}
+        }
+
+        await mock.setForcedHTTPStatus((400, #"{"error":"mail_unconfigured","message":"메일 계정이 설정되지 않았습니다."}"#))
+        do {
+            _ = try await client.createAutomation(BridgeAutomationDraft(
+                agentID: "alpha",
+                triggerKind: .time,
+                prompt: "서버 거절 확인",
+                schedule: "0 9 * * *"
+            ))
+            throw CheckFailure(message: "upstream rejection must throw serverRejected")
+        } catch BridgeError.serverRejected(let status, let msg) {
+            try expect(status == 400 && msg == "메일 계정이 설정되지 않았습니다.", "serverRejected message mismatch")
+        }
+        await mock.setForcedHTTPStatus((502, #"{"error":"upstream_auth_failed","message":"ADK auth error"}"#))
+        do {
+            _ = try await client.fetchAutomations()
+            throw CheckFailure(message: "502 must throw serverRejected, not unavailable")
+        } catch BridgeError.serverRejected(let status, let msg) {
+            try expect(status == 502 && msg == "ADK auth error", "502 serverRejected mismatch")
+        }
+        await mock.setForcedHTTPStatus(nil)
+
+        let pausedItem = try await client.pauseAutomation(id: "rtn-1")
+        try expect(pausedItem.paused, "pauseAutomation mismatch")
+        let resumedItem = try await client.resumeAutomation(id: "rtn-1")
+        try expect(!resumedItem.paused, "resumeAutomation mismatch")
+        try await client.deleteAutomation(id: "rtn-2")
+
+        let persistedWithAutomations = await BridgeLocalStore(directory: tempDir).current()
+        try expect(!persistedWithAutomations.automations.contains(where: { $0.id == "rtn-2" }), "deleted automation must be removed from cache")
+        try expect(persistedWithAutomations.automations.contains(where: { $0.id == "rtn-1" && !$0.paused }), "resumed automation must persist in cache")
+        try expect(persistedWithAutomations.automations.count == 6, "cached automations count mismatch")
+
+        await mock.setForceUnauthorized(true)
+        do {
+            _ = try await client.fetchMessages(agentID: "alpha")
+            throw CheckFailure(message: "401 must throw unauthorized")
+        } catch BridgeError.unauthorized {}
+        await mock.setForceUnauthorized(false)
+        let afterUnauthorized = await BridgeLocalStore(directory: tempDir).current()
+        try expect(afterUnauthorized.automations.isEmpty && !afterUnauthorized.fileWatchSupported, "401 must clear automations and file watch capability")
+        try expect(afterUnauthorized.grantVersion == nil && afterUnauthorized.messagesByAgent.isEmpty, "unauthorized must clear grant and messages")
+        try expect(afterUnauthorized.draftsByConversation["alpha#ch-alpha-cc"] == "cc 초안", "unauthorized clearGrant must preserve user drafts")
+        try expect(afterUnauthorized.draftsByConversation["alpha#ch-alpha-ag"] == "ag 초안", "unauthorized clearGrant must preserve channel drafts")
+        try expect(afterUnauthorized.pendingRetriesByConversation["alpha#ch-alpha-ag"]?.originID == "retry-origin-1", "unauthorized clearGrant must preserve pending retry records")
+
+        _ = try await client.redeemPairing(bridgeURL: bridgeOrigin, pairingID: pairing.pairingID)
+        _ = try await client.fetchMessages(agentID: "alpha")
+        await mock.setForcedHTTPStatus((502, #"{"error":"changed","context":{"reason":"partial_revoke"}}"#))
+        do {
+            try await client.revokeGrant()
+            throw CheckFailure(message: "partial revoke reported as success")
+        } catch let failure as BridgeError {
+            try expect(failure == .serverRejected(status: 502, message: "partial_revoke"), "partial revoke warning")
+        }
+        await mock.setForcedHTTPStatus(nil)
+        _ = try await client.redeemPairing(bridgeURL: bridgeOrigin, pairingID: pairing.pairingID)
+        _ = try await client.fetchMessages(agentID: "alpha")
+        let keyBeforeOfflineRevoke = try keyStore.loadOrCreateKey().rawRepresentation
+        await mock.setForceOffline(true)
+        do {
+            try await client.revokeGrant()
+            throw CheckFailure(message: "offline revoke should still report remote error")
+        } catch BridgeError.unreachable {
+            try expect(BridgeError.unreachable.isTransportOffline, "unreachable must be transport offline")
+        }
+        await mock.setForceOffline(false)
+        let clearedOffline = await BridgeLocalStore(directory: tempDir).current()
+        try expect(clearedOffline.grantVersion == nil && clearedOffline.agents.isEmpty && clearedOffline.messagesByAgent.isEmpty && clearedOffline.catchUp == nil, "offline revoke must clear local cache")
+        try expect(clearedOffline.draftsByConversation["alpha#ch-alpha-cc"] == "cc 초안", "clearGrant must keep drafts for re-pairing")
+        let keyAfterOfflineRevoke = try keyStore.loadOrCreateKey().rawRepresentation
+        try expect(keyBeforeOfflineRevoke != keyAfterOfflineRevoke, "revoke must reset local signing key")
+
+        try expect(
+            !BridgeClient.isBridgeHealthResponse(statusCode: 200, data: Data("{}".utf8), cacheControl: nil),
+            "arbitrary 200 /health must NOT count as responding bridge"
+        )
+        try expect(
+            !BridgeClient.isBridgeHealthResponse(statusCode: 200, data: Data(#"{"ok":true}"#.utf8), cacheControl: "no-store"),
+            "arbitrary 200 /health even with no-store must NOT count as responding bridge"
+        )
+        try expect(
+            BridgeClient.isBridgeHealthResponse(
+                statusCode: 404,
+                data: Data(#"{"error":"not_found"}"#.utf8),
+                cacheControl: "no-store"
+            ),
+            "Bridge JSON 404 not_found with no-store counts as responding bridge"
+        )
+        try expect(
+            BridgeClient.isBridgeHealthResponse(
+                statusCode: 401,
+                data: Data(#"{"error":"unauthorized"}"#.utf8),
+                cacheControl: "no-store"
+            ),
+            "Bridge JSON 401 unauthorized with no-store counts as responding bridge"
+        )
+        try expect(
+            !BridgeClient.isBridgeHealthResponse(
+                statusCode: 404,
+                data: Data("<html>404</html>".utf8),
+                cacheControl: nil
+            ),
+            "Plain HTML 404 must not count as Mobile Desk bridge"
+        )
+        try expect(
+            !BridgeClient.isBridgeHealthResponse(
+                statusCode: 502,
+                data: Data(#"{"error":"upstream_unavailable"}"#.utf8),
+                cacheControl: "no-store"
+            ),
+            "502 must not count as responding bridge"
+        )
+
+        actor ProbeURLRecorder {
+            var urls: [String] = []
+            func record(_ url: String) { urls.append(url) }
+            func all() -> [String] { urls }
+        }
+        let probeRecorder = ProbeURLRecorder()
+        let probeTargets = [
+            BridgeProbePeer(ip: "100.64.0.10", dnsName: "macbook-a.example.ts.net."),
+            BridgeProbePeer(ip: "100.64.0.20", dnsName: "mac-mini.example.ts.net"),
+            BridgeProbePeer(ip: "100.64.0.11", dnsName: "lab-macbook.example.ts.net"),
+            BridgeProbePeer(ip: "100.64.0.30", dnsName: "homeassistant.example.ts.net"),
+            BridgeProbePeer(ip: "100.64.0.31", dnsName: "web200.example.ts.net")
+        ]
+        let probedResponders = await BridgeClient.probeBridgeResponders(
+            peers: probeTargets,
+            port: 8446,
+            timeout: 0.4,
+            transport: { req in
+                guard let url = req.url, let host = url.host else {
+                    throw URLError(.badURL)
+                }
+                await probeRecorder.record(url.absoluteString)
+                if host == "mac-mini.example.ts.net" && url.scheme == "https" && url.path == "/health" {
+                    let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: ["Cache-Control": "no-store"])!
+                    return (Data(#"{"error":"not_found"}"#.utf8), resp)
+                }
+                if host == "100.64.0.10" && url.scheme == "http" && url.path == "/health" {
+                    let resp = HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: ["Cache-Control": "no-store"])!
+                    return (Data(#"{"error":"unauthorized"}"#.utf8), resp)
+                }
+                if host == "homeassistant.example.ts.net" || host == "100.64.0.30" {
+                    let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+                    return (Data("<html>Not Found</html>".utf8), resp)
+                }
+                if host == "web200.example.ts.net" || host == "100.64.0.31" {
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Cache-Control": "no-store"])!
+                    return (Data(#"{"ok":true}"#.utf8), resp)
+                }
+                throw URLError(.cannotConnectToHost)
+            }
+        )
+        try expect(probedResponders == Set(["100.64.0.10", "100.64.0.20"]), "probeBridgeResponders must match DNS HTTPS primary and HTTP IP fallback while rejecting HTTP 200 and HTML 404")
+        let recordedProbeURLs = await probeRecorder.all()
+        try expect(
+            recordedProbeURLs.contains(https + "mac-mini.example.ts.net:8446/health"),
+            "probeBridgeResponders must probe https://<dnsName>:8446/health with SNI"
+        )
+        try expect(
+            !recordedProbeURLs.contains(http + "100.64.0.20:8446/health"),
+            "when https://<dnsName>:8446/health succeeds, do not fall back to plaintext HTTP"
+        )
+        try expect(
+            !recordedProbeURLs.contains(where: { $0.hasPrefix(https + "100.64.") }),
+            "probeBridgeResponders must NEVER probe raw-IP HTTPS without SNI"
+        )
+
+        let peers = [
+            TailscalePeer(id: "p1", name: "iPhone", ip: "100.64.0.2", os: "iOS", online: true),
+            TailscalePeer(id: "p2", name: "MacBook-A", ip: "100.64.0.10", os: "macOS", online: true),
+            TailscalePeer(id: "p3", name: "lab-macbook", ip: "100.64.0.11", os: "macOS", online: true),
+            TailscalePeer(id: "p4", name: "Mac-mini", ip: "100.64.0.20", os: "macOS", online: true),
+            TailscalePeer(id: "p5", name: "homeassistant", ip: "100.64.0.30", os: "linux", online: true),
+            TailscalePeer(id: "p6", name: "service-host", ip: "100.64.0.31", os: "linux", online: true)
+        ]
+        let partition = TailscalePeer.partitionMacPeers(peers, respondingIPs: probedResponders, keepingIPs: ["100.64.0.11"])
+        try expect(
+            partition.primary.map(\.name) == ["lab-macbook", "MacBook-A", "Mac-mini"],
+            "primary list shows kept/authorized Macs plus Bridge responders"
+        )
+        try expect(
+            partition.others.map(\.name) == ["homeassistant", "service-host"],
+            "other computers tucked cleanly under collapsible list"
+        )
+
+        print("BridgeClientCheck passed (\(checks.withLock { $0 }) checks)")
+    }
+}
