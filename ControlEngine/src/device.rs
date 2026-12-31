@@ -157,16 +157,7 @@ impl Session {
         frame.extend(request);
         tls.write_app_data(&frame).await?;
         let info = tunnel_info(&tls.read_app_data().await?)?;
-        Self::open(
-            tls,
-            info,
-            purpose,
-            binding,
-            deadline,
-            revoked,
-            stage,
-        )
-        .await
+        Self::open(tls, info, purpose, binding, deadline, revoked, stage).await
     }
 
     pub async fn open(

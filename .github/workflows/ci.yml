@@ -7,6 +7,7 @@ jobs:
   rust:
     runs-on: macos-15
     strategy:
+      fail-fast: false
       matrix:
         crate: [Bridge, ControlEngine]
     defaults:
