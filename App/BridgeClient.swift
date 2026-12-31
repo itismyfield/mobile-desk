@@ -18,6 +18,7 @@ enum BridgeError: Error, Equatable, Sendable {
     case invalidURL
     case notPaired
     case unauthorized
+    case forbidden
     case notFound
     case pairingPending
     case conflict
@@ -1318,6 +1319,56 @@ final class BridgeClient: Sendable {
         return trimmedChannel.isEmpty ? agentID : "\(agentID)#\(trimmedChannel)"
     }
 
+    static func allowedConversationKeys(for agents: [BridgeAgent]) -> Set<String> {
+        var keys: Set<String> = []
+        for agent in agents {
+            keys.insert(conversationKey(agentID: agent.id, channelID: nil))
+            for channel in agent.channels {
+                keys.insert(conversationKey(agentID: agent.id, channelID: channel.id))
+            }
+        }
+        return keys
+    }
+
+    static func pruneInaccessibleState(_ state: inout BridgeCacheSnapshot) {
+        let allowed = allowedConversationKeys(for: state.agents)
+        let agentsByID = Dictionary(uniqueKeysWithValues: state.agents.map { ($0.id, $0) })
+        state.messagesByAgent = state.messagesByAgent.filter { allowed.contains($0.key) }
+        state.draftsByConversation = state.draftsByConversation.filter { allowed.contains($0.key) }
+        state.scrollAnchorByConversation = state.scrollAnchorByConversation.filter { allowed.contains($0.key) }
+        state.pendingRetriesByConversation = state.pendingRetriesByConversation.filter { allowed.contains($0.key) }
+        state.lastReadMessageIDByConversation = state.lastReadMessageIDByConversation.filter { allowed.contains($0.key) }
+        state.latestMessageByAgent = state.latestMessageByAgent.filter { agentID, message in
+            guard let agent = agentsByID[agentID] else { return false }
+            if let channelID = message.channelID, !channelID.isEmpty, !agent.channels.isEmpty {
+                return agent.channels.contains { $0.id == channelID }
+            }
+            return true
+        }
+    }
+
+    static func searchMessages(
+        _ messages: [BridgeMessage], query: String, cardText: (BridgeMessage) -> String? = { _ in nil }
+    ) -> [BridgeMessage] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return messages }
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        return messages.filter { message in
+            if message.text.range(of: trimmed, options: options) != nil {
+                return true
+            }
+            if cardText(message)?.range(of: trimmed, options: options) != nil {
+                return true
+            }
+            if let model = message.model, model.range(of: trimmed, options: options) != nil {
+                return true
+            }
+            return message.attachments.contains {
+                $0.filename.range(of: trimmed, options: options) != nil
+            }
+        }
+    }
+
     static func resolvedSelectedAgentID(current: String?, available: [BridgeAgent]) -> String? {
         if let current, !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return current
@@ -1668,6 +1719,7 @@ final class BridgeClient: Sendable {
             state.bridgeURL = grant.bridgeURL
             state.grantVersion = grant.grantVersion
             state.agents = grant.agents
+            Self.pruneInaccessibleState(&state)
             if state.selectedAgentID == nil || !grant.agents.contains(where: { $0.id == state.selectedAgentID }) {
                 state.selectedAgentID = grant.agents.first?.id
                 state.selectedChannelID = grant.agents.first?.channels.first?.id
@@ -1717,7 +1769,7 @@ final class BridgeClient: Sendable {
     }
 
     func fetchAgents(retryOnServiceUnavailable: Bool = true) async throws -> [BridgeAgent] {
-        let (base, _) = try await requireGrant()
+        let (base, expectedGrantVersion) = try await requireGrant()
         let (data, status) = try await send(
             base: base, method: "GET", path: "/api/mobile/v1/agents",
             grantVersion: nil, jsonBody: nil, retryOnServiceUnavailable: retryOnServiceUnavailable
@@ -1727,8 +1779,10 @@ final class BridgeClient: Sendable {
         }
         let grant = try decodeGrant(data: data, bridgeURL: base.absoluteString)
         try? await store.update { state in
+            guard state.grantVersion == expectedGrantVersion else { return }
             state.grantVersion = grant.grantVersion
             state.agents = grant.agents
+            Self.pruneInaccessibleState(&state)
             let selection = Self.resolvedSelection(
                 currentAgentID: state.selectedAgentID,
                 currentChannelID: state.selectedChannelID,
@@ -1908,11 +1962,31 @@ final class BridgeClient: Sendable {
             jsonBody: nil
         )
         guard status == 200, let page = try? JSONDecoder().decode(BridgeMessagesPage.self, from: data) else {
-            throw await handleFailure(status: status, data: data)
+            let err = await handleFailure(status: status, data: data)
+            if err == .forbidden || err == .notFound {
+                let key = Self.conversationKey(agentID: agentID, channelID: channelID)
+                try? await store.update { state in
+                    state.messagesByAgent.removeValue(forKey: key)
+                    state.draftsByConversation.removeValue(forKey: key)
+                    state.scrollAnchorByConversation.removeValue(forKey: key)
+                    state.pendingRetriesByConversation.removeValue(forKey: key)
+                    state.lastReadMessageIDByConversation.removeValue(forKey: key)
+                    if channelID == nil {
+                        state.messagesByAgent.removeValue(forKey: agentID)
+                        state.latestMessageByAgent.removeValue(forKey: agentID)
+                    } else if state.latestMessageByAgent[agentID]?.channelID == channelID {
+                        state.latestMessageByAgent.removeValue(forKey: agentID)
+                    }
+                }
+            }
+            throw err
         }
         if caching, before == nil {
             let key = Self.conversationKey(agentID: agentID, channelID: channelID)
             try? await store.update { state in
+                guard state.grantVersion == grantVersion else { return }
+                let allowed = Self.allowedConversationKeys(for: state.agents)
+                guard allowed.contains(key) else { return }
                 state.messagesByAgent[key] = page.messages
             }
         }
@@ -2511,6 +2585,7 @@ final class BridgeClient: Sendable {
         let code = try? JSONDecoder().decode(BridgeFailure.self, from: data).error
         switch (status, code) {
         case (403, "owner_session_required"): return .ownerSessionRequired(action: "pair_owner_session")
+        case (403, "upstream_denied"): return .unavailable
         case (409, "pairing_pending"): return .pairingPending
         case (502, "upstream_denied"): return .unavailable
         case (502, "delivery_unknown"): return .deliveryUnknown
@@ -2520,6 +2595,7 @@ final class BridgeClient: Sendable {
         switch status {
         case 400: return .invalidInput
         case 401: return .unauthorized
+        case 403: return .forbidden
         case 404: return .notFound
         case 409: return .conflict
         case 413: return .payloadTooLarge

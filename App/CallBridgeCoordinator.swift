@@ -391,7 +391,7 @@ extension CallRuntime {
             case .notPaired, .unauthorized, .timedOut, .unreachable, .serviceUnavailable, .unavailable:
                 applyPCBridgeStatus(.unreachable)
                 throw Failure.pcBridgeUnreachable
-            case .notFound:
+            case .notFound, .forbidden:
                 throw Failure.pcAgentNotSelected
             case .invalidInput, .conflict, .rateLimited, .ownerSessionRequired, .invalidResponse,
                  .storageFailed, .invalidURL, .pairingPending, .payloadTooLarge, .serverRejected,

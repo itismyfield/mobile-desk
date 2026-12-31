@@ -85,6 +85,16 @@ import Foundation
         let multi = try mixed.activate("root", inputs: ["note":"ok"], choices: ["tags":["b","a"],"size":[]])
         let multiExpected = try json(#"{"note":"ok","tags":["b","a"],"size":null}"#)
         precondition(multi == multiExpected)
+        let found = try surface(#"""
+        {"id":"root","component":"Card","children":["title","status","pick","go"]},
+        {"id":"title","component":"Header","text":"Layout review"},
+        {"id":"status","component":"Fields","fields":[{"label":"Left","value":"three"}]},
+        {"id":"pick","component":"ChoicePicker","label":"Next","value":{"@path":"/next"},"options":[{"label":"Check photos","value":"hidden-value"}]},
+        {"id":"go","component":"Button","child":"label","action":{"event":{"name":"hidden-action"}}},
+        {"id":"label","component":"Text","text":"Start now"}
+        """#).searchableText
+        for shown in ["Layout review", "Left", "three", "Next", "Check photos", "Start now"] { precondition(found.contains(shown)) }
+        for hidden in ["hidden-action", "hidden-value", "ChoicePicker", "status"] { precondition(!found.contains(hidden)) }
         let only = try surface(#"{"id":"root","component":"Modal","fields":[{"type":"select","id":"a/b~c","options":[{"label":"One","value":"one"}]}]}"#)
         var menu = only
         let immediate = try menu.activate("root.a/b~c", selection: ["one"])

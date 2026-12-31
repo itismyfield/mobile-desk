@@ -171,6 +171,28 @@ struct AgentCardSurface {
         return result
     }
 
+    var searchableText: String {
+        mounted.flatMap { node in
+            visibleText(node, hiding: node["options"].items.isEmpty ? Self.hiddenFields : Self.hiddenFields.union(["value"]))
+        }.joined(separator: "\n")
+    }
+
+    private func visibleText(_ value: CardValue, hiding hidden: Set<String>) -> [String] {
+        switch resolve(value) {
+        case .object(let fields):
+            fields.filter { !hidden.contains($0.key) }.sorted { $0.key < $1.key }.flatMap { visibleText($0.value, hiding: hidden) }
+        case .array(let items): items.flatMap { visibleText($0, hiding: hidden) }
+        case .string(let text): [text]
+        case .number(let number): [number.description]
+        case .bool, .null: []
+        }
+    }
+
+    private static let hiddenFields: Set<String> = [
+        "id", "component", "child", "children", "action", "actions", "variant", "accentColor", "url", "type", "menu", "selections",
+        "submitOnSelect", "oneShot"
+    ]
+
     mutating func updateDataModel(path: String = "/", value: CardValue) throws {
         var copy = self
         try copy.dataModel.replace(CardValue.keys(path)[...], with: value)

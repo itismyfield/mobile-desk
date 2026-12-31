@@ -652,3 +652,10 @@
 "taildropShareFileAccessibility" = "Share %@";
 "taildropAvailableFooter" = "Received files are saved to Mobile Desk › Taildrop in the Files app. Tap a file here to open or share it.";
 "taildropDeleteFailed" = "Couldn’t delete the file. Try again.";
+"chatMoreAction" = "More";
+"chatSearchAction" = "Search messages";
+"chatSearchPlaceholder" = "Search this conversation";
+"chatSearchClear" = "Clear search";
+"chatSearchMatchCountFormat" = "%lld found";
+"chatSearchNoMatchesTitle" = "No matching messages";
+"chatSearchNoMatchesBody" = "Search checks saved messages in this conversation, even offline.";

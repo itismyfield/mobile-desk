@@ -652,3 +652,10 @@
 "taildropShareFileAccessibility" = "%@ 공유";
 "taildropAvailableFooter" = "받은 파일은 파일 앱의 Mobile Desk › Taildrop 폴더에 저장됩니다. 여기서 눌러 열거나 공유할 수 있습니다.";
 "taildropDeleteFailed" = "파일을 삭제하지 못했습니다. 다시 시도하세요.";
+"chatMoreAction" = "더 보기";
+"chatSearchAction" = "메시지 검색";
+"chatSearchPlaceholder" = "이 대화에서 검색";
+"chatSearchClear" = "검색어 지우기";
+"chatSearchMatchCountFormat" = "%lld건";
+"chatSearchNoMatchesTitle" = "일치하는 메시지가 없습니다";
+"chatSearchNoMatchesBody" = "이 대화에 저장된 메시지에서 오프라인으로도 검색합니다.";

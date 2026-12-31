@@ -1340,6 +1340,201 @@ struct BridgeClientCheck {
             "other computers tucked cleanly under collapsible list"
         )
 
+        let alphaMsg1 = BridgeMessage(
+            id: "s1",
+            turnID: "t1",
+            role: "user",
+            text: "Deploy the café release checklist",
+            createdAt: "2027-01-01T01:00:00Z",
+            channelID: "ch-1",
+            model: nil,
+            attachments: []
+        )
+        let alphaMsg2 = BridgeMessage(
+            id: "s2",
+            turnID: "t1",
+            role: "assistant",
+            text: "Attached the report.",
+            createdAt: "2027-01-01T01:01:00Z",
+            channelID: "ch-1",
+            model: "claude-opus-5-6",
+            attachments: [
+                BridgeMessageAttachment(
+                    id: "att-1",
+                    filename: "quarterly-summary.pdf",
+                    mimeType: "application/pdf",
+                    sizeBytes: 1024,
+                    url: nil,
+                    thumbnailBase64: nil
+                )
+            ]
+        )
+        let betaMsg = BridgeMessage(
+            id: "b1",
+            turnID: "t2",
+            role: "assistant",
+            text: "Secret beta note",
+            createdAt: "2027-01-01T01:02:00Z",
+            channelID: nil,
+            model: nil,
+            attachments: []
+        )
+        try expect(
+            BridgeClient.searchMessages([alphaMsg1, alphaMsg2], query: "   ").map(\.id) == ["s1", "s2"],
+            "blank search query returns all messages"
+        )
+        try expect(
+            BridgeClient.searchMessages([alphaMsg1, alphaMsg2], query: "CAFE").map(\.id) == ["s1"],
+            "offline search is case-insensitive and diacritic-insensitive"
+        )
+        try expect(
+            BridgeClient.searchMessages([alphaMsg1, alphaMsg2], query: "quarterly-summary").map(\.id) == ["s2"],
+            "offline search matches attachment filenames"
+        )
+        try expect(
+            BridgeClient.searchMessages([alphaMsg1, alphaMsg2], query: "check photos") {
+                $0.id == "s2" ? "Layout review\nCheck photos" : nil
+            }.map(\.id) == ["s2"],
+            "offline search matches card text"
+        )
+        try expect(
+            BridgeClient.searchMessages([alphaMsg1, alphaMsg2], query: "opus-5").map(\.id) == ["s2"],
+            "offline search matches model names"
+        )
+        try expect(
+            BridgeClient.searchMessages([alphaMsg1, alphaMsg2], query: "Secret beta").isEmpty,
+            "offline search stays scoped to the selected conversation's messages"
+        )
+
+        var isoSnapshot = BridgeCacheSnapshot(
+            bridgeURL: "https://bridge.example",
+            grantVersion: "gv-iso",
+            agents: [
+                BridgeAgent(
+                    id: "alpha",
+                    name: "Alpha",
+                    channels: [BridgeAgentChannel(id: "ch-1", name: "alpha-cc", provider: "claude")]
+                )
+            ],
+            selectedAgentID: "alpha",
+            selectedChannelID: "ch-1",
+            messagesByAgent: [
+                "alpha#ch-1": [alphaMsg1, alphaMsg2],
+                "alpha#ch-revoked": [alphaMsg1],
+                "beta": [betaMsg]
+            ],
+            draftsByConversation: ["alpha#ch-1": "keep", "beta": "drop"],
+            pendingRetriesByConversation: [
+                "alpha#ch-1": BridgePendingRetry(originID: "o1", text: "keep", attachmentDigests: []),
+                "beta": BridgePendingRetry(originID: "o2", text: "drop", attachmentDigests: [])
+            ],
+            scrollAnchorByConversation: ["alpha#ch-1": "s1", "beta": "b1"],
+            lastReadMessageIDByConversation: ["alpha#ch-1": "s2", "beta": "b1"],
+            latestMessageByAgent: [
+                "alpha": BridgeMessage(
+                    id: "revoked-ch-msg",
+                    turnID: "t3",
+                    role: "assistant",
+                    text: "From revoked channel",
+                    createdAt: "2027-01-01T01:03:00Z",
+                    channelID: "ch-revoked",
+                    model: nil,
+                    attachments: []
+                ),
+                "beta": betaMsg
+            ]
+        )
+        BridgeClient.pruneInaccessibleState(&isoSnapshot)
+        try expect(
+            Array(isoSnapshot.messagesByAgent.keys) == ["alpha#ch-1"],
+            "pruneInaccessibleState removes revoked agent and channel cached messages"
+        )
+        try expect(
+            Array(isoSnapshot.draftsByConversation.keys) == ["alpha#ch-1"]
+                && Array(isoSnapshot.scrollAnchorByConversation.keys) == ["alpha#ch-1"]
+                && Array(isoSnapshot.pendingRetriesByConversation.keys) == ["alpha#ch-1"]
+                && Array(isoSnapshot.lastReadMessageIDByConversation.keys) == ["alpha#ch-1"]
+                && isoSnapshot.latestMessageByAgent.isEmpty,
+            "pruneInaccessibleState clears all per-conversation metadata and revoked-channel previews"
+        )
+
+        let isoStoreDir = FileManager.default.temporaryDirectory.appendingPathComponent("iso-store-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: isoStoreDir) }
+        let isoStore = BridgeLocalStore(directory: isoStoreDir)
+        let isoKeyStore = InMemoryBridgeKeyStore()
+        let baseSnapshot = isoSnapshot
+        try await isoStore.update { state in
+            state = baseSnapshot
+            state.agents = [
+                BridgeAgent(id: "alpha", name: "Alpha", channels: [BridgeAgentChannel(id: "ch-1", name: "alpha-cc", provider: "claude")]),
+                BridgeAgent(id: "beta", name: "Beta", channels: []),
+                BridgeAgent(id: "gamma", name: "Gamma", channels: [])
+            ]
+            state.messagesByAgent["beta"] = [betaMsg]
+            state.latestMessageByAgent["beta"] = betaMsg
+            state.messagesByAgent["gamma"] = [betaMsg]
+            state.latestMessageByAgent["gamma"] = betaMsg
+        }
+        let isoClient = BridgeClient(
+            store: isoStore,
+            keyStore: isoKeyStore,
+            transport: { request in
+                guard let url = request.url else { throw URLError(.badURL) }
+                if url.path == "/api/mobile/v1/agents/beta/messages" {
+                    let resp = HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil)!
+                    return (Data(#"{"error":"agent_not_allowed"}"#.utf8), resp)
+                }
+                if url.path == "/api/mobile/v1/agents/gamma/messages" {
+                    let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+                    return (Data(#"{"error":"not_found"}"#.utf8), resp)
+                }
+                if url.path == "/api/mobile/v1/agents" {
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    let body = #"{"agents":["alpha"],"agent_details":[{"id":"alpha","name":"Alpha","channels":[{"id":"ch-1","name":"alpha-cc","provider":"claude"}]}],"grant_version":"gv-iso","expires_in":3600}"#
+                    return (Data(body.utf8), resp)
+                }
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"messages":[],"next_before":null}"#.utf8), resp)
+            }
+        )
+        do {
+            _ = try await isoClient.fetchMessages(agentID: "beta")
+            throw CheckFailure(message: "403 agent_not_allowed must throw forbidden")
+        } catch BridgeError.forbidden {}
+        let afterForbidden = await isoStore.current()
+        try expect(
+            afterForbidden.messagesByAgent["beta"] == nil
+                && afterForbidden.latestMessageByAgent["beta"] == nil
+                && afterForbidden.messagesByAgent["alpha#ch-1"]?.count == 2
+                && afterForbidden.grantVersion == "gv-iso",
+            "403 forbidden clears only revoked conversation cache and keeps device grant and allowed agents"
+        )
+        do {
+            _ = try await isoClient.fetchMessages(agentID: "gamma")
+            throw CheckFailure(message: "404 disallowed agent must throw notFound")
+        } catch BridgeError.notFound {}
+        let afterNotFound = await isoStore.current()
+        try expect(
+            afterNotFound.messagesByAgent["gamma"] == nil
+                && afterNotFound.latestMessageByAgent["gamma"] == nil
+                && afterNotFound.messagesByAgent["alpha#ch-1"]?.count == 2
+                && afterNotFound.grantVersion == "gv-iso",
+            "404 notFound clears only disallowed conversation cache and keeps allowed agents"
+        )
+        _ = try await isoClient.fetchAgents()
+        let afterAgentsPrune = await isoStore.current()
+        try expect(
+            afterAgentsPrune.agents.map { $0.id } == ["alpha"]
+                && Array(afterAgentsPrune.messagesByAgent.keys) == ["alpha#ch-1"],
+            "fetchAgents prunes inaccessible conversation caches automatically"
+        )
+        await isoClient.clearLocalSession()
+        let afterClear = await isoStore.current()
+        try expect(
+            afterClear.grantVersion == nil && afterClear.messagesByAgent.isEmpty,
+            "clearLocalSession wipes grant and all cached conversation messages"
+        )
+
         print("BridgeClientCheck passed (\(checks.withLock { $0 }) checks)")
     }
 }

@@ -91,6 +91,10 @@ struct Chat: View {
     @State private var notice: LocalizedStringKey?
     @State private var showingAgentPicker = false
     @State private var showingSettingsSheet = false
+    @State private var showingSearch = false
+    @State private var searchQuery = ""
+    @State private var conversationSwitchToken = 0
+    @State private var sendTasks: [UUID: Task<Void, Never>] = [:]
     @State private var isNearBottom = true
     @State private var hasUnreadBelow = false
     @State private var visibleAnchorMessageID: String?
@@ -98,6 +102,7 @@ struct Chat: View {
     @State private var bottomSentinelMaxY: CGFloat?
     @State private var visibleMessageMidY: [String: CGFloat] = [:]
     @State private var scrollSettleTask: Task<Void, Never>?
+    @FocusState private var searchFocused: Bool
     @State private var pendingScrollTarget: String?
     @State private var pendingScrollAnchor: UnitPoint = .bottom
     @State private var pendingScrollAnimated = true
@@ -200,8 +205,25 @@ struct Chat: View {
         connected && !isSendingCurrentConversation && !hasMissingSelection
     }
 
+    private var trimmedSearchQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isSearchActive: Bool {
+        showingSearch && !trimmedSearchQuery.isEmpty
+    }
+
+    private var displayedMessages: [BridgeMessage] {
+        guard isSearchActive else { return messages }
+        return BridgeClient.searchMessages(messages, query: searchQuery) { card(for: $0)?.surface.searchableText }
+    }
+
+    private func card(for message: BridgeMessage) -> AgentCardSession? {
+        isDemo || crate?.cards == true ? cardSessions[message.id] : nil
+    }
+
     private var showsFloatingScrollButton: Bool {
-        connected && !messages.isEmpty && !isNearBottom && !(verticalSizeClass == .compact && editing)
+        connected && !isSearchActive && !messages.isEmpty && !isNearBottom && !(verticalSizeClass == .compact && editing)
     }
 
     private var activeTurnAgentID: String? {
@@ -419,14 +441,27 @@ struct Chat: View {
                     .accessibilityLabel(Text("chatRefreshAction"))
                     .accessibilityIdentifier("refreshChat")
 
-                    Button {
-                        showingSettingsSheet = true
+                    Menu {
+                        Button {
+                            showingSearch = true
+                            searchFocused = true
+                        } label: {
+                            Label("chatSearchAction", systemImage: "magnifyingglass")
+                        }
+                        .disabled(hasMissingSelection)
+                        .accessibilityIdentifier("chatSearchButton")
+                        Button {
+                            showingSettingsSheet = true
+                        } label: {
+                            Label("chatSettingsTitle", systemImage: "slider.horizontal.3")
+                        }
+                        .accessibilityIdentifier("chatSettings")
                     } label: {
-                        Image(systemName: "slider.horizontal.3")
+                        Image(systemName: "ellipsis")
                             .frame(minWidth: 32, minHeight: 44)
                     }
-                    .accessibilityLabel(Text("chatSettingsTitle"))
-                    .accessibilityIdentifier("chatSettings")
+                    .accessibilityLabel(Text("chatMoreAction"))
+                    .accessibilityIdentifier("chatMore")
                 }
             }
         } else {
@@ -506,6 +541,101 @@ struct Chat: View {
         }
         .animation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion), value: showsFloatingScrollButton)
         .animation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion), value: hasUnreadBelow)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if showingSearch && !hasMissingSelection {
+                conversationSearchBar
+            }
+        }
+    }
+
+    private var conversationSearchBar: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    conversationSearchInput
+                    HStack(spacing: 8) {
+                        if isSearchActive {
+                            Text(verbatim: AppStrings.format("chatSearchMatchCountFormat", defaultValue: "%lld found", displayedMessages.count))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .accessibilityIdentifier("chatSearchCount")
+                        }
+                        Spacer(minLength: 0)
+                        Button("done") {
+                            closeSearch()
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("chatSearchDoneButton")
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    conversationSearchInput
+                    if isSearchActive {
+                        Text(verbatim: AppStrings.format("chatSearchMatchCountFormat", defaultValue: "%lld found", displayedMessages.count))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .accessibilityIdentifier("chatSearchCount")
+                    }
+                    Button("done") {
+                        closeSearch()
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityIdentifier("chatSearchDoneButton")
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chatSearchBar")
+    }
+
+    private var conversationSearchInput: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("chatSearchPlaceholder", text: $searchQuery)
+                .textFieldStyle(.plain)
+                .font(.subheadline)
+                .submitLabel(.search)
+                .focused($searchFocused)
+                .accessibilityIdentifier("chatSearchField")
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("chatSearchClear"))
+                .accessibilityIdentifier("chatSearchClearButton")
+            }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, searchQuery.isEmpty ? 10 : 0)
+        .frame(minHeight: 44)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func closeSearch() {
+        searchQuery = ""
+        showingSearch = false
+        searchFocused = false
     }
 
     @ViewBuilder
@@ -525,24 +655,27 @@ struct Chat: View {
             noticeBanner(notice)
         }
 
-        if nextBefore != nil && !hasMissingSelection {
+        if nextBefore != nil && !hasMissingSelection && !isSearchActive {
             loadOlderButton(proxy: proxy)
         }
 
-        if messages.isEmpty && !hasMissingSelection {
+        let visibleMessages = displayedMessages
+        if isSearchActive && visibleMessages.isEmpty && !hasMissingSelection {
+            emptySearchCard
+        } else if visibleMessages.isEmpty && !hasMissingSelection {
             emptyConversationCard
         } else {
-            ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+            ForEach(Array(visibleMessages.enumerated()), id: \.element.id) { index, message in
                 if ChatTimeline.startsNewDay(
                     message.createdAt,
-                    after: index == 0 ? nil : messages[index - 1].createdAt
+                    after: index == 0 ? nil : visibleMessages[index - 1].createdAt
                 ), let day = ChatTimeline.dayLabel(message.createdAt, locale: locale) {
                     dateSeparator(day)
                 }
                 let viewportHeight = scrollViewportHeight
                 MessageRow(
                     message: message,
-                    card: isDemo || crate?.cards == true ? cardSessions[message.id] : nil,
+                    card: card(for: message),
                     agent: selectedAgent,
                     locale: locale,
                     isSpeaking: voice.playing,
@@ -931,6 +1064,25 @@ struct Chat: View {
             .accessibilityIdentifier("loadOlderMessages")
             Spacer()
         }
+    }
+
+    private var emptySearchCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.title2)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("chatSearchNoMatchesTitle")
+                .font(.headline)
+            Text("chatSearchNoMatchesBody")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
+        .padding(.horizontal, 20)
+        .accessibilityIdentifier("chatSearchEmptyState")
     }
 
     private var emptyConversationCard: some View {
@@ -1674,15 +1826,28 @@ struct Chat: View {
 
     private func clearLocalState(clearStore: Bool) async {
         catchUpStore.bridgeDisconnected()
+        conversationSwitchToken += 1
+        for task in sendTasks.values {
+            task.cancel()
+        }
+        sendTasks = [:]
+        work?.cancel()
+        work = nil
+        olderWork?.cancel()
+        olderWork = nil
         pollTask?.cancel()
         pollTask = nil
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
         scrollSettleTask?.cancel()
         scrollSettleTask = nil
+        closeSearch()
         grantVersion = nil
         agents = []
         selectedAgentID = nil
         selectedChannelID = nil
         messages = []
+        draft = ""
         cardSessions = [:]
         nextBefore = nil
         pendingTurns = []
@@ -1860,18 +2025,24 @@ struct Chat: View {
         case .missingAgent(let agentID):
             selectedAgentID = agentID
             selectedChannelID = snapshot.selectedChannelID
-            messages = snapshot.messagesByAgent[agentID] ?? []
+            messages = []
             draft = ""
+            nextBefore = nil
+            closeSearch()
         case .missingChannel(let agentID, let channelID):
             selectedAgentID = agentID
             selectedChannelID = channelID
-            let key = BridgeClient.conversationKey(agentID: agentID, channelID: channelID)
-            messages = snapshot.messagesByAgent[key] ?? []
-            draft = snapshot.draftsByConversation[key] ?? ""
+            messages = []
+            draft = ""
+            nextBefore = nil
+            closeSearch()
         case .none:
             selectedAgentID = nil
             selectedChannelID = nil
             messages = []
+            draft = ""
+            nextBefore = nil
+            closeSearch()
         }
 
         initialLoaded = true
@@ -1905,24 +2076,55 @@ struct Chat: View {
         await switchConversation(toAgentID: target.agentID, channelID: resolvedChannelID)
     }
 
+    private func clearInaccessibleConversation(agentID: String?, channelID: String?) {
+        conversationSwitchToken += 1
+        pollTask?.cancel()
+        pollTask = nil
+        olderWork?.cancel()
+        olderWork = nil
+        scrollSettleTask?.cancel()
+        scrollSettleTask = nil
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        waitingForReply = false
+        loadingOlder = false
+        messages = []
+        nextBefore = nil
+        draft = ""
+        for item in pendingAttachments {
+            Self.removeStagedFileIfNeeded(item.fileURL)
+        }
+        pendingAttachments = []
+        if let agentID {
+            let key = BridgeClient.conversationKey(agentID: agentID, channelID: channelID)
+            if let bucket = attachmentsByConversation.removeValue(forKey: key) {
+                for item in bucket {
+                    Self.removeStagedFileIfNeeded(item.fileURL)
+                }
+            }
+            pendingTurns.removeAll { $0.agentID == agentID && (channelID == nil || $0.channelID == channelID) }
+        }
+        closeSearch()
+    }
+
     private func switchConversation(toAgentID nextAgentID: String, channelID nextChannelID: String?) async {
         let sameConversation = selectedAgentID == nextAgentID && selectedChannelID == nextChannelID
+        let switchToken: Int
         if !sameConversation {
-            if let prev = activeConversationIDs {
+            conversationSwitchToken += 1
+            switchToken = conversationSwitchToken
+            let prev = activeConversationIDs
+            let prevDraft = draft
+            let prevAnchor = isNearBottom ? nil : visibleAnchorMessageID
+            let prevAttachments = pendingAttachments
+
+            if let prev {
                 let prevKey = BridgeClient.conversationKey(agentID: prev.agentID, channelID: prev.channelID)
                 draftSaveTask?.cancel()
-                if !isDemo {
-                    await client.setDraft(draft, agentID: prev.agentID, channelID: prev.channelID)
-                    await client.setScrollAnchor(
-                        isNearBottom ? nil : visibleAnchorMessageID,
-                        agentID: prev.agentID,
-                        channelID: prev.channelID
-                    )
-                }
-                if pendingAttachments.isEmpty {
+                if prevAttachments.isEmpty {
                     attachmentsByConversation.removeValue(forKey: prevKey)
                 } else {
-                    attachmentsByConversation[prevKey] = pendingAttachments
+                    attachmentsByConversation[prevKey] = prevAttachments
                 }
             }
 
@@ -1930,22 +2132,42 @@ struct Chat: View {
             pollTask?.cancel()
             pollTask = nil
             olderWork?.cancel()
+            scrollSettleTask?.cancel()
+            scrollSettleTask = nil
+            closeSearch()
             visibleMessageMidY = [:]
-        bottomSentinelMaxY = nil
-        waitingForReply = false
+            bottomSentinelMaxY = nil
+            waitingForReply = false
             loadingOlder = false
             nextBefore = nil
             hasUnreadBelow = false
             notice = nil
+            messages = []
+            draft = ""
+            pendingAttachments = []
+            selectedAgentID = nextAgentID
+            selectedChannelID = nextChannelID
             voice.stop()
 
             if !isDemo {
+                if let prev {
+                    await client.setDraft(prevDraft, agentID: prev.agentID, channelID: prev.channelID)
+                    await client.setScrollAnchor(prevAnchor, agentID: prev.agentID, channelID: prev.channelID)
+                }
+                guard conversationSwitchToken == switchToken else { return }
                 await client.setSelectedConversation(agentID: nextAgentID, channelID: nextChannelID)
-                cachedSnapshot = await client.cachedSnapshot()
+                let refreshedSnapshot = await client.cachedSnapshot()
+                guard conversationSwitchToken == switchToken else { return }
+                cachedSnapshot = refreshedSnapshot
+            }
+            guard conversationSwitchToken == switchToken else { return }
+            guard case .ready(let readyAgentID, let readyChannelID) = selectionState,
+                  readyAgentID == nextAgentID,
+                  readyChannelID == nextChannelID else {
+                clearInaccessibleConversation(agentID: nextAgentID, channelID: nextChannelID)
+                return
             }
             let snapshot = cachedSnapshot
-            selectedAgentID = nextAgentID
-            selectedChannelID = nextChannelID
             let nextKey = BridgeClient.conversationKey(agentID: nextAgentID, channelID: nextChannelID)
             draft = snapshot.draftsByConversation[nextKey] ?? ""
             pendingAttachments = attachmentsByConversation[nextKey] ?? []
@@ -1963,10 +2185,17 @@ struct Chat: View {
                 isNearBottom = true
                 requestScroll(to: Self.bottomSentinelID, anchor: .bottom, animated: false)
             }
+        } else {
+            switchToken = conversationSwitchToken
         }
 
         guard !isDemo, case .ready(let readyAgentID, let readyChannelID) = selectionState else { return }
-        await fetchRemoteMessages(agentID: readyAgentID, channelID: readyChannelID, preserveReadingPosition: true)
+        await fetchRemoteMessages(
+            agentID: readyAgentID,
+            channelID: readyChannelID,
+            preserveReadingPosition: true,
+            expectedToken: switchToken
+        )
     }
 
     private func refreshAll() {
@@ -1975,11 +2204,14 @@ struct Chat: View {
         olderWork?.cancel()
         busy = true
         notice = nil
+        let token = conversationSwitchToken
+        let previousKey = currentConversationKey
         Task { await catchUpStore.refreshFromBridge() }
         work = Task {
             defer { busy = false }
             do {
                 let freshAgents = try await client.fetchAgents()
+                guard conversationSwitchToken == token else { return }
                 agents = freshAgents
                 let resolved = BridgeClient.resolvedSelection(
                     currentAgentID: selectedAgentID,
@@ -1988,13 +2220,41 @@ struct Chat: View {
                 )
                 switch resolved {
                 case .ready(let agentID, let channelID):
-                    selectedAgentID = agentID
-                    selectedChannelID = channelID
+                    let nextKey = BridgeClient.conversationKey(agentID: agentID, channelID: channelID)
+                    let sameConversation = nextKey == previousKey
+                    if !sameConversation {
+                        if let prev = activeConversationIDs {
+                            let prevKey = BridgeClient.conversationKey(agentID: prev.agentID, channelID: prev.channelID)
+                            draftSaveTask?.cancel()
+                            if pendingAttachments.isEmpty {
+                                attachmentsByConversation.removeValue(forKey: prevKey)
+                            } else {
+                                attachmentsByConversation[prevKey] = pendingAttachments
+                            }
+                            await client.setDraft(draft, agentID: prev.agentID, channelID: prev.channelID)
+                        }
+                        guard conversationSwitchToken == token else { return }
+                        let snap = await client.cachedSnapshot()
+                        guard conversationSwitchToken == token else { return }
+                        selectedAgentID = agentID
+                        selectedChannelID = channelID
+                        messages = []
+                        nextBefore = nil
+                        draft = snap.draftsByConversation[nextKey] ?? ""
+                        pendingAttachments = attachmentsByConversation[nextKey] ?? []
+                        closeSearch()
+                    } else {
+                        selectedAgentID = agentID
+                        selectedChannelID = channelID
+                    }
                     let page = try await client.fetchMessages(agentID: agentID, channelID: channelID)
+                    guard selectedAgentID == agentID,
+                          selectedChannelID == channelID,
+                          conversationSwitchToken == token else { return }
                     nextBefore = page.nextBefore
                     let merged = mergeMessages(
                         page.messages,
-                        preservingOlderFrom: messages,
+                        preservingOlderFrom: sameConversation ? messages : [],
                         agentID: agentID,
                         channelID: channelID
                     )
@@ -2003,23 +2263,30 @@ struct Chat: View {
                         pollTask?.cancel()
                         pollTask = nil
                         visibleMessageMidY = [:]
-        bottomSentinelMaxY = nil
-        waitingForReply = false
+                        bottomSentinelMaxY = nil
+                        waitingForReply = false
                     }
                 case .missingAgent(let agentID):
                     selectedAgentID = agentID
+                    clearInaccessibleConversation(agentID: agentID, channelID: nil)
                 case .missingChannel(let agentID, let channelID):
                     selectedAgentID = agentID
                     selectedChannelID = channelID
+                    clearInaccessibleConversation(agentID: agentID, channelID: channelID)
                 case .none:
-                    messages = []
-                    nextBefore = nil
+                    clearInaccessibleConversation(agentID: selectedAgentID, channelID: selectedChannelID)
                 }
                 offlineCache = false
                 cachedSnapshot = await client.cachedSnapshot()
             } catch BridgeError.unauthorized {
                 await clearLocalState(clearStore: true)
                 notice = "deviceDenied"
+            } catch BridgeError.forbidden, BridgeError.notFound {
+                guard conversationSwitchToken == token else { return }
+                clearInaccessibleConversation(agentID: selectedAgentID, channelID: selectedChannelID)
+                offlineCache = false
+                notice = "bridgeSelectedAgentUnavailable"
+                cachedSnapshot = await client.cachedSnapshot()
             } catch where Self.isCancellation(error) {
             } catch {
                 if Self.isTransportOffline(error) {
@@ -2036,14 +2303,18 @@ struct Chat: View {
     private func fetchRemoteMessages(
         agentID: String,
         channelID: String?,
-        preserveReadingPosition: Bool
+        preserveReadingPosition: Bool,
+        expectedToken: Int? = nil
     ) async {
+        let token = expectedToken ?? conversationSwitchToken
         busy = true
         notice = nil
         defer { busy = false }
         do {
             let page = try await client.fetchMessages(agentID: agentID, channelID: channelID)
-            guard selectedAgentID == agentID, selectedChannelID == channelID else { return }
+            guard selectedAgentID == agentID,
+                  selectedChannelID == channelID,
+                  conversationSwitchToken == token else { return }
             nextBefore = page.nextBefore
             let merged = mergeMessages(
                 page.messages,
@@ -2057,6 +2328,14 @@ struct Chat: View {
         } catch BridgeError.unauthorized {
             await clearLocalState(clearStore: true)
             notice = "deviceDenied"
+        } catch BridgeError.forbidden, BridgeError.notFound {
+            guard selectedAgentID == agentID,
+                  selectedChannelID == channelID,
+                  conversationSwitchToken == token else { return }
+            clearInaccessibleConversation(agentID: agentID, channelID: channelID)
+            offlineCache = false
+            notice = "bridgeSelectedAgentUnavailable"
+            cachedSnapshot = await client.cachedSnapshot()
         } catch where Self.isCancellation(error) {
         } catch {
             if Self.isTransportOffline(error) {
@@ -2076,6 +2355,7 @@ struct Chat: View {
               !loadingOlder,
               !offlineCache else { return }
         let anchorID = messages.first?.id
+        let token = conversationSwitchToken
         loadingOlder = true
         olderWork?.cancel()
         olderWork = Task {
@@ -2086,7 +2366,9 @@ struct Chat: View {
                     before: cursor,
                     channelID: ids.channelID
                 )
-                guard selectedAgentID == ids.agentID, selectedChannelID == ids.channelID else { return }
+                guard selectedAgentID == ids.agentID,
+                      selectedChannelID == ids.channelID,
+                      conversationSwitchToken == token else { return }
                 let existingIDs = Set(messages.map(\.id))
                 let uniqueOlder = page.messages.filter { !existingIDs.contains($0.id) }
                 nextBefore = page.nextBefore
@@ -2099,6 +2381,13 @@ struct Chat: View {
             } catch BridgeError.unauthorized {
                 await clearLocalState(clearStore: true)
                 notice = "deviceDenied"
+            } catch BridgeError.forbidden, BridgeError.notFound {
+                guard selectedAgentID == ids.agentID,
+                      selectedChannelID == ids.channelID,
+                      conversationSwitchToken == token else { return }
+                clearInaccessibleConversation(agentID: ids.agentID, channelID: ids.channelID)
+                notice = "bridgeSelectedAgentUnavailable"
+                cachedSnapshot = await client.cachedSnapshot()
             } catch where Self.isCancellation(error) {
             } catch {
                 if Self.isTransportOffline(error) {
@@ -2168,11 +2457,19 @@ struct Chat: View {
                 agents = grant.agents
                 selectedAgentID = grant.agents.first?.id
                 selectedChannelID = grant.agents.first?.channels.first?.id
+                let redeemToken = conversationSwitchToken
                 if let agentID = selectedAgentID {
-                    let restoredKey = BridgeClient.conversationKey(agentID: agentID, channelID: selectedChannelID)
+                    let initialChannelID = selectedChannelID
+                    let restoredKey = BridgeClient.conversationKey(agentID: agentID, channelID: initialChannelID)
                     let snapBeforeFetch = await client.cachedSnapshot()
+                    guard selectedAgentID == agentID,
+                          selectedChannelID == initialChannelID,
+                          conversationSwitchToken == redeemToken else { return }
                     draft = snapBeforeFetch.draftsByConversation[restoredKey] ?? ""
-                    let page = try await client.fetchMessages(agentID: agentID, channelID: selectedChannelID)
+                    let page = try await client.fetchMessages(agentID: agentID, channelID: initialChannelID)
+                    guard selectedAgentID == agentID,
+                          selectedChannelID == initialChannelID,
+                          conversationSwitchToken == redeemToken else { return }
                     messages = page.messages
                     nextBefore = page.nextBefore
                     isNearBottom = true
@@ -2257,9 +2554,12 @@ struct Chat: View {
         notice = nil
 
         let priorAssistantIDs = Set(messages.filter { $0.role == "assistant" }.map(\.id))
+        let sendTaskID = UUID()
+        let sendGrantVersion = grantVersion
 
-        Task {
+        sendTasks[sendTaskID] = Task {
             defer {
+                sendTasks.removeValue(forKey: sendTaskID)
                 inFlightSendsByConversation.remove(conversationKey)
             }
             let existingRetry = await client.pendingRetry(agentID: ids.agentID, channelID: ids.channelID)
@@ -2284,6 +2584,14 @@ struct Chat: View {
                 AppHaptics.shared.replyFailed()
                 await clearLocalState(clearStore: true)
                 notice = "deviceDenied"
+                return
+            } catch BridgeError.forbidden, BridgeError.notFound {
+                AppHaptics.shared.replyFailed()
+                if currentConversationKey == conversationKey {
+                    clearInaccessibleConversation(agentID: ids.agentID, channelID: ids.channelID)
+                    notice = "bridgeSelectedAgentUnavailable"
+                }
+                cachedSnapshot = await client.cachedSnapshot()
                 return
             } catch BridgeError.payloadTooLarge {
                 AppHaptics.shared.replyFailed()
@@ -2331,7 +2639,10 @@ struct Chat: View {
             offlineCache = false
             AppHaptics.shared.replySent()
             let sentIDs = Set(attachmentsToSend.map(\.id))
-            let remainingAttachments = (attachmentsByConversation[conversationKey] ?? pendingAttachments)
+            let baseAttachments = currentConversationKey == conversationKey
+                ? pendingAttachments
+                : (attachmentsByConversation[conversationKey] ?? [])
+            let remainingAttachments = baseAttachments
                 .filter { !sentIDs.contains($0.id) }
             if remainingAttachments.isEmpty {
                 attachmentsByConversation.removeValue(forKey: conversationKey)
@@ -2380,6 +2691,9 @@ struct Chat: View {
                 userMessage: userMessage,
                 priorAssistantIDs: priorAssistantIDs
             )
+            guard !Task.isCancelled, grantVersion != nil, grantVersion == sendGrantVersion else {
+                return
+            }
             pendingTurns.append(pending)
             cachedSnapshot = await client.cachedSnapshot()
             if currentConversationKey == conversationKey {
@@ -2395,6 +2709,7 @@ struct Chat: View {
     private func startReplyPolling(agentID: String, channelID: String?, pending: PendingTurn) {
         pollTask?.cancel()
         waitingForReply = true
+        let token = conversationSwitchToken
         pollTask = Task {
             defer {
                 if !Task.isCancelled {
@@ -2408,7 +2723,9 @@ struct Chat: View {
                 }
                 do {
                     let page = try await client.fetchMessages(agentID: agentID, channelID: channelID)
-                    guard selectedAgentID == agentID, selectedChannelID == channelID else {
+                    guard selectedAgentID == agentID,
+                          selectedChannelID == channelID,
+                          conversationSwitchToken == token else {
                         cachedSnapshot = await client.cachedSnapshot()
                         return
                     }
@@ -2439,6 +2756,14 @@ struct Chat: View {
                 } catch BridgeError.unauthorized {
                     await clearLocalState(clearStore: true)
                     notice = "deviceDenied"
+                    return
+                } catch BridgeError.forbidden, BridgeError.notFound {
+                    guard selectedAgentID == agentID,
+                          selectedChannelID == channelID,
+                          conversationSwitchToken == token else { return }
+                    clearInaccessibleConversation(agentID: agentID, channelID: channelID)
+                    notice = "bridgeSelectedAgentUnavailable"
+                    cachedSnapshot = await client.cachedSnapshot()
                     return
                 } catch where Self.isCancellation(error) {
                     return
