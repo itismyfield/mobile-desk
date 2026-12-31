@@ -466,12 +466,6 @@ struct CatchUpDeckOverlay: View {
                             .accessibilityIdentifier("catchUpAwaitingReplyIndicator")
                         }
                     }
-                } else {
-                    Text(verbatim: store.engine.summary.headlineText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 }
             }
         }
@@ -657,7 +651,7 @@ struct CatchUpDeckOverlay: View {
                                 .accessibilityHidden(true)
                             Text(verbatim: leftAction.hintLabel)
                                 .font(.caption.weight(.semibold))
-                                .lineLimit(1)
+                                .lineLimit(2)
                         }
                         .foregroundStyle(.orange)
                         .opacity(hintOpacity(direction: .left, active: activeDirection))
@@ -699,7 +693,8 @@ struct CatchUpDeckOverlay: View {
                         HStack(spacing: 4) {
                             Text(verbatim: rightAction.hintLabel)
                                 .font(.caption.weight(.semibold))
-                                .lineLimit(1)
+                                .multilineTextAlignment(.trailing)
+                                .lineLimit(2)
                             Image(systemName: "arrow.right")
                                 .font(.caption.weight(.semibold))
                                 .accessibilityHidden(true)

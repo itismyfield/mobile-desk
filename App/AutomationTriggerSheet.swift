@@ -700,6 +700,7 @@ struct AutomationTriggerSheet: View {
                 Image(systemName: kind.iconName())
                     .font(.body)
                     .foregroundStyle(.secondary)
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                     .frame(width: 26, alignment: .center)
                     .accessibilityHidden(true)
 
@@ -869,6 +870,7 @@ struct AutomationEditorSheet: View {
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: draft.triggerKind.iconName())
+                                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                                     .accessibilityHidden(true)
                                 Text(draft.triggerKind.titleKey)
                                     .multilineTextAlignment(.trailing)

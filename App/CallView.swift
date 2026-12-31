@@ -532,7 +532,8 @@ struct CallView: View {
                 ))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .minimumScaleFactor(0.7)
                 if unreachable {
                     Circle()
                         .fill(Color.orange)

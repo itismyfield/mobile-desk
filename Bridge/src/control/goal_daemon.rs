@@ -1,10 +1,10 @@
 use crate::control::apns::{
     APNS_MIN_UPDATE_INTERVAL_MS, APNS_STALE_AFTER_SECS, APNS_START_COOLDOWN_MS, ApnsClient,
-    ApnsError, LiveActivityEventKind, token_hash_hex,
+    ApnsError, ApnsSendOutcome, LiveActivityEventKind, token_hash_hex,
 };
 use crate::control::goal::{
-    ProxyActivityTokensResponse, ProxyGoalPayload, fetch_proxy_activity_tokens, send_proxy_goal,
-    validate_goal,
+    ProxyActivityTokensResponse, ProxyGoalPayload, ProxyGoalResponse, fetch_proxy_activity_tokens,
+    send_proxy_goal, validate_goal,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,6 +24,8 @@ const DEFAULT_HEALTH_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const DEFAULT_DISCONNECT_GRACE: Duration = Duration::from_secs(15);
 const DEFAULT_TOKEN_FALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
 const TOKEN_WAIT_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const APNS_AGENT_TITLE: &str = "집 에이전트";
+const APNS_END_GOAL: &str = "완료";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -41,7 +43,7 @@ pub enum GoalDaemonRequest {
     Stop,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GoalDaemonReply {
     pub ok: bool,
     #[serde(default)]
@@ -62,27 +64,314 @@ pub struct GoalDaemonReply {
     pub cleared: Option<bool>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ActiveTransport {
-    Apns,
-    Proxy,
+impl GoalDaemonReply {
+    fn queued() -> Self {
+        Self {
+            ok: true,
+            queued: true,
+            ..Default::default()
+        }
+    }
+
+    fn ok_event(transport: Option<&str>, event: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            transport: transport.map(str::to_owned),
+            event: Some(event.into()),
+            ..Default::default()
+        }
+    }
+
+    fn apns_accepted(outcome: ApnsSendOutcome, cleared: Option<bool>) -> Self {
+        Self {
+            ok: true,
+            accepted: Some(true),
+            apns_unique_id: outcome.apns_unique_id,
+            transport: Some("apns".to_owned()),
+            event: Some(outcome.event),
+            cleared,
+            ..Default::default()
+        }
+    }
+
+    fn ok_warning(
+        transport: Option<&str>,
+        event: Option<&str>,
+        warning: impl Into<String>,
+        cleared: Option<bool>,
+    ) -> Self {
+        Self {
+            ok: true,
+            transport: transport.map(str::to_owned),
+            event: event.map(str::to_owned),
+            warning: Some(warning.into()),
+            cleared,
+            ..Default::default()
+        }
+    }
+
+    fn err(transport: Option<&str>, error: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            transport: transport.map(str::to_owned),
+            error: Some(error.into()),
+            ..Default::default()
+        }
+    }
+
+    fn cleared(transport: &str, event: &str) -> Self {
+        Self {
+            ok: true,
+            transport: Some(transport.to_owned()),
+            event: Some(event.to_owned()),
+            cleared: Some(true),
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Default)]
+struct DeviceTokens {
+    bundle_id: String,
+    environment: String,
+    start_token: String,
+    activity_token: String,
+    ended_token_hash: String,
+}
+
+impl DeviceTokens {
+    fn apply_refresh(&mut self, resp: &ProxyActivityTokensResponse) {
+        if !resp.environment.is_empty() {
+            self.environment = resp.environment.clone();
+        }
+        if !resp.bundle_id.is_empty() {
+            self.bundle_id = resp.bundle_id.clone();
+        }
+        if !resp.push_to_start_token.is_empty() {
+            self.start_token = resp.push_to_start_token.clone();
+        }
+        if !resp.activity_push_token.is_empty()
+            && (self.ended_token_hash.is_empty()
+                || self.ended_token_hash != token_hash_hex(&resp.activity_push_token))
+        {
+            self.activity_token = resp.activity_push_token.clone();
+        }
+    }
+
+    fn live_activity_token(&self) -> Option<&str> {
+        if self.activity_token.is_empty() {
+            return None;
+        }
+        if !self.ended_token_hash.is_empty()
+            && self.ended_token_hash == token_hash_hex(&self.activity_token)
+        {
+            return None;
+        }
+        Some(&self.activity_token)
+    }
+
+    fn mark_ended(&mut self, token: &str) {
+        self.ended_token_hash = token_hash_hex(token);
+        self.activity_token.clear();
+    }
+}
+
+#[derive(Default)]
+enum GoalDisplay {
+    #[default]
+    Idle,
+    WaitingForDevice {
+        goal: Option<String>,
+        started_at: Instant,
+        pending_goal: Option<String>,
+        pending_end: bool,
+        fallback_shown: bool,
+    },
+    LiveActivity {
+        goal: String,
+        started_at: Option<Instant>,
+    },
+    LocalNotification {
+        goal: String,
+    },
+}
+
+impl GoalDisplay {
+    fn is_idle(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
+
+    fn current_goal(&self) -> Option<&str> {
+        match self {
+            Self::Idle => None,
+            Self::WaitingForDevice { goal, .. } => goal.as_deref(),
+            Self::LiveActivity { goal, .. } | Self::LocalNotification { goal } => Some(goal),
+        }
+    }
+
+    fn has_apns_activity(&self) -> bool {
+        matches!(
+            self,
+            Self::WaitingForDevice { .. } | Self::LiveActivity { .. }
+        )
+    }
+
+    fn is_pending_end(&self) -> bool {
+        matches!(
+            self,
+            Self::WaitingForDevice {
+                pending_end: true,
+                ..
+            }
+        )
+    }
+
+    fn started_at(&self) -> Option<Instant> {
+        match self {
+            Self::WaitingForDevice { started_at, .. } => Some(*started_at),
+            Self::LiveActivity { started_at, .. } => *started_at,
+            Self::Idle | Self::LocalNotification { .. } => None,
+        }
+    }
+
+    fn needs_fast_token_poll(&self, has_live_token: bool) -> bool {
+        match self {
+            Self::WaitingForDevice {
+                pending_end,
+                pending_goal,
+                fallback_shown,
+                ..
+            } => {
+                (!has_live_token && !pending_end)
+                    || (has_live_token && (pending_goal.is_some() || *fallback_shown))
+            }
+            Self::Idle | Self::LiveActivity { .. } | Self::LocalNotification { .. } => false,
+        }
+    }
+
+    fn can_coalesce_apns(&self, goal: &str) -> bool {
+        match self {
+            Self::LiveActivity { goal: current, .. } => current == goal,
+            Self::WaitingForDevice {
+                goal: Some(current),
+                pending_end: false,
+                pending_goal: None,
+                fallback_shown: false,
+                ..
+            } => current == goal,
+            _ => false,
+        }
+    }
+
+    fn on_apns_started(&mut self, goal: String, now: Instant) {
+        *self = Self::WaitingForDevice {
+            goal: Some(goal),
+            started_at: now,
+            pending_goal: None,
+            pending_end: false,
+            fallback_shown: false,
+        };
+    }
+
+    fn on_apns_updated(&mut self, goal: String) {
+        let started_at = self.started_at();
+        *self = Self::LiveActivity { goal, started_at };
+    }
+
+    fn on_waiting_goal_set(&mut self, goal: String) {
+        if let Self::WaitingForDevice {
+            goal: current,
+            pending_goal,
+            pending_end,
+            ..
+        } = self
+        {
+            *current = Some(goal.clone());
+            if !*pending_end {
+                *pending_goal = Some(goal);
+            }
+        }
+    }
+
+    fn on_fallback_proxy_shown(&mut self, shown: bool) {
+        if let Self::WaitingForDevice { fallback_shown, .. } = self {
+            *fallback_shown = shown;
+        }
+    }
+
+    fn on_proxy_shown(&mut self, goal: String, has_live_token: bool) {
+        if let Some(started_at) = self
+            .started_at()
+            .or_else(|| has_live_token.then(Instant::now))
+        {
+            let pending_end = self.is_pending_end();
+            *self = Self::WaitingForDevice {
+                goal: Some(goal.clone()),
+                started_at,
+                pending_goal: (!pending_end).then_some(goal),
+                pending_end,
+                fallback_shown: true,
+            };
+        } else {
+            *self = Self::LocalNotification { goal };
+        }
+    }
+
+    fn on_clear_deferred(&mut self) {
+        let started_at = self.started_at().unwrap_or_else(Instant::now);
+        *self = Self::WaitingForDevice {
+            goal: None,
+            started_at,
+            pending_goal: None,
+            pending_end: true,
+            fallback_shown: false,
+        };
+    }
+
+    fn on_pending_end_finished(&mut self) {
+        match self {
+            Self::WaitingForDevice {
+                goal: Some(goal),
+                fallback_shown: true,
+                ..
+            } => {
+                *self = Self::LocalNotification { goal: goal.clone() };
+            }
+            _ => *self = Self::Idle,
+        }
+    }
+
+    fn on_cleared(&mut self) {
+        *self = Self::Idle;
+    }
+
+    fn clear_goal_only(&mut self) {
+        match self {
+            Self::WaitingForDevice { goal, .. } => {
+                *goal = None;
+            }
+            Self::LiveActivity { started_at, .. } => {
+                *self = Self::WaitingForDevice {
+                    goal: None,
+                    started_at: started_at.unwrap_or_else(Instant::now),
+                    pending_goal: None,
+                    pending_end: false,
+                    fallback_shown: false,
+                };
+            }
+            Self::LocalNotification { .. } | Self::Idle => {
+                *self = Self::Idle;
+            }
+        }
+    }
 }
 
 #[derive(Default)]
 struct GoalWorkerState {
     desired: Option<(DesiredAction, u64)>,
-    last_sent_goal: Option<String>,
+    display: GoalDisplay,
+    tokens: DeviceTokens,
     last_sent_at: Option<Instant>,
-    last_start_at: Option<Instant>,
-    active_transport: Option<ActiveTransport>,
-    active_bundle_id: String,
-    cached_start_token: String,
-    cached_activity_token: String,
-    cached_environment: String,
-    ended_token_hash: String,
-    pending_end: bool,
-    fallback_proxy_shown: bool,
-    pending_goal_for_late_token: Option<String>,
     disconnected_since: Option<Instant>,
     in_flight_set: bool,
     last_outcome: Option<GoalDaemonReply>,
@@ -91,9 +380,20 @@ struct GoalWorkerState {
     shutting_down: bool,
 }
 
+impl GoalWorkerState {
+    fn has_active_session(&self) -> bool {
+        !self.display.is_idle() || self.tokens.live_activity_token().is_some()
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum DesiredAction {
     Set(String),
+    Clear,
+}
+
+enum DeliveryOp<'a> {
+    Set(&'a str),
     Clear,
 }
 
@@ -180,17 +480,7 @@ impl GoalDaemon {
         let target_gen = {
             let mut st = self.state.lock().await;
             if st.shutting_down && matches!(action, DesiredAction::Set(_)) {
-                return GoalDaemonReply {
-                    ok: false,
-                    accepted: None,
-                    apns_unique_id: None,
-                    queued: false,
-                    transport: None,
-                    event: None,
-                    warning: None,
-                    error: Some("shutting_down".to_owned()),
-                    cleared: None,
-                };
+                return GoalDaemonReply::err(None, "shutting_down");
             }
             st.generation += 1;
             let g = st.generation;
@@ -199,50 +489,34 @@ impl GoalDaemon {
         };
         self.wake.notify_one();
         if !wait {
-            return GoalDaemonReply {
-                ok: true,
-                accepted: None,
-                apns_unique_id: None,
-                queued: true,
-                transport: None,
-                event: None,
-                warning: None,
-                error: None,
-                cleared: None,
-            };
+            return GoalDaemonReply::queued();
         }
+        self.wait_for_generation(target_gen)
+            .await
+            .unwrap_or_else(|| GoalDaemonReply {
+                ok: true,
+                queued: true,
+                warning: Some("goal_delivery_timed_out".to_owned()),
+                ..Default::default()
+            })
+    }
+
+    async fn wait_for_generation(&self, target_gen: u64) -> Option<GoalDaemonReply> {
         let deadline = Instant::now() + DAEMON_WAIT_TIMEOUT;
         loop {
             let notified = self.done.notified();
             {
                 let st = self.state.lock().await;
                 if st.completed_generation >= target_gen {
-                    return st.last_outcome.clone().unwrap_or(GoalDaemonReply {
+                    return Some(st.last_outcome.clone().unwrap_or(GoalDaemonReply {
                         ok: true,
-                        accepted: None,
-                        apns_unique_id: None,
-                        queued: false,
-                        transport: None,
-                        event: None,
-                        warning: None,
-                        error: None,
-                        cleared: None,
-                    });
+                        ..Default::default()
+                    }));
                 }
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return GoalDaemonReply {
-                    ok: true,
-                    accepted: None,
-                    apns_unique_id: None,
-                    queued: true,
-                    transport: None,
-                    event: None,
-                    warning: Some("goal_delivery_timed_out".to_owned()),
-                    error: None,
-                    cleared: None,
-                };
+                return None;
             }
             let _ = tokio::time::timeout(remaining, notified).await;
         }
@@ -253,10 +527,7 @@ impl GoalDaemon {
             let mut st = self.state.lock().await;
             st.shutting_down = true;
             let needs_clear = st.in_flight_set
-                || st.last_sent_goal.is_some()
-                || st.last_start_at.is_some()
-                || st.pending_end
-                || !st.cached_activity_token.is_empty()
+                || st.has_active_session()
                 || matches!(st.desired, Some((DesiredAction::Set(_), _)));
             if needs_clear {
                 st.generation += 1;
@@ -268,51 +539,31 @@ impl GoalDaemon {
             }
         };
         self.wake.notify_one();
-        let Some(target_gen) = target_gen else {
-            return;
-        };
-        let deadline = Instant::now() + DAEMON_WAIT_TIMEOUT;
-        loop {
-            let notified = self.done.notified();
-            {
-                let st = self.state.lock().await;
-                if st.completed_generation >= target_gen {
-                    return;
-                }
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return;
-            }
-            let _ = tokio::time::timeout(remaining, notified).await;
+        if let Some(target_gen) = target_gen {
+            let _ = self.wait_for_generation(target_gen).await;
         }
     }
 
     async fn worker_loop(self: Arc<Self>) {
         loop {
-            let (next_item, shutting_down, monitor_active, waiting_for_token) = {
+            let (next_item, shutting_down, monitor_active, fast_poll) = {
                 let mut st = self.state.lock().await;
                 let item = st.desired.take();
                 if matches!(item, Some((DesiredAction::Set(_), _))) {
                     st.in_flight_set = true;
                 }
-                let active = st.pending_end
-                    || st.last_start_at.is_some()
-                    || !st.cached_activity_token.is_empty()
-                    || st.last_sent_goal.is_some();
-                let waiting_tok = (st.last_start_at.is_some()
-                    && st.cached_activity_token.is_empty()
-                    && !st.pending_end)
-                    || (!st.cached_activity_token.is_empty()
-                        && (st.pending_goal_for_late_token.is_some() || st.fallback_proxy_shown));
-                (item, st.shutting_down, active, waiting_tok)
+                let active = st.has_active_session();
+                let fast = st
+                    .display
+                    .needs_fast_token_poll(st.tokens.live_activity_token().is_some());
+                (item, st.shutting_down, active, fast)
             };
             let Some((action, mut generation)) = next_item else {
                 if shutting_down {
                     return;
                 }
                 if monitor_active {
-                    let poll_interval = if waiting_for_token {
+                    let interval = if fast_poll {
                         self.health_poll_interval.min(TOKEN_WAIT_POLL_INTERVAL)
                     } else {
                         self.health_poll_interval
@@ -320,7 +571,7 @@ impl GoalDaemon {
                     let notified = self.wake.notified();
                     tokio::select! {
                         _ = notified => {}
-                        _ = tokio::time::sleep(poll_interval) => {
+                        _ = tokio::time::sleep(interval) => {
                             self.poll_background_health().await;
                         }
                     }
@@ -331,7 +582,7 @@ impl GoalDaemon {
             };
             let reply = match action {
                 DesiredAction::Set(goal) => self.process_set(goal, &mut generation).await,
-                DesiredAction::Clear => self.process_clear().await,
+                DesiredAction::Clear => self.deliver(DeliveryOp::Clear).await,
             };
             let should_exit = {
                 let mut st = self.state.lock().await;
@@ -347,221 +598,36 @@ impl GoalDaemon {
         }
     }
 
-    async fn poll_background_health(&self) {
-        let (pending_end, has_apns_activity, has_goal) = {
-            let st = self.state.lock().await;
-            if st.desired.is_some() || st.shutting_down {
-                return;
-            }
-            (
-                st.pending_end,
-                st.last_start_at.is_some() || !st.cached_activity_token.is_empty(),
-                st.last_sent_goal.is_some(),
-            )
+    async fn send_proxy(&self, goal: Option<&str>) -> Result<ProxyGoalResponse, String> {
+        let payload = match goal {
+            Some(text) => ProxyGoalPayload {
+                goal: text.to_owned(),
+                clear: false,
+            },
+            None => ProxyGoalPayload {
+                goal: String::new(),
+                clear: true,
+            },
         };
-        if pending_end {
-            if !has_goal {
-                let _ = self.process_clear().await;
-                return;
-            }
-            if let Some(apns) = self.apns.as_deref()
-                && let Some(resp) = self.refresh_tokens().await
-                && resp.error.is_none()
-                && !resp.activity_push_token.is_empty()
-            {
-                let (env, bundle_id, already_ended) = {
-                    let st = self.state.lock().await;
-                    (
-                        st.cached_environment.clone(),
-                        st.active_bundle_id.clone(),
-                        !st.ended_token_hash.is_empty()
-                            && st.ended_token_hash == token_hash_hex(&resp.activity_push_token),
-                    )
-                };
-                if !already_ended
-                    && apns.verify_device_environment(&env).is_ok()
-                    && matches!(
-                        apns.send_live_activity(
-                            &resp.activity_push_token,
-                            &bundle_id,
-                            LiveActivityEventKind::End,
-                            "완료",
-                            "집 에이전트",
-                        )
-                        .await,
-                        Ok(_) | Err(ApnsError::Rejected { status: 410, .. })
-                    )
-                {
-                    let mut st = self.state.lock().await;
-                    st.ended_token_hash = token_hash_hex(&resp.activity_push_token);
-                    st.cached_activity_token.clear();
-                    st.pending_end = false;
-                    st.last_start_at = None;
-                }
-            }
-            return;
-        }
-        if !has_apns_activity && !has_goal {
-            return;
-        }
-        match fetch_proxy_activity_tokens(&self.proxy_addr, &self.proxy_token).await {
-            Ok(resp) => {
-                if resp.call_active || resp.error.as_deref() == Some("control_paused") {
-                    let mut st = self.state.lock().await;
-                    st.disconnected_since = None;
-                    st.last_sent_goal = None;
-                    drop(st);
-                    if has_apns_activity {
-                        let _ = self.process_clear().await;
-                    }
-                    return;
-                }
-                let disconnected = resp.error.is_some();
-                if disconnected {
-                    let expired = {
-                        let mut st = self.state.lock().await;
-                        let since = *st.disconnected_since.get_or_insert_with(Instant::now);
-                        since.elapsed() >= self.disconnect_grace
-                    };
-                    if expired {
-                        let mut st = self.state.lock().await;
-                        st.disconnected_since = None;
-                        st.last_sent_goal = None;
-                        drop(st);
-                        if has_apns_activity {
-                            let _ = self.process_clear().await;
-                        }
-                    }
-                } else {
-                    let (late_clear_only, late_update, fallback_goal) = {
-                        let mut st = self.state.lock().await;
-                        st.disconnected_since = None;
-                        if !resp.activity_push_token.is_empty()
-                            && (st.ended_token_hash.is_empty()
-                                || st.ended_token_hash != token_hash_hex(&resp.activity_push_token))
-                        {
-                            st.cached_activity_token = resp.activity_push_token;
-                        }
-                        if !resp.bundle_id.is_empty() {
-                            st.active_bundle_id = resp.bundle_id;
-                        }
-                        if !resp.environment.is_empty() {
-                            st.cached_environment = resp.environment;
-                        }
-                        let has_token = !st.cached_activity_token.is_empty();
-                        let update_target = if has_token {
-                            st.pending_goal_for_late_token.clone().map(|goal| {
-                                (
-                                    st.cached_activity_token.clone(),
-                                    st.active_bundle_id.clone(),
-                                    st.cached_environment.clone(),
-                                    goal,
-                                )
-                            })
-                        } else {
-                            None
-                        };
-                        let clear_only =
-                            has_token && update_target.is_none() && st.fallback_proxy_shown;
-                        let needs_fallback = !has_token
-                            && !st.fallback_proxy_shown
-                            && st
-                                .last_start_at
-                                .is_some_and(|t| t.elapsed() >= self.token_fallback_timeout);
-                        let fb = if needs_fallback {
-                            st.last_sent_goal.clone()
-                        } else {
-                            None
-                        };
-                        (clear_only, update_target, fb)
-                    };
-                    if let (Some(apns), Some((act_tok, bundle_id, env, goal))) =
-                        (self.apns.as_deref(), late_update)
-                    {
-                        if apns.verify_device_environment(&env).is_ok()
-                            && apns
-                                .send_live_activity(
-                                    &act_tok,
-                                    &bundle_id,
-                                    LiveActivityEventKind::Update,
-                                    &goal,
-                                    "집 에이전트",
-                                )
-                                .await
-                                .is_ok()
-                        {
-                            let should_clear_proxy = {
-                                let mut st = self.state.lock().await;
-                                st.last_sent_goal = Some(goal.clone());
-                                st.last_sent_at = Some(Instant::now());
-                                st.active_transport = Some(ActiveTransport::Apns);
-                                if st.pending_goal_for_late_token.as_deref() == Some(goal.as_str())
-                                {
-                                    st.pending_goal_for_late_token = None;
-                                }
-                                let had_fb = st.fallback_proxy_shown;
-                                st.fallback_proxy_shown = false;
-                                had_fb
-                            };
-                            if should_clear_proxy {
-                                let _ = send_proxy_goal(
-                                    &self.proxy_addr,
-                                    &self.proxy_token,
-                                    &ProxyGoalPayload {
-                                        goal: String::new(),
-                                        clear: true,
-                                    },
-                                )
-                                .await;
-                            }
-                        }
-                    } else if late_clear_only
-                        && send_proxy_goal(
-                            &self.proxy_addr,
-                            &self.proxy_token,
-                            &ProxyGoalPayload {
-                                goal: String::new(),
-                                clear: true,
-                            },
-                        )
-                        .await
-                        .is_ok()
-                    {
-                        let mut st = self.state.lock().await;
-                        st.fallback_proxy_shown = false;
-                    }
-                    if let Some(goal) = fallback_goal
-                        && let Ok(proxy_resp) = send_proxy_goal(
-                            &self.proxy_addr,
-                            &self.proxy_token,
-                            &ProxyGoalPayload { goal, clear: false },
-                        )
-                        .await
-                        && proxy_resp.ok
-                        && proxy_resp.suppressed.is_none()
-                    {
-                        let mut st = self.state.lock().await;
-                        st.fallback_proxy_shown = true;
-                    }
-                }
-            }
-            Err(_) => {
-                let expired = {
-                    let mut st = self.state.lock().await;
-                    let since = *st.disconnected_since.get_or_insert_with(Instant::now);
-                    since.elapsed() >= self.disconnect_grace
-                };
-                if expired {
-                    let mut st = self.state.lock().await;
-                    st.disconnected_since = None;
-                    st.last_sent_goal = None;
-                    drop(st);
-                    if has_apns_activity {
-                        let _ = self.process_clear().await;
-                    }
-                }
-            }
-        }
+        send_proxy_goal(&self.proxy_addr, &self.proxy_token, &payload)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn try_end_apns(
+        &self,
+        apns: &ApnsClient,
+        token: &str,
+        bundle_id: &str,
+    ) -> Result<ApnsSendOutcome, ApnsError> {
+        apns.send_live_activity(
+            token,
+            bundle_id,
+            LiveActivityEventKind::End,
+            APNS_END_GOAL,
+            APNS_AGENT_TITLE,
+        )
+        .await
     }
 
     async fn refresh_tokens(&self) -> Option<ProxyActivityTokensResponse> {
@@ -571,21 +637,7 @@ impl GoalDaemon {
         if resp.error.is_none() {
             let mut st = self.state.lock().await;
             st.disconnected_since = None;
-            if !resp.environment.is_empty() {
-                st.cached_environment = resp.environment.clone();
-            }
-            if !resp.bundle_id.is_empty() {
-                st.active_bundle_id = resp.bundle_id.clone();
-            }
-            if !resp.push_to_start_token.is_empty() {
-                st.cached_start_token = resp.push_to_start_token.clone();
-            }
-            if !resp.activity_push_token.is_empty()
-                && (st.ended_token_hash.is_empty()
-                    || st.ended_token_hash != token_hash_hex(&resp.activity_push_token))
-            {
-                st.cached_activity_token = resp.activity_push_token.clone();
-            }
+            st.tokens.apply_refresh(&resp);
         }
         Some(resp)
     }
@@ -595,14 +647,8 @@ impl GoalDaemon {
             tokio::time::sleep(TOKEN_POLL_INTERVAL).await;
             let _ = self.refresh_tokens().await;
             let st = self.state.lock().await;
-            if !st.cached_activity_token.is_empty()
-                && (st.ended_token_hash.is_empty()
-                    || st.ended_token_hash != token_hash_hex(&st.cached_activity_token))
-            {
-                return Some((
-                    st.active_bundle_id.clone(),
-                    st.cached_activity_token.clone(),
-                ));
+            if let Some(tok) = st.tokens.live_activity_token() {
+                return Some((st.tokens.bundle_id.clone(), tok.to_owned()));
             }
         }
         None
@@ -629,35 +675,225 @@ impl GoalDaemon {
         }
     }
 
-    async fn process_set(&self, mut goal: String, generation: &mut u64) -> GoalDaemonReply {
-        let (can_coalesce_now, wait_for) = {
-            let st = self.state.lock().await;
-            let apns_active = st.active_transport == Some(ActiveTransport::Apns)
-                && (st.last_start_at.is_some() || !st.cached_activity_token.is_empty())
-                && !st.pending_end
-                && st.pending_goal_for_late_token.is_none();
-            let same_goal = apns_active && st.last_sent_goal.as_deref() == Some(goal.as_str());
-            let delay = if st.last_start_at.is_some() || !st.cached_activity_token.is_empty() {
-                st.last_sent_at
-                    .map(|t| self.min_update_interval.saturating_sub(t.elapsed()))
-                    .unwrap_or(Duration::ZERO)
-            } else {
-                Duration::ZERO
-            };
-            (same_goal, delay)
+    async fn handle_disconnect_tick(&self, has_apns_activity: bool) {
+        let expired = {
+            let mut st = self.state.lock().await;
+            let since = *st.disconnected_since.get_or_insert_with(Instant::now);
+            since.elapsed() >= self.disconnect_grace
         };
-        if can_coalesce_now {
-            return GoalDaemonReply {
-                ok: true,
-                accepted: None,
-                apns_unique_id: None,
-                queued: false,
-                transport: Some("apns".to_owned()),
-                event: Some("coalesced".to_owned()),
-                warning: None,
-                error: None,
-                cleared: None,
-            };
+        if expired {
+            {
+                let mut st = self.state.lock().await;
+                st.disconnected_since = None;
+                st.display.clear_goal_only();
+            }
+            if has_apns_activity {
+                let _ = self.deliver(DeliveryOp::Clear).await;
+            }
+        }
+    }
+
+    async fn flush_pending_end(&self, apns: &ApnsClient) -> bool {
+        let target = {
+            let st = self.state.lock().await;
+            if !st.display.is_pending_end() {
+                return false;
+            }
+            st.tokens.live_activity_token().map(|tok| {
+                (
+                    tok.to_owned(),
+                    st.tokens.bundle_id.clone(),
+                    st.tokens.environment.clone(),
+                )
+            })
+        };
+        let Some((tok, bundle_id, env)) = target else {
+            return false;
+        };
+        if apns.verify_device_environment(&env).is_err() {
+            return false;
+        }
+        if matches!(
+            self.try_end_apns(apns, &tok, &bundle_id).await,
+            Ok(_) | Err(ApnsError::Rejected { status: 410, .. })
+        ) {
+            let mut st = self.state.lock().await;
+            st.tokens.mark_ended(&tok);
+            st.display.on_pending_end_finished();
+            return true;
+        }
+        false
+    }
+
+    async fn send_apns_update(
+        &self,
+        apns: &ApnsClient,
+        token: &str,
+        bundle_id: &str,
+        goal: &str,
+        always_clear_proxy: bool,
+    ) -> Result<ApnsSendOutcome, ApnsError> {
+        let outcome = apns
+            .send_live_activity(
+                token,
+                bundle_id,
+                LiveActivityEventKind::Update,
+                goal,
+                APNS_AGENT_TITLE,
+            )
+            .await?;
+        let should_clear_proxy = {
+            let mut st = self.state.lock().await;
+            let had_fb = matches!(
+                st.display,
+                GoalDisplay::WaitingForDevice {
+                    fallback_shown: true,
+                    ..
+                } | GoalDisplay::LocalNotification { .. }
+            );
+            st.tokens.ended_token_hash.clear();
+            st.display.on_apns_updated(goal.to_owned());
+            st.last_sent_at = Some(Instant::now());
+            always_clear_proxy || had_fb
+        };
+        if should_clear_proxy {
+            let _ = self.send_proxy(None).await;
+        }
+        Ok(outcome)
+    }
+
+    async fn poll_background_health(&self) {
+        let (pending_end, has_apns_activity, has_goal) = {
+            let st = self.state.lock().await;
+            if st.desired.is_some() || st.shutting_down {
+                return;
+            }
+            (
+                st.display.is_pending_end(),
+                st.display.has_apns_activity() || st.tokens.live_activity_token().is_some(),
+                st.display.current_goal().is_some(),
+            )
+        };
+        if pending_end {
+            if !has_goal {
+                let _ = self.deliver(DeliveryOp::Clear).await;
+            } else if let Some(apns) = self.apns.as_deref()
+                && self
+                    .refresh_tokens()
+                    .await
+                    .is_some_and(|r| r.error.is_none())
+            {
+                let _ = self.flush_pending_end(apns).await;
+            }
+            return;
+        }
+        if !has_apns_activity && !has_goal {
+            return;
+        }
+        match fetch_proxy_activity_tokens(&self.proxy_addr, &self.proxy_token).await {
+            Ok(resp) if resp.call_active || resp.error.as_deref() == Some("control_paused") => {
+                {
+                    let mut st = self.state.lock().await;
+                    st.disconnected_since = None;
+                    st.display.clear_goal_only();
+                }
+                if has_apns_activity {
+                    let _ = self.deliver(DeliveryOp::Clear).await;
+                }
+            }
+            Ok(resp) if resp.error.is_some() => {
+                self.handle_disconnect_tick(has_apns_activity).await
+            }
+            Err(_) => self.handle_disconnect_tick(has_apns_activity).await,
+            Ok(resp) => {
+                let (late_clear_only, late_update, fallback_goal) = {
+                    let mut st = self.state.lock().await;
+                    st.disconnected_since = None;
+                    st.tokens.apply_refresh(&resp);
+                    let live_tok = st.tokens.live_activity_token().map(str::to_owned);
+                    let update_target = match (&live_tok, &st.display) {
+                        (
+                            Some(tok),
+                            GoalDisplay::WaitingForDevice {
+                                pending_goal: Some(goal),
+                                ..
+                            },
+                        ) => Some((
+                            tok.clone(),
+                            st.tokens.bundle_id.clone(),
+                            st.tokens.environment.clone(),
+                            goal.clone(),
+                        )),
+                        _ => None,
+                    };
+                    let clear_only = live_tok.is_some()
+                        && update_target.is_none()
+                        && matches!(
+                            st.display,
+                            GoalDisplay::WaitingForDevice {
+                                fallback_shown: true,
+                                ..
+                            }
+                        );
+                    let fb = match &st.display {
+                        GoalDisplay::WaitingForDevice {
+                            goal: Some(goal),
+                            started_at,
+                            fallback_shown: false,
+                            ..
+                        } if live_tok.is_none()
+                            && started_at.elapsed() >= self.token_fallback_timeout =>
+                        {
+                            Some(goal.clone())
+                        }
+                        _ => None,
+                    };
+                    (clear_only, update_target, fb)
+                };
+                if let (Some(apns), Some((act_tok, bundle_id, env, goal))) =
+                    (self.apns.as_deref(), late_update)
+                    && apns.verify_device_environment(&env).is_ok()
+                {
+                    let _ = self
+                        .send_apns_update(apns, &act_tok, &bundle_id, &goal, false)
+                        .await;
+                } else if late_clear_only && self.send_proxy(None).await.is_ok() {
+                    self.state
+                        .lock()
+                        .await
+                        .display
+                        .on_fallback_proxy_shown(false);
+                }
+                if let Some(goal) = fallback_goal
+                    && let Ok(proxy_resp) = self.send_proxy(Some(&goal)).await
+                    && proxy_resp.ok
+                    && proxy_resp.suppressed.is_none()
+                {
+                    self.state
+                        .lock()
+                        .await
+                        .display
+                        .on_fallback_proxy_shown(true);
+                }
+            }
+        }
+    }
+
+    async fn process_set(&self, mut goal: String, generation: &mut u64) -> GoalDaemonReply {
+        let (coalesced, wait_for) = {
+            let st = self.state.lock().await;
+            let delay =
+                if st.display.has_apns_activity() || st.tokens.live_activity_token().is_some() {
+                    st.last_sent_at
+                        .map(|t| self.min_update_interval.saturating_sub(t.elapsed()))
+                        .unwrap_or(Duration::ZERO)
+                } else {
+                    Duration::ZERO
+                };
+            (st.display.can_coalesce_apns(&goal), delay)
+        };
+        if coalesced {
+            return GoalDaemonReply::ok_event(Some("apns"), "coalesced");
         }
         if !wait_for.is_zero() {
             self.wait_for_coalesce_window(wait_for).await;
@@ -668,574 +904,270 @@ impl GoalDaemon {
             if let Some((next_action, next_gen)) = next_after_wait {
                 *generation = (*generation).max(next_gen);
                 match next_action {
-                    DesiredAction::Clear => {
-                        return self.process_clear().await;
-                    }
-                    DesiredAction::Set(newer) => {
-                        goal = newer;
-                    }
+                    DesiredAction::Clear => return self.deliver(DeliveryOp::Clear).await,
+                    DesiredAction::Set(newer) => goal = newer,
                 }
             }
-            let same_after_wait = {
-                let st = self.state.lock().await;
-                st.active_transport == Some(ActiveTransport::Apns)
-                    && (st.last_start_at.is_some() || !st.cached_activity_token.is_empty())
-                    && !st.pending_end
-                    && st.pending_goal_for_late_token.is_none()
-                    && st.last_sent_goal.as_deref() == Some(goal.as_str())
-            };
-            if same_after_wait {
-                return GoalDaemonReply {
-                    ok: true,
-                    accepted: None,
-                    apns_unique_id: None,
-                    queued: false,
-                    transport: Some("apns".to_owned()),
-                    event: Some("coalesced".to_owned()),
-                    warning: None,
-                    error: None,
-                    cleared: None,
-                };
+            if self.state.lock().await.display.can_coalesce_apns(&goal) {
+                return GoalDaemonReply::ok_event(Some("apns"), "coalesced");
             }
         }
+        self.deliver(DeliveryOp::Set(&goal)).await
+    }
 
-        if let Some(apns) = self.apns.as_deref() {
-            let refreshed = self.refresh_tokens().await;
-            if let Some(ref tok_resp) = refreshed {
-                if let Some(ref err) = tok_resp.error {
-                    let mut st = self.state.lock().await;
-                    st.last_sent_goal = None;
-                    return GoalDaemonReply {
-                        ok: false,
-                        accepted: None,
-                        apns_unique_id: None,
-                        queued: false,
-                        transport: Some("apns".to_owned()),
-                        event: None,
-                        warning: None,
-                        error: Some(err.clone()),
-                        cleared: None,
-                    };
+    async fn deliver(&self, op: DeliveryOp<'_>) -> GoalDaemonReply {
+        match op {
+            DeliveryOp::Set(goal) => {
+                if let Some(reply) = self.try_apns_set(goal).await {
+                    return reply;
                 }
-                if tok_resp.call_active {
-                    let mut st = self.state.lock().await;
-                    st.last_sent_goal = None;
-                    return GoalDaemonReply {
-                        ok: true,
-                        accepted: None,
-                        apns_unique_id: None,
-                        queued: false,
-                        transport: Some("apns".to_owned()),
-                        event: Some("suppressed:call_active".to_owned()),
-                        warning: None,
-                        error: None,
-                        cleared: None,
-                    };
-                }
+                self.deliver_proxy_set(goal).await
             }
-
-            let (
-                env,
-                bundle_id,
-                start_tok,
-                mut act_tok,
-                pending_end,
-                mut recent_start,
-                mut active_start,
-            ) = {
-                let st = self.state.lock().await;
-                let act = if !st.cached_activity_token.is_empty()
-                    && (st.ended_token_hash.is_empty()
-                        || st.ended_token_hash != token_hash_hex(&st.cached_activity_token))
-                {
-                    st.cached_activity_token.clone()
-                } else {
-                    String::new()
-                };
-                let recent = st
-                    .last_start_at
-                    .is_some_and(|t| t.elapsed() < Duration::from_millis(APNS_START_COOLDOWN_MS));
-                let active_unended = st
-                    .last_start_at
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(APNS_STALE_AFTER_SECS));
-                (
-                    st.cached_environment.clone(),
-                    st.active_bundle_id.clone(),
-                    st.cached_start_token.clone(),
-                    act,
-                    st.pending_end,
-                    recent,
-                    active_unended,
-                )
-            };
-
-            if apns.verify_device_environment(&env).is_ok() {
-                if pending_end
-                    && !act_tok.is_empty()
-                    && matches!(
-                        apns.send_live_activity(
-                            &act_tok,
-                            &bundle_id,
-                            LiveActivityEventKind::End,
-                            "완료",
-                            "집 에이전트",
-                        )
-                        .await,
-                        Ok(_) | Err(ApnsError::Rejected { status: 410, .. })
-                    )
-                {
-                    let mut st = self.state.lock().await;
-                    st.ended_token_hash = token_hash_hex(&act_tok);
-                    st.cached_activity_token.clear();
-                    st.pending_end = false;
-                    st.last_start_at = None;
-                    act_tok.clear();
-                    recent_start = false;
-                    active_start = false;
+            DeliveryOp::Clear => {
+                let proxy_res = self.send_proxy(None).await;
+                if let Some(reply) = self.try_apns_clear().await {
+                    return reply;
                 }
-                if act_tok.is_empty()
-                    && recent_start
-                    && let Some((_, fresh)) = self.poll_activity_token(4).await
-                {
-                    act_tok = fresh;
-                }
-                if !act_tok.is_empty() {
-                    match apns
-                        .send_live_activity(
-                            &act_tok,
-                            &bundle_id,
-                            LiveActivityEventKind::Update,
-                            &goal,
-                            "집 에이전트",
-                        )
-                        .await
-                    {
-                        Ok(outcome) => {
-                            let mut st = self.state.lock().await;
-                            st.last_sent_goal = Some(goal);
-                            st.last_sent_at = Some(Instant::now());
-                            st.active_transport = Some(ActiveTransport::Apns);
-                            st.ended_token_hash.clear();
-                            st.pending_end = false;
-                            st.fallback_proxy_shown = false;
-                            st.pending_goal_for_late_token = None;
-                            drop(st);
-                            let _ = send_proxy_goal(
-                                &self.proxy_addr,
-                                &self.proxy_token,
-                                &ProxyGoalPayload {
-                                    goal: String::new(),
-                                    clear: true,
-                                },
-                            )
-                            .await;
-                            return GoalDaemonReply {
-                                ok: true,
-                                queued: false,
-                                accepted: Some(true),
-                                apns_unique_id: outcome.apns_unique_id,
-                                transport: Some("apns".to_owned()),
-                                event: Some(outcome.event),
-                                warning: None,
-                                error: None,
-                                cleared: None,
-                            };
-                        }
-                        Err(ApnsError::Rejected { status: 410, .. }) if !start_tok.is_empty() => {
-                            let mut st = self.state.lock().await;
-                            st.ended_token_hash = token_hash_hex(&act_tok);
-                            st.cached_activity_token.clear();
-                            drop(st);
-                            if let Ok(outcome) = apns
-                                .send_live_activity(
-                                    &start_tok,
-                                    &bundle_id,
-                                    LiveActivityEventKind::Start,
-                                    &goal,
-                                    "집 에이전트",
-                                )
-                                .await
-                            {
-                                let mut st = self.state.lock().await;
-                                st.last_sent_goal = Some(goal);
-                                st.last_sent_at = Some(Instant::now());
-                                st.last_start_at = Some(Instant::now());
-                                st.active_transport = Some(ActiveTransport::Apns);
-                                st.pending_end = false;
-                                st.fallback_proxy_shown = false;
-                                st.pending_goal_for_late_token = None;
-                                drop(st);
-                                let _ = send_proxy_goal(
-                                    &self.proxy_addr,
-                                    &self.proxy_token,
-                                    &ProxyGoalPayload {
-                                        goal: String::new(),
-                                        clear: true,
-                                    },
-                                )
-                                .await;
-                                return GoalDaemonReply {
-                                    ok: true,
-                                    queued: false,
-                                    accepted: Some(true),
-                                    apns_unique_id: outcome.apns_unique_id,
-                                    transport: Some("apns".to_owned()),
-                                    event: Some(outcome.event),
-                                    warning: None,
-                                    error: None,
-                                    cleared: None,
-                                };
-                            }
-                        }
-                        Err(_) => {}
-                    }
-                } else if active_start {
-                    let should_fallback_now = {
-                        let mut st = self.state.lock().await;
-                        st.last_sent_goal = Some(goal.clone());
-                        st.last_sent_at = Some(Instant::now());
-                        if !st.pending_end {
-                            st.pending_goal_for_late_token = Some(goal.clone());
-                        }
-                        st.pending_end
-                            || st.fallback_proxy_shown
-                            || st
-                                .last_start_at
-                                .is_some_and(|t| t.elapsed() >= self.token_fallback_timeout)
-                    };
-                    if should_fallback_now
-                        && let Ok(resp) = send_proxy_goal(
-                            &self.proxy_addr,
-                            &self.proxy_token,
-                            &ProxyGoalPayload {
-                                goal: goal.clone(),
-                                clear: false,
-                            },
-                        )
-                        .await
-                        && resp.ok
-                    {
-                        let mut st = self.state.lock().await;
-                        st.fallback_proxy_shown = resp.suppressed.is_none();
-                        return GoalDaemonReply {
-                            ok: true,
-                            accepted: None,
-                            apns_unique_id: None,
-                            queued: false,
-                            transport: Some("proxy".to_owned()),
-                            event: Some("fallback".to_owned()),
-                            warning: Some("activity_token_timeout_fallback".to_owned()),
-                            error: None,
-                            cleared: None,
-                        };
-                    }
-                    return GoalDaemonReply {
-                        ok: true,
-                        accepted: None,
-                        apns_unique_id: None,
-                        queued: false,
-                        transport: Some("apns".to_owned()),
-                        event: Some("waiting_activity_token".to_owned()),
-                        warning: Some("activity_token_not_ready".to_owned()),
-                        error: None,
-                        cleared: None,
-                    };
-                } else if !start_tok.is_empty()
-                    && !recent_start
-                    && let Ok(outcome) = apns
-                        .send_live_activity(
-                            &start_tok,
-                            &bundle_id,
-                            LiveActivityEventKind::Start,
-                            &goal,
-                            "집 에이전트",
-                        )
-                        .await
-                {
-                    let mut st = self.state.lock().await;
-                    st.last_sent_goal = Some(goal);
-                    st.last_sent_at = Some(Instant::now());
-                    st.last_start_at = Some(Instant::now());
-                    st.active_transport = Some(ActiveTransport::Apns);
-                    st.pending_end = false;
-                    st.fallback_proxy_shown = false;
-                    st.pending_goal_for_late_token = None;
-                    drop(st);
-                    let _ = send_proxy_goal(
-                        &self.proxy_addr,
-                        &self.proxy_token,
-                        &ProxyGoalPayload {
-                            goal: String::new(),
-                            clear: true,
-                        },
-                    )
-                    .await;
-                    return GoalDaemonReply {
-                        ok: true,
-                        queued: false,
-                        accepted: Some(true),
-                        apns_unique_id: outcome.apns_unique_id,
-                        transport: Some("apns".to_owned()),
-                        event: Some(outcome.event),
-                        warning: None,
-                        error: None,
-                        cleared: None,
-                    };
-                }
-            }
-        }
-
-        match send_proxy_goal(
-            &self.proxy_addr,
-            &self.proxy_token,
-            &ProxyGoalPayload {
-                goal: goal.clone(),
-                clear: false,
-            },
-        )
-        .await
-        {
-            Ok(resp) if resp.ok => {
-                let mut st = self.state.lock().await;
-                if resp.suppressed.is_some() {
-                    st.last_sent_goal = None;
-                    st.active_transport = None;
-                    st.fallback_proxy_shown = false;
-                    st.pending_goal_for_late_token = None;
-                } else {
-                    let has_apns_activity =
-                        !st.cached_activity_token.is_empty() || st.last_start_at.is_some();
-                    st.last_sent_goal = Some(goal.clone());
-                    st.last_sent_at = Some(Instant::now());
-                    st.active_transport = Some(ActiveTransport::Proxy);
-                    if has_apns_activity {
-                        st.fallback_proxy_shown = true;
-                        st.pending_goal_for_late_token = Some(goal);
-                    } else {
-                        st.fallback_proxy_shown = false;
-                        st.pending_goal_for_late_token = None;
-                    }
-                }
-                GoalDaemonReply {
-                    ok: true,
-                    accepted: None,
-                    apns_unique_id: None,
-                    queued: false,
-                    transport: Some("proxy".to_owned()),
-                    event: Some(if resp.suppressed.is_some() {
-                        format!("suppressed:{}", resp.suppressed.as_deref().unwrap_or(""))
-                    } else if resp.updated {
-                        "update".to_owned()
-                    } else {
-                        "set".to_owned()
-                    }),
-                    warning: resp.suppressed,
-                    error: None,
-                    cleared: None,
-                }
-            }
-            Ok(resp) => {
-                let mut st = self.state.lock().await;
-                st.last_sent_goal = None;
-                GoalDaemonReply {
-                    ok: false,
-                    accepted: None,
-                    apns_unique_id: None,
-                    queued: false,
-                    transport: Some("proxy".to_owned()),
-                    event: None,
-                    warning: None,
-                    error: resp.error,
-                    cleared: None,
-                }
-            }
-            Err(err) => {
-                let mut st = self.state.lock().await;
-                st.last_sent_goal = None;
-                GoalDaemonReply {
-                    ok: false,
-                    accepted: None,
-                    apns_unique_id: None,
-                    queued: false,
-                    transport: Some("proxy".to_owned()),
-                    event: None,
-                    warning: None,
-                    error: Some(err.to_string()),
-                    cleared: None,
+                self.state.lock().await.display.on_cleared();
+                match proxy_res {
+                    Ok(resp) if resp.ok => GoalDaemonReply::cleared("proxy", "clear"),
+                    Ok(resp) => GoalDaemonReply::ok_warning(
+                        Some("proxy"),
+                        None,
+                        resp.error.unwrap_or_default(),
+                        Some(false),
+                    ),
+                    Err(err) => GoalDaemonReply::ok_warning(Some("proxy"), None, err, Some(false)),
                 }
             }
         }
     }
 
-    async fn process_clear(&self) -> GoalDaemonReply {
-        let proxy_res = send_proxy_goal(
-            &self.proxy_addr,
-            &self.proxy_token,
-            &ProxyGoalPayload {
-                goal: String::new(),
-                clear: true,
-            },
-        )
-        .await;
-
-        if let Some(apns) = self.apns.as_deref() {
-            let _ = self.refresh_tokens().await;
-            let (env, mut bundle_id, mut act_tok, has_started) = {
-                let st = self.state.lock().await;
-                let act = if !st.cached_activity_token.is_empty()
-                    && (st.ended_token_hash.is_empty()
-                        || st.ended_token_hash != token_hash_hex(&st.cached_activity_token))
-                {
-                    st.cached_activity_token.clone()
-                } else {
-                    String::new()
-                };
-                (
-                    st.cached_environment.clone(),
-                    st.active_bundle_id.clone(),
-                    act,
-                    st.last_start_at.is_some() || st.pending_end,
-                )
-            };
-            let env_ok = apns.verify_device_environment(&env).is_ok();
-            if env_ok
-                && act_tok.is_empty()
-                && has_started
-                && let Some((b, t)) = self.poll_activity_token(TOKEN_POLL_ATTEMPTS).await
-            {
-                bundle_id = b;
-                act_tok = t;
+    async fn try_apns_set(&self, goal: &str) -> Option<GoalDaemonReply> {
+        let apns = self.apns.as_deref()?;
+        if let Some(tok_resp) = self.refresh_tokens().await {
+            if let Some(err) = tok_resp.error {
+                self.state.lock().await.display.clear_goal_only();
+                return Some(GoalDaemonReply::err(Some("apns"), err));
             }
-            if env_ok && !act_tok.is_empty() {
-                match apns
-                    .send_live_activity(
-                        &act_tok,
-                        &bundle_id,
-                        LiveActivityEventKind::End,
-                        "완료",
-                        "집 에이전트",
-                    )
+            if tok_resp.call_active {
+                self.state.lock().await.display.clear_goal_only();
+                return Some(GoalDaemonReply::ok_event(
+                    Some("apns"),
+                    "suppressed:call_active",
+                ));
+            }
+        }
+
+        let (env, bundle_id, start_tok, mut act_tok, mut recent_start, mut active_start) = {
+            let st = self.state.lock().await;
+            let started_at = st.display.started_at();
+            (
+                st.tokens.environment.clone(),
+                st.tokens.bundle_id.clone(),
+                st.tokens.start_token.clone(),
+                st.tokens.live_activity_token().unwrap_or("").to_owned(),
+                started_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(APNS_START_COOLDOWN_MS)),
+                started_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(APNS_STALE_AFTER_SECS)),
+            )
+        };
+        if apns.verify_device_environment(&env).is_err() {
+            return None;
+        }
+        if self.flush_pending_end(apns).await {
+            act_tok.clear();
+            recent_start = false;
+            active_start = false;
+        }
+        if act_tok.is_empty()
+            && recent_start
+            && let Some((_, fresh)) = self.poll_activity_token(4).await
+        {
+            act_tok = fresh;
+        }
+
+        if !act_tok.is_empty() {
+            match self
+                .send_apns_update(apns, &act_tok, &bundle_id, goal, true)
+                .await
+            {
+                Ok(outcome) => return Some(GoalDaemonReply::apns_accepted(outcome, None)),
+                Err(ApnsError::Rejected { status: 410, .. }) if !start_tok.is_empty() => {
+                    self.state.lock().await.tokens.mark_ended(&act_tok);
+                    return self
+                        .send_apns_start(apns, &start_tok, &bundle_id, goal)
+                        .await;
+                }
+                Err(_) => return None,
+            }
+        }
+        if active_start {
+            let should_fallback = {
+                let mut st = self.state.lock().await;
+                st.display.on_waiting_goal_set(goal.to_owned());
+                st.last_sent_at = Some(Instant::now());
+                matches!(
+                    st.display,
+                    GoalDisplay::WaitingForDevice {
+                        pending_end: true,
+                        ..
+                    } | GoalDisplay::WaitingForDevice {
+                        fallback_shown: true,
+                        ..
+                    }
+                ) || st
+                    .display
+                    .started_at()
+                    .is_some_and(|t| t.elapsed() >= self.token_fallback_timeout)
+            };
+            if should_fallback
+                && let Ok(resp) = self.send_proxy(Some(goal)).await
+                && resp.ok
+            {
+                self.state
+                    .lock()
                     .await
-                {
-                    Ok(outcome) => {
-                        let mut st = self.state.lock().await;
-                        st.ended_token_hash = token_hash_hex(&act_tok);
-                        st.cached_activity_token.clear();
-                        st.last_sent_goal = None;
-                        st.last_start_at = None;
-                        st.active_transport = None;
-                        st.pending_end = false;
-                        return GoalDaemonReply {
-                            ok: true,
-                            queued: false,
-                            accepted: Some(true),
-                            apns_unique_id: outcome.apns_unique_id,
-                            transport: Some("apns".to_owned()),
-                            event: Some(outcome.event),
-                            warning: None,
-                            error: None,
-                            cleared: Some(true),
-                        };
-                    }
-                    Err(ApnsError::Rejected { status: 410, .. }) => {
-                        let mut st = self.state.lock().await;
-                        st.ended_token_hash = token_hash_hex(&act_tok);
-                        st.cached_activity_token.clear();
-                        st.last_sent_goal = None;
-                        st.last_start_at = None;
-                        st.active_transport = None;
-                        st.pending_end = false;
-                        return GoalDaemonReply {
-                            ok: true,
-                            accepted: None,
-                            apns_unique_id: None,
-                            queued: false,
-                            transport: Some("apns".to_owned()),
-                            event: Some("already_ended".to_owned()),
-                            warning: None,
-                            error: None,
-                            cleared: Some(true),
-                        };
-                    }
-                    Err(err) => {
-                        let mut st = self.state.lock().await;
-                        st.pending_end = true;
-                        st.last_sent_goal = None;
-                        return GoalDaemonReply {
-                            ok: true,
-                            accepted: None,
-                            apns_unique_id: None,
-                            queued: false,
-                            transport: Some("apns".to_owned()),
-                            event: None,
-                            warning: Some(err.to_string()),
-                            error: None,
-                            cleared: Some(false),
-                        };
-                    }
+                    .display
+                    .on_fallback_proxy_shown(resp.suppressed.is_none());
+                return Some(GoalDaemonReply::ok_warning(
+                    Some("proxy"),
+                    Some("fallback"),
+                    "activity_token_timeout_fallback",
+                    None,
+                ));
+            }
+            return Some(GoalDaemonReply::ok_warning(
+                Some("apns"),
+                Some("waiting_activity_token"),
+                "activity_token_not_ready",
+                None,
+            ));
+        }
+        if !start_tok.is_empty() && !recent_start {
+            return self
+                .send_apns_start(apns, &start_tok, &bundle_id, goal)
+                .await;
+        }
+        None
+    }
+
+    async fn send_apns_start(
+        &self,
+        apns: &ApnsClient,
+        start_tok: &str,
+        bundle_id: &str,
+        goal: &str,
+    ) -> Option<GoalDaemonReply> {
+        let outcome = apns
+            .send_live_activity(
+                start_tok,
+                bundle_id,
+                LiveActivityEventKind::Start,
+                goal,
+                APNS_AGENT_TITLE,
+            )
+            .await
+            .ok()?;
+        let now = Instant::now();
+        {
+            let mut st = self.state.lock().await;
+            st.display.on_apns_started(goal.to_owned(), now);
+            st.last_sent_at = Some(now);
+        }
+        let _ = self.send_proxy(None).await;
+        Some(GoalDaemonReply::apns_accepted(outcome, None))
+    }
+
+    async fn deliver_proxy_set(&self, goal: &str) -> GoalDaemonReply {
+        match self.send_proxy(Some(goal)).await {
+            Ok(resp) if resp.ok => {
+                let mut st = self.state.lock().await;
+                if resp.suppressed.is_some() {
+                    st.display.on_cleared();
+                } else {
+                    let has_live_tok = st.tokens.live_activity_token().is_some();
+                    st.display.on_proxy_shown(goal.to_owned(), has_live_tok);
+                    st.last_sent_at = Some(Instant::now());
+                }
+                let event = if let Some(ref sup) = resp.suppressed {
+                    format!("suppressed:{sup}")
+                } else if resp.updated {
+                    "update".to_owned()
+                } else {
+                    "set".to_owned()
+                };
+                GoalDaemonReply {
+                    ok: true,
+                    transport: Some("proxy".to_owned()),
+                    event: Some(event),
+                    warning: resp.suppressed,
+                    ..Default::default()
                 }
             }
-            if has_started {
-                let mut st = self.state.lock().await;
-                st.pending_end = true;
-                st.last_sent_goal = None;
-                return GoalDaemonReply {
-                    ok: true,
-                    accepted: None,
-                    apns_unique_id: None,
-                    queued: false,
-                    transport: Some("apns".to_owned()),
-                    event: None,
-                    warning: Some("activity_end_deferred".to_owned()),
-                    error: None,
-                    cleared: Some(false),
-                };
+            Ok(resp) => {
+                self.state.lock().await.display.clear_goal_only();
+                GoalDaemonReply::err(Some("proxy"), resp.error.unwrap_or_default())
+            }
+            Err(err) => {
+                self.state.lock().await.display.clear_goal_only();
+                GoalDaemonReply::err(Some("proxy"), err)
             }
         }
+    }
 
-        let mut st = self.state.lock().await;
-        st.last_sent_goal = None;
-        st.last_start_at = None;
-        st.active_transport = None;
-        st.pending_end = false;
-        st.fallback_proxy_shown = false;
-        st.pending_goal_for_late_token = None;
-        drop(st);
-        match proxy_res {
-            Ok(resp) if resp.ok => GoalDaemonReply {
-                ok: true,
-                accepted: None,
-                apns_unique_id: None,
-                queued: false,
-                transport: Some("proxy".to_owned()),
-                event: Some("clear".to_owned()),
-                warning: None,
-                error: None,
-                cleared: Some(true),
-            },
-            Ok(resp) => GoalDaemonReply {
-                ok: true,
-                accepted: None,
-                apns_unique_id: None,
-                queued: false,
-                transport: Some("proxy".to_owned()),
-                event: None,
-                warning: resp.error,
-                error: None,
-                cleared: Some(false),
-            },
-            Err(err) => GoalDaemonReply {
-                ok: true,
-                accepted: None,
-                apns_unique_id: None,
-                queued: false,
-                transport: Some("proxy".to_owned()),
-                event: None,
-                warning: Some(err.to_string()),
-                error: None,
-                cleared: Some(false),
-            },
+    async fn try_apns_clear(&self) -> Option<GoalDaemonReply> {
+        let apns = self.apns.as_deref()?;
+        let _ = self.refresh_tokens().await;
+        let (env, mut bundle_id, mut act_tok, has_started) = {
+            let st = self.state.lock().await;
+            (
+                st.tokens.environment.clone(),
+                st.tokens.bundle_id.clone(),
+                st.tokens.live_activity_token().unwrap_or("").to_owned(),
+                st.display.has_apns_activity(),
+            )
+        };
+        let env_ok = apns.verify_device_environment(&env).is_ok();
+        if env_ok
+            && act_tok.is_empty()
+            && has_started
+            && let Some((b, t)) = self.poll_activity_token(TOKEN_POLL_ATTEMPTS).await
+        {
+            bundle_id = b;
+            act_tok = t;
         }
+        if env_ok && !act_tok.is_empty() {
+            return Some(match self.try_end_apns(apns, &act_tok, &bundle_id).await {
+                Ok(outcome) => {
+                    let mut st = self.state.lock().await;
+                    st.tokens.mark_ended(&act_tok);
+                    st.display.on_cleared();
+                    GoalDaemonReply::apns_accepted(outcome, Some(true))
+                }
+                Err(ApnsError::Rejected { status: 410, .. }) => {
+                    let mut st = self.state.lock().await;
+                    st.tokens.mark_ended(&act_tok);
+                    st.display.on_cleared();
+                    GoalDaemonReply::cleared("apns", "already_ended")
+                }
+                Err(err) => {
+                    self.state.lock().await.display.on_clear_deferred();
+                    GoalDaemonReply::ok_warning(Some("apns"), None, err.to_string(), Some(false))
+                }
+            });
+        }
+        if has_started {
+            self.state.lock().await.display.on_clear_deferred();
+            return Some(GoalDaemonReply::ok_warning(
+                Some("apns"),
+                None,
+                "activity_end_deferred",
+                Some(false),
+            ));
+        }
+        None
     }
 
     pub async fn serve(self: Arc<Self>, sock_path: &Path) -> Result<(), String> {
@@ -1271,29 +1203,19 @@ impl GoalDaemon {
             let term_wait = std::future::pending::<()>();
 
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => {
-                    break;
-                }
-                _ = term_wait => {
-                    break;
-                }
-                _ = stop_notify.notified() => {
-                    break;
-                }
-                accepted = listener.accept() => {
-                    match accepted {
-                        Ok((stream, _)) => {
-                            let daemon = self.clone();
-                            let stop = stop_notify.clone();
-                            tokio::spawn(async move {
-                                let _ = handle_client(stream, daemon, stop).await;
-                            });
-                        }
-                        Err(_) => {
-                            tokio::time::sleep(Duration::from_millis(50)).await;
-                        }
+                _ = tokio::signal::ctrl_c() => break,
+                _ = term_wait => break,
+                _ = stop_notify.notified() => break,
+                accepted = listener.accept() => match accepted {
+                    Ok((stream, _)) => {
+                        let daemon = self.clone();
+                        let stop = stop_notify.clone();
+                        tokio::spawn(async move {
+                            let _ = handle_client(stream, daemon, stop).await;
+                        });
                     }
-                }
+                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                },
             }
         }
 
@@ -1352,8 +1274,7 @@ async fn handle_client(
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let mut line = String::new();
-    let n = reader.read_line(&mut line).await?;
-    if n == 0 {
+    if reader.read_line(&mut line).await? == 0 {
         return Ok(());
     }
     let reply = match serde_json::from_str::<GoalDaemonRequest>(line.trim()) {
@@ -1363,17 +1284,7 @@ async fn handle_client(
                     .enqueue_and_maybe_wait(DesiredAction::Set(clean), wait)
                     .await
             }
-            Err(err) => GoalDaemonReply {
-                ok: false,
-                accepted: None,
-                apns_unique_id: None,
-                queued: false,
-                transport: None,
-                event: None,
-                warning: None,
-                error: Some(err.to_string()),
-                cleared: None,
-            },
+            Err(err) => GoalDaemonReply::err(None, err.to_string()),
         },
         Ok(GoalDaemonRequest::Clear { wait }) => {
             daemon
@@ -1384,9 +1295,6 @@ async fn handle_client(
             let st = daemon.state.lock().await;
             GoalDaemonReply {
                 ok: true,
-                accepted: None,
-                apns_unique_id: None,
-                queued: false,
                 transport: Some(
                     if daemon.apns.is_some() {
                         "apns"
@@ -1395,37 +1303,15 @@ async fn handle_client(
                     }
                     .to_owned(),
                 ),
-                event: st.last_sent_goal.as_ref().map(|_| "active".to_owned()),
-                warning: None,
-                error: None,
-                cleared: None,
+                event: st.display.current_goal().map(|_| "active".to_owned()),
+                ..Default::default()
             }
         }
         Ok(GoalDaemonRequest::Stop) => {
             stop.notify_one();
-            GoalDaemonReply {
-                ok: true,
-                accepted: None,
-                apns_unique_id: None,
-                queued: false,
-                transport: None,
-                event: Some("stopping".to_owned()),
-                warning: None,
-                error: None,
-                cleared: None,
-            }
+            GoalDaemonReply::ok_event(None, "stopping")
         }
-        Err(_) => GoalDaemonReply {
-            ok: false,
-            accepted: None,
-            apns_unique_id: None,
-            queued: false,
-            transport: None,
-            event: None,
-            warning: None,
-            error: Some("invalid_request".to_owned()),
-            cleared: None,
-        },
+        Err(_) => GoalDaemonReply::err(None, "invalid_request"),
     };
     let mut encoded = serde_json::to_vec(&reply).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
     encoded.push(b'\n');
@@ -1460,17 +1346,7 @@ pub async fn send_goal_daemon_request(
         .map_err(|e| format!("goal daemon write failed: {e}"))?;
     if fire_and_forget {
         let _ = stream.shutdown().await;
-        return Ok(GoalDaemonReply {
-            ok: true,
-            accepted: None,
-            apns_unique_id: None,
-            queued: true,
-            transport: None,
-            event: None,
-            warning: None,
-            error: None,
-            cleared: None,
-        });
+        return Ok(GoalDaemonReply::queued());
     }
     let reply_timeout = match request {
         GoalDaemonRequest::Set { wait: true, .. } | GoalDaemonRequest::Clear { wait: true } => {

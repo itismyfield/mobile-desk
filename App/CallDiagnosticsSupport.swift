@@ -801,6 +801,8 @@ struct DiagnosticIssueView: View {
                     .accessibilityHidden(true)
                 Text(verbatim: code.rawValue)
                     .font(.caption.monospaced().weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
                     .foregroundStyle(.red)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
