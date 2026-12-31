@@ -243,10 +243,13 @@ private enum DragAxis {
 @MainActor
 struct CatchUpDeckOverlay: View {
     private static let cardMaxWidth: CGFloat = 500
+    private static let wideCardMaxWidth: CGFloat = 920
     private static let verticalCommitThreshold: Double = 95.0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("speechLocale") private var speechLocale = ""
     @AppStorage("finishOnPause") private var finishOnPause = false
@@ -279,7 +282,13 @@ struct CatchUpDeckOverlay: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let cardWidth = min(max(280, geometry.size.width - 32), Self.cardMaxWidth)
+            let fullHeight = geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
+            let isLandscapeRegular = horizontalSizeClass == .regular
+                && verticalSizeClass == .regular
+                && geometry.size.width > fullHeight
+                && geometry.size.width >= 760
+            let maxCardWidth = isLandscapeRegular ? Self.wideCardMaxWidth : Self.cardMaxWidth
+            let cardWidth = min(max(280, geometry.size.width - (isLandscapeRegular ? 64 : 32)), maxCardWidth)
             let referenceWidth = max(320.0, Double(min(geometry.size.width, Self.cardMaxWidth + 28)))
             let screenHeight = max(520, Double(geometry.size.height))
             let isCompactHeight = geometry.size.height < 520
@@ -305,6 +314,7 @@ struct CatchUpDeckOverlay: View {
 
                     cardDeckStage(
                         cardWidth: cardWidth,
+                        prefersSideBySide: isLandscapeRegular,
                         referenceWidth: referenceWidth,
                         screenHeight: screenHeight
                     )
@@ -744,6 +754,7 @@ struct CatchUpDeckOverlay: View {
 
     private func cardDeckStage(
         cardWidth: CGFloat,
+        prefersSideBySide: Bool,
         referenceWidth: Double,
         screenHeight: Double
     ) -> some View {
@@ -761,10 +772,10 @@ struct CatchUpDeckOverlay: View {
                         store.closeDeck(reduceMotion: reduceMotion)
                     }
                 )
-                .frame(width: cardWidth)
+                .frame(width: min(cardWidth, Self.cardMaxWidth))
             } else {
                 if !reduceMotion, let third = store.engine.thirdCard {
-                    cardFrame(card: third, isTopCard: false, cardWidth: cardWidth)
+                    cardFrame(card: third, isTopCard: false, cardWidth: cardWidth, prefersSideBySide: prefersSideBySide)
                         .scaleEffect(0.92)
                         .offset(y: 22)
                         .opacity(0.45)
@@ -774,7 +785,7 @@ struct CatchUpDeckOverlay: View {
                 }
 
                 if !reduceMotion, let next = store.engine.nextCard {
-                    cardFrame(card: next, isTopCard: false, cardWidth: cardWidth)
+                    cardFrame(card: next, isTopCard: false, cardWidth: cardWidth, prefersSideBySide: prefersSideBySide)
                         .scaleEffect(0.96)
                         .offset(y: 11)
                         .opacity(0.78)
@@ -789,6 +800,7 @@ struct CatchUpDeckOverlay: View {
                         topInteractiveCard(
                             card: current,
                             cardWidth: cardWidth,
+                            prefersSideBySide: prefersSideBySide,
                             referenceWidth: referenceWidth,
                             screenHeight: screenHeight
                         )
@@ -803,7 +815,7 @@ struct CatchUpDeckOverlay: View {
                         let sample = ghost.sample(at: now)
                         let rotation = reduceMotion ? 0.0 : (sample.offsetX / max(1, ghost.referenceWidth)) * 8.0
 
-                        cardFrame(card: ghost.card, isTopCard: false, cardWidth: cardWidth)
+                        cardFrame(card: ghost.card, isTopCard: false, cardWidth: cardWidth, prefersSideBySide: prefersSideBySide)
                             .overlay {
                                 CatchUpPixelDissolveOverlay(
                                     action: ghost.action,
@@ -834,6 +846,7 @@ struct CatchUpDeckOverlay: View {
     private func topInteractiveCard(
         card: CatchUpCard,
         cardWidth: CGFloat,
+        prefersSideBySide: Bool,
         referenceWidth: Double,
         screenHeight: Double
     ) -> some View {
@@ -852,7 +865,7 @@ struct CatchUpDeckOverlay: View {
                 )
                 let rotation = reduceMotion ? 0.0 : (state.offsetX / max(1, referenceWidth)) * 8.0
 
-                cardFrame(card: card, isTopCard: true, cardWidth: cardWidth)
+                cardFrame(card: card, isTopCard: true, cardWidth: cardWidth, prefersSideBySide: prefersSideBySide)
                     .overlay {
                         if let action, fill > 0.01 {
                             CatchUpPixelDissolveOverlay(
@@ -899,7 +912,7 @@ struct CatchUpDeckOverlay: View {
             let fingerY = dragOffset != .zero ? dragFingerY : store.syntheticFingerY
             let rotation = reduceMotion ? 0.0 : (Double(totalX) / max(1, referenceWidth)) * 8.0
 
-            cardFrame(card: card, isTopCard: true, cardWidth: cardWidth)
+            cardFrame(card: card, isTopCard: true, cardWidth: cardWidth, prefersSideBySide: prefersSideBySide)
                 .onGeometryChange(for: CGSize.self) { proxy in
                     proxy.size
                 } action: { newSize in
@@ -956,7 +969,7 @@ struct CatchUpDeckOverlay: View {
         }
     }
 
-    private func cardFrame(card: CatchUpCard, isTopCard: Bool, cardWidth: CGFloat) -> some View {
+    private func cardFrame(card: CatchUpCard, isTopCard: Bool, cardWidth: CGFloat, prefersSideBySide: Bool) -> some View {
         var displayCard = card
         if displayCard.status != .failed {
             displayCard.failureReason = nil
@@ -986,6 +999,7 @@ struct CatchUpDeckOverlay: View {
         return CatchUpCardContentView(
             card: displayCard,
             isTopCard: isTopCard,
+            prefersSideBySide: prefersSideBySide,
             voiceState: voiceState,
             callbacks: callbacks
         )

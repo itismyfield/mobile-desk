@@ -4,12 +4,23 @@ import SwiftUI
 struct CatchUpCardContentView: View {
     let card: CatchUpCard
     let isTopCard: Bool
+    var prefersSideBySide: Bool = false
     let voiceState: CatchUpVoiceInputState
     let callbacks: CatchUpCardCallbacks
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var composerFocused: Bool
+    @State private var selectedOptionIDs: Set<String> = []
+
+    private var showsSideBySideColumns: Bool {
+        prefersSideBySide
+            && !typeSize.isAccessibilitySize
+            && card.isUnansweredQuestion
+            && !card.suppressedDecisionLocally
+            && !card.replyPhase.isSettled
+            && card.question != nil
+    }
 
     private var highlighted: CatchUpExchange? {
         guard card.triage == .agentReplyArrived,
@@ -31,72 +42,15 @@ struct CatchUpCardContentView: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
-        VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        header
-                        if let highlighted, let reply = clean(highlighted.agentReply) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Label("catchUpNewReplyArrived", systemImage: "text.bubble.fill")
-                                    .font(CardFont.label)
-                                    .foregroundStyle(.tint)
-                                markdown(reply)
-                            }
-                            .panel(.accentColor)
-                            .id(Anchor.answer)
-                        }
-                        if let summary = clean(card.summary) {
-                            markdown(summary)
-                        }
-                        details
-                        ForEach(card.exchanges) { exchange in
-                            history(exchange).id(exchange.id)
-                        }
-                        decisions
-                        if isTopCard && typeSize.isAccessibilitySize && !recording {
-                            Divider()
-                            composer
-                                .onAppear(perform: restoreDraft)
-                                .onChange(of: card.id) { restoreDraft() }
-                                .onChange(of: card.failedDraftText) { restoreDraft() }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(18)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onAppear {
-                    guard isTopCard else { return }
-                    if highlighted != nil {
-                        proxy.scrollTo(Anchor.answer, anchor: .top)
-                    } else if let latest = card.exchanges.last {
-                        proxy.scrollTo(latest.id, anchor: .bottom)
-                    }
-                }
-                .onChange(of: card.exchanges) { old, new in
-                    guard isTopCard, let latest = new.last else { return }
-                    let arrived = clean(latest.agentReply) != nil &&
-                        old.last?.agentReply != latest.agentReply
-                    guard new.count > old.count || arrived else { return }
-                    withAnimation(reduceMotion ? nil : AppMotion.morph) {
-                        if arrived && highlighted?.id == latest.id {
-                            proxy.scrollTo(Anchor.answer, anchor: .top)
-                        } else {
-                            proxy.scrollTo(latest.id, anchor: .bottom)
-                        }
-                    }
-                }
+        Group {
+            if showsSideBySideColumns {
+                sideBySideBody
+            } else {
+                singleColumnBody
             }
-            .id(card.id)
-            if isTopCard && (!typeSize.isAccessibilitySize || recording) {
-                Divider()
-                composer
-                    .padding(12)
-                    .onAppear(perform: restoreDraft)
-                    .onChange(of: card.id) { restoreDraft() }
-                    .onChange(of: card.failedDraftText) { restoreDraft() }
-            }
+        }
+        .onChange(of: card.id) { _, _ in
+            selectedOptionIDs = []
         }
         .onChange(of: composerFocused) { _, focused in
             callbacks.composerFocusChanged(focused)
@@ -110,6 +64,108 @@ struct CatchUpCardContentView: View {
         .shadow(color: .primary.opacity(0.07), radius: 10, y: 4)
         .allowsHitTesting(isTopCard)
         .accessibilityHidden(!isTopCard)
+    }
+
+    private var sideBySideBody: some View {
+        HStack(alignment: .top, spacing: 0) {
+            storyScrollView(includeDecisions: false)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            VStack(spacing: 0) {
+                ScrollView {
+                    decisions
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(18)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                if isTopCard {
+                    Divider()
+                    composer
+                        .padding(12)
+                        .onAppear(perform: restoreDraft)
+                        .onChange(of: card.id) { restoreDraft() }
+                        .onChange(of: card.failedDraftText) { restoreDraft() }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var singleColumnBody: some View {
+        VStack(spacing: 0) {
+            storyScrollView(includeDecisions: true)
+            if isTopCard && (!typeSize.isAccessibilitySize || recording) {
+                Divider()
+                composer
+                    .padding(12)
+                    .onAppear(perform: restoreDraft)
+                    .onChange(of: card.id) { restoreDraft() }
+                    .onChange(of: card.failedDraftText) { restoreDraft() }
+            }
+        }
+    }
+
+    private func storyScrollView(includeDecisions: Bool) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    header
+                    if let highlighted, let reply = clean(highlighted.agentReply) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("catchUpNewReplyArrived", systemImage: "text.bubble.fill")
+                                .font(CardFont.label)
+                                .foregroundStyle(.tint)
+                            markdown(reply)
+                        }
+                        .panel(.accentColor)
+                        .id(Anchor.answer)
+                    }
+                    if let summary = clean(card.summary) {
+                        markdown(summary)
+                    }
+                    details
+                    ForEach(card.exchanges) { exchange in
+                        history(exchange).id(exchange.id)
+                    }
+                    if includeDecisions {
+                        decisions
+                        if isTopCard && typeSize.isAccessibilitySize && !recording {
+                            Divider()
+                            composer
+                                .onAppear(perform: restoreDraft)
+                                .onChange(of: card.id) { restoreDraft() }
+                                .onChange(of: card.failedDraftText) { restoreDraft() }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(18)
+            }
+            .accessibilityIdentifier(isTopCard ? "catchUpStoryScroll" : "")
+            .scrollDismissesKeyboard(.interactively)
+            .onAppear {
+                guard isTopCard else { return }
+                if highlighted != nil {
+                    proxy.scrollTo(Anchor.answer, anchor: .top)
+                } else if let latest = card.exchanges.last {
+                    proxy.scrollTo(latest.id, anchor: .bottom)
+                }
+            }
+            .onChange(of: card.exchanges) { old, new in
+                guard isTopCard, let latest = new.last else { return }
+                let arrived = clean(latest.agentReply) != nil &&
+                    old.last?.agentReply != latest.agentReply
+                guard new.count > old.count || arrived else { return }
+                withAnimation(reduceMotion ? nil : AppMotion.morph) {
+                    if arrived && highlighted?.id == latest.id {
+                        proxy.scrollTo(Anchor.answer, anchor: .top)
+                    } else {
+                        proxy.scrollTo(latest.id, anchor: .bottom)
+                    }
+                }
+            }
+        }
+        .id(card.id)
     }
 
     private enum Anchor { case answer }
@@ -143,6 +199,7 @@ struct CatchUpCardContentView: View {
             Text(card.title)
                 .font(CardFont.title)
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("catchUpCardTitle")
         }
     }
 
@@ -254,7 +311,7 @@ struct CatchUpCardContentView: View {
     @ViewBuilder private var decisions: some View {
         if card.isUnansweredQuestion && !card.suppressedDecisionLocally && !card.replyPhase.isSettled,
            let question = card.question {
-            CatchUpChoices(question: question, callbacks: callbacks)
+            CatchUpChoices(question: question, selected: $selectedOptionIDs, callbacks: callbacks)
                 .id(card.decisionRequestID ?? question.prompt)
                 .disabled(sending)
         } else if card.status == .skipped || card.status == .stalled {
@@ -364,9 +421,8 @@ struct CatchUpCardContentView: View {
 @MainActor
 private struct CatchUpChoices: View {
     let question: CatchUpQuestion
+    @Binding var selected: Set<String>
     let callbacks: CatchUpCardCallbacks
-    private typealias SelectionState = SwiftUI.State<Set<String>>
-    @SelectionState private var selected: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -418,6 +474,7 @@ private struct CatchUpChoices: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("catchUpChoiceOption-\(option.id)")
                 .accessibilityAddTraits(checked ? .isSelected : [])
             }
             if question.multiple {
