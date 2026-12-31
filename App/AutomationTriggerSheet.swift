@@ -858,11 +858,33 @@ struct AutomationEditorSheet: View {
                 }
 
                 Section {
-                    Picker("autoEditorTrigger", selection: $draft.triggerKind) {
-                        ForEach(availableTriggers) { kind in
-                            Label(kind.titleKey, systemImage: kind.iconName())
-                                .tag(kind)
+                    LabeledContent("autoEditorTrigger") {
+                        Menu {
+                            Picker("autoEditorTrigger", selection: $draft.triggerKind) {
+                                ForEach(availableTriggers) { kind in
+                                    Label(kind.titleKey, systemImage: kind.iconName())
+                                        .tag(kind)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: draft.triggerKind.iconName())
+                                    .accessibilityHidden(true)
+                                Text(draft.triggerKind.titleKey)
+                                    .multilineTextAlignment(.trailing)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                            .foregroundStyle(.secondary)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
+                        .tint(.secondary)
+                        .accessibilityLabel("autoEditorTrigger")
+                        .accessibilityValue(Text(draft.triggerKind.titleKey))
+                        .accessibilityIdentifier("editorTriggerPicker")
                     }
                     .onChange(of: draft.triggerKind) { _, newValue in
                         AppHaptics.shared.gestureModeChanged()
@@ -871,7 +893,6 @@ struct AutomationEditorSheet: View {
                             draft.checkInterval = .oneMinute
                         }
                     }
-                    .accessibilityIdentifier("editorTriggerPicker")
 
                     if agents.isEmpty {
                         Text("autoEditorNoAgents")

@@ -246,6 +246,7 @@ struct CatchUpDeckOverlay: View {
     private static let verticalCommitThreshold: Double = 95.0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("speechLocale") private var speechLocale = ""
     @AppStorage("finishOnPause") private var finishOnPause = false
@@ -266,6 +267,7 @@ struct CatchUpDeckOverlay: View {
     @State private var hintPulseTask: Task<Void, Never>?
     @State private var voice = Voice()
     @State private var dictationTask: Task<Void, Never>?
+    @State private var isComposerFocused = false
 
     private var isOpinionSlidingOut: Bool {
         store.syntheticSlideAsideOffset != .zero
@@ -290,7 +292,8 @@ struct CatchUpDeckOverlay: View {
                     headerBar(cardWidth: cardWidth)
                         .zIndex(20)
 
-                    if let currentCard = store.engine.currentCard {
+                    if let currentCard = store.engine.currentCard,
+                       !(dynamicTypeSize.isAccessibilitySize && isComposerFocused) {
                         swipeHintBar(
                             card: currentCard,
                             cardWidth: cardWidth,
@@ -373,7 +376,7 @@ struct CatchUpDeckOverlay: View {
                 store.closeDeck(reduceMotion: reduceMotion)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.body.weight(.semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.primary)
                     .frame(width: 44, height: 44)
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
@@ -410,7 +413,7 @@ struct CatchUpDeckOverlay: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.primary)
                     .monospacedDigit()
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     .truncationMode(.middle)
             }
             .padding(.horizontal, 12)
@@ -426,7 +429,9 @@ struct CatchUpDeckOverlay: View {
                 Text("catchUpDeckTitle")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .minimumScaleFactor(0.8)
 
                 if store.engine.currentCard != nil {
                     HStack(spacing: 8) {
@@ -455,7 +460,8 @@ struct CatchUpDeckOverlay: View {
                     Text(verbatim: store.engine.summary.headlineText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 }
             }
         }
@@ -528,7 +534,7 @@ struct CatchUpDeckOverlay: View {
                 }
 
                 Image(systemName: "arrow.uturn.backward")
-                    .font(.body.weight(.semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(enabled ? .primary : .tertiary)
             }
             .frame(width: 44, height: 44)
@@ -560,6 +566,7 @@ struct CatchUpDeckOverlay: View {
         .shadow(color: Color.black.opacity(0.10), radius: 10, y: 4)
     }
 
+    @ViewBuilder
     private func swipeHintBar(
         card: CatchUpCard,
         cardWidth: CGFloat,
@@ -571,73 +578,134 @@ struct CatchUpDeckOverlay: View {
         let rightAction = card.swipeAction(for: .right)
         let activeDirection = activeSwipeDirection(for: card)
 
-        return HStack(spacing: 8) {
-            Group {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
                 if let leftAction {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 6) {
                         Image(systemName: "arrow.left")
-                            .font(.caption.weight(.semibold))
+                            .font(.system(size: 14, weight: .semibold))
                             .accessibilityHidden(true)
                         Text(verbatim: leftAction.hintLabel)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .foregroundStyle(.orange)
                     .opacity(hintOpacity(direction: .left, active: activeDirection))
-                    .scaleEffect(activeDirection == .left && !reduceMotion ? 1.06 : 1.0)
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if let upAction {
-                Button {
-                    triggerDeferAction(
-                        card: card,
-                        action: upAction,
-                        referenceWidth: referenceWidth,
-                        screenHeight: screenHeight
-                    )
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.up")
-                            .font(.caption.weight(.semibold))
-                            .accessibilityHidden(true)
-                        Text(verbatim: upAction.hintLabel)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
+                if let upAction {
+                    Button {
+                        triggerDeferAction(
+                            card: card,
+                            action: upAction,
+                            referenceWidth: referenceWidth,
+                            screenHeight: screenHeight
+                        )
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 14, weight: .semibold))
+                                .accessibilityHidden(true)
+                            Text(verbatim: upAction.hintLabel)
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .foregroundStyle(.blue)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                    .foregroundStyle(.blue)
-                    .padding(.horizontal, 12)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .opacity(hintOpacity(direction: .up, active: activeDirection))
+                    .accessibilityIdentifier("catchUpDeferButton")
                 }
-                .buttonStyle(.plain)
-                .opacity(hintOpacity(direction: .up, active: activeDirection))
-                .scaleEffect(activeDirection == .up && !reduceMotion ? 1.06 : 1.0)
-                .accessibilityIdentifier("catchUpDeferButton")
-            }
-
-            Group {
                 if let rightAction {
-                    HStack(spacing: 4) {
-                        Text(verbatim: rightAction.hintLabel)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
+                    HStack(spacing: 6) {
                         Image(systemName: "arrow.right")
-                            .font(.caption.weight(.semibold))
+                            .font(.system(size: 14, weight: .semibold))
                             .accessibilityHidden(true)
+                        Text(verbatim: rightAction.hintLabel)
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .foregroundStyle(.green)
                     .opacity(hintOpacity(direction: .right, active: activeDirection))
-                    .scaleEffect(activeDirection == .right && !reduceMotion ? 1.06 : 1.0)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.horizontal, 12)
+            .frame(width: cardWidth, alignment: .leading)
+            .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: activeDirection)
+            .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: hintPulseActive)
+        } else {
+            HStack(spacing: 8) {
+                Group {
+                    if let leftAction {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.left")
+                                .font(.caption.weight(.semibold))
+                                .accessibilityHidden(true)
+                            Text(verbatim: leftAction.hintLabel)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.orange)
+                        .opacity(hintOpacity(direction: .left, active: activeDirection))
+                        .scaleEffect(activeDirection == .left && !reduceMotion ? 1.06 : 1.0)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let upAction {
+                    Button {
+                        triggerDeferAction(
+                            card: card,
+                            action: upAction,
+                            referenceWidth: referenceWidth,
+                            screenHeight: screenHeight
+                        )
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up")
+                                .font(.caption.weight(.semibold))
+                                .accessibilityHidden(true)
+                            Text(verbatim: upAction.hintLabel)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.blue)
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(hintOpacity(direction: .up, active: activeDirection))
+                    .scaleEffect(activeDirection == .up && !reduceMotion ? 1.06 : 1.0)
+                    .accessibilityIdentifier("catchUpDeferButton")
+                }
+
+                Group {
+                    if let rightAction {
+                        HStack(spacing: 4) {
+                            Text(verbatim: rightAction.hintLabel)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Image(systemName: "arrow.right")
+                                .font(.caption.weight(.semibold))
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(.green)
+                        .opacity(hintOpacity(direction: .right, active: activeDirection))
+                        .scaleEffect(activeDirection == .right && !reduceMotion ? 1.06 : 1.0)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding(.horizontal, 12)
+            .frame(width: cardWidth, height: 44)
+            .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: activeDirection)
+            .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: hintPulseActive)
         }
-        .padding(.horizontal, 12)
-        .frame(width: cardWidth, height: 44)
-        .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: activeDirection)
-        .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: hintPulseActive)
     }
 
     private func hintOpacity(direction: CatchUpSwipeDirection, active: CatchUpSwipeDirection?) -> Double {
@@ -910,7 +978,10 @@ struct CatchUpDeckOverlay: View {
             submitFreeformReply: { store.submitFreeformReply(cardID: card.id, text: $0, reduceMotion: reduceMotion) },
             retryFailedReply: { store.retryFailedReply(cardID: card.id, reduceMotion: reduceMotion) },
             toggleDictation: { toggleDictation(for: card.id) },
-            stopDictation: { toggleDictation(for: card.id) }
+            stopDictation: { toggleDictation(for: card.id) },
+            composerFocusChanged: { focused in
+                isComposerFocused = focused
+            }
         )
         return CatchUpCardContentView(
             card: displayCard,
@@ -1373,10 +1444,13 @@ struct CatchUpCardCallbacks {
     let retryFailedReply: @MainActor () -> Void
     let toggleDictation: @MainActor () -> Void
     let stopDictation: @MainActor () -> Void
+    let composerFocusChanged: @MainActor (Bool) -> Void
 }
 
 @MainActor
 private struct CatchUpSummaryView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     private struct SummaryRow: Identifiable {
         let id: String
         let icon: String
@@ -1407,94 +1481,13 @@ private struct CatchUpSummaryView: View {
     }
 
     var body: some View {
-        VStack(spacing: 18) {
-            Image(systemName: summary.isAllClear ? "checkmark" : "tray.full.fill")
-                .font(.title.weight(.bold))
-                .foregroundStyle(summary.isAllClear ? .green : .blue)
-                .frame(width: 64, height: 64)
-                .background((summary.isAllClear ? Color.green : Color.blue).opacity(0.14), in: Circle())
-                .accessibilityHidden(true)
-
-            VStack(spacing: 6) {
-                Text(summary.isAllClear ? "catchUpSummaryAllClear" : "catchUpSummaryRoundFinished")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-
-                Group {
-                    if summary.isAllClear {
-                        Text("catchUpSummaryAllClearDetail")
-                    } else {
-                        Text(verbatim: summary.headlineText)
-                    }
-                }
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+        ViewThatFits(in: .vertical) {
+            summaryCardContent
+            ScrollView {
+                summaryCardContent
             }
-
-            if !summaryRows.isEmpty {
-                VStack(spacing: 8) {
-                    ForEach(summaryRows) { row in
-                        HStack(spacing: 10) {
-                            Image(systemName: row.icon)
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(row.tint)
-                                .frame(width: 28, height: 28)
-                                .background(row.tint.opacity(0.14), in: Circle())
-                                .accessibilityHidden(true)
-                            Text(row.labelKey)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Text("catchUpItemCount \(row.count)")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(row.tint)
-                                .monospacedDigit()
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(
-                            Color(uiColor: .tertiarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        )
-                    }
-                }
-            }
-
-            VStack(spacing: 10) {
-                if summary.totalRemainingCount > 0 {
-                    Button(action: onReopen) {
-                        Text(summary.arrivedAgentReplyCount > 0 ? "catchUpViewNewReplies" : "catchUpReopenRemaining")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("catchUpReopenRemainingButton")
-
-                    Button(action: onClose) {
-                        Text("catchUpBackToChat")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("catchUpBackToChatButton")
-                } else {
-                    Button(action: onClose) {
-                        Text("catchUpBackToChat")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("catchUpBackToChatButton")
-                }
-            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(24)
         .background(
             Color(uiColor: .secondarySystemGroupedBackground),
             in: RoundedRectangle(cornerRadius: 26, style: .continuous)
@@ -1505,4 +1498,111 @@ private struct CatchUpSummaryView: View {
         )
         .shadow(color: Color.black.opacity(0.08), radius: 14, y: 6)
     }
-}
+
+    private var summaryCardContent: some View {
+        VStack(spacing: 18) {
+                Image(systemName: summary.isAllClear ? "checkmark" : "tray.full.fill")
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(summary.isAllClear ? .green : .blue)
+                    .frame(width: 64, height: 64)
+                    .background((summary.isAllClear ? Color.green : Color.blue).opacity(0.14), in: Circle())
+                    .accessibilityHidden(true)
+
+                VStack(spacing: 6) {
+                    Text(summary.isAllClear ? "catchUpSummaryAllClear" : "catchUpSummaryRoundFinished")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Group {
+                        if summary.isAllClear {
+                            Text("catchUpSummaryAllClearDetail")
+                        } else {
+                            Text(verbatim: summary.headlineText)
+                        }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !summaryRows.isEmpty {
+                    VStack(spacing: 8) {
+                        ForEach(summaryRows) { row in
+                            AdaptiveAccessibilityStack(horizontalAlignment: .center, verticalAlignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                                HStack(spacing: 12) {
+                                    Image(systemName: row.icon)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(row.tint)
+                                        .frame(width: 28, height: 28)
+                                        .background(row.tint.opacity(0.14), in: Circle())
+                                        .accessibilityHidden(true)
+                                    Text(row.labelKey)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if !dynamicTypeSize.isAccessibilitySize {
+                                    Spacer(minLength: 8)
+                                }
+                                Text("catchUpItemCount \(row.count)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(row.tint)
+                                    .monospacedDigit()
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 40 : 0)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(
+                                Color(uiColor: .tertiarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            )
+                        }
+                    }
+                }
+
+                VStack(spacing: 10) {
+                    if summary.totalRemainingCount > 0 {
+                        Button(action: onReopen) {
+                            Text(summary.arrivedAgentReplyCount > 0 ? "catchUpViewNewReplies" : "catchUpReopenRemaining")
+                                .font(.headline)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .accessibilityIdentifier("catchUpReopenRemainingButton")
+
+                        Button(action: onClose) {
+                            Text("catchUpBackToChat")
+                                .font(.headline)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .accessibilityIdentifier("catchUpBackToChatButton")
+                    } else {
+                        Button(action: onClose) {
+                            Text("catchUpBackToChat")
+                                .font(.headline)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .accessibilityIdentifier("catchUpBackToChatButton")
+                    }
+                }
+            }
+            .padding(24)
+        }
+    }

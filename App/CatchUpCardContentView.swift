@@ -9,6 +9,7 @@ struct CatchUpCardContentView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var composerFocused: Bool
 
     private var highlighted: CatchUpExchange? {
         guard card.triage == .agentReplyArrived,
@@ -53,6 +54,13 @@ struct CatchUpCardContentView: View {
                             history(exchange).id(exchange.id)
                         }
                         decisions
+                        if isTopCard && typeSize.isAccessibilitySize && !recording {
+                            Divider()
+                            composer
+                                .onAppear(perform: restoreDraft)
+                                .onChange(of: card.id) { restoreDraft() }
+                                .onChange(of: card.failedDraftText) { restoreDraft() }
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(18)
@@ -81,7 +89,7 @@ struct CatchUpCardContentView: View {
                 }
             }
             .id(card.id)
-            if isTopCard {
+            if isTopCard && (!typeSize.isAccessibilitySize || recording) {
                 Divider()
                 composer
                     .padding(12)
@@ -89,6 +97,12 @@ struct CatchUpCardContentView: View {
                     .onChange(of: card.id) { restoreDraft() }
                     .onChange(of: card.failedDraftText) { restoreDraft() }
             }
+        }
+        .onChange(of: composerFocused) { _, focused in
+            callbacks.composerFocusChanged(focused)
+        }
+        .onDisappear {
+            callbacks.composerFocusChanged(false)
         }
         .background(Color(uiColor: .secondarySystemGroupedBackground))
         .clipShape(shape)
@@ -286,10 +300,7 @@ struct CatchUpCardContentView: View {
                 }
                 .font(.footnote)
             }
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: 6))
-                : AnyLayout(HStackLayout(spacing: 6))
-            layout {
+            AdaptiveAccessibilityStack(horizontalAlignment: .center, verticalAlignment: .leading, horizontalSpacing: 6, verticalSpacing: 8) {
                 TextField("catchUpOpinionPlaceholder", text: Binding(
                     get: { callbacks.draftText() },
                     set: { callbacks.setDraftText($0) }
@@ -308,10 +319,14 @@ struct CatchUpCardContentView: View {
                         .stroke(Color(uiColor: .separator).opacity(0.45), lineWidth: 0.5)
                 )
                 .submitLabel(.send)
+                .focused($composerFocused)
                 .onSubmit(send)
                 .accessibilityIdentifier("catchUpReplyTextField")
 
                 HStack(spacing: 6) {
+                    if typeSize.isAccessibilitySize {
+                        Spacer(minLength: 0)
+                    }
                     Button {
                         AppHaptics.shared.tapFeedback()
                         if recording {
@@ -321,6 +336,7 @@ struct CatchUpCardContentView: View {
                         }
                     } label: {
                         Image(systemName: recording ? "stop.circle.fill" : "mic.fill")
+                            .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(recording ? Color.red : Color.accentColor)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
@@ -331,7 +347,7 @@ struct CatchUpCardContentView: View {
 
                     Button(action: send) {
                         Image(systemName: "arrow.up.circle.fill")
-                            .font(.title)
+                            .font(.system(size: 28, weight: .semibold))
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }

@@ -68,6 +68,13 @@ struct CallAISelectorSheet: View {
                         }
                     }
                 }
+                if dynamicTypeSize.isAccessibilitySize {
+                    Section {
+                        confirmButton
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                }
             }
             .listStyle(.insetGrouped)
             .navigationTitle(text("통화할 AI 고르기", "Choose Call AI"))
@@ -80,7 +87,9 @@ struct CallAISelectorSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                confirmBar
+                if !dynamicTypeSize.isAccessibilitySize {
+                    confirmBar
+                }
             }
         }
         .presentationDragIndicator(.visible)
@@ -117,11 +126,12 @@ struct CallAISelectorSheet: View {
         return Button {
             selectBackend(backend)
         } label: {
-            HStack(spacing: 12) {
+            HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 12) {
                 Image(systemName: iconName(for: backend))
-                    .font(.title3)
+                    .font(.system(size: 20, weight: .regular))
                     .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                     .frame(width: 28, alignment: .center)
+                    .padding(.top, dynamicTypeSize.isAccessibilitySize ? 4 : 0)
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -132,7 +142,7 @@ struct CallAISelectorSheet: View {
                     Text(verbatim: backend.summary(locale: locale))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -380,33 +390,42 @@ struct CallAISelectorSheet: View {
     private var confirmBar: some View {
         VStack(spacing: 0) {
             Divider()
-            Group {
-                if confirmButtonIsMuted {
-                    Button {
-                        commitSelection()
-                    } label: {
-                        Text(verbatim: confirmButtonTitle)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                } else {
-                    Button {
-                        commitSelection()
-                    } label: {
-                        Text(verbatim: confirmButtonTitle)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                }
-            }
-            .disabled(isConfirmDisabled)
-            .accessibilityIdentifier("callAISelectorConfirmButton")
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            confirmButton
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
         }
         .background(.bar)
+    }
+
+    @ViewBuilder
+    private var confirmButton: some View {
+        Group {
+            if confirmButtonIsMuted {
+                Button {
+                    commitSelection()
+                } label: {
+                    Text(verbatim: confirmButtonTitle)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+            } else {
+                Button {
+                    commitSelection()
+                } label: {
+                    Text(verbatim: confirmButtonTitle)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            }
+        }
+        .disabled(isConfirmDisabled)
+        .accessibilityIdentifier("callAISelectorConfirmButton")
     }
 
     private func commitSelection() {

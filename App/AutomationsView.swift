@@ -222,6 +222,7 @@ private struct StarterTemplate: Identifiable {
 struct AutomationsView: View {
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let client: BridgeClient
 
@@ -477,6 +478,14 @@ struct AutomationsView: View {
                     .accessibilityIdentifier("automationsEnded")
                 }
             }
+
+            if isPaired && dynamicTypeSize.isAccessibilitySize {
+                Section {
+                    createAutomationButton
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+            }
         }
         .listStyle(.insetGrouped)
         .refreshable {
@@ -631,82 +640,91 @@ struct AutomationsView: View {
         .accessibilityIdentifier("starterTemplate-\(template.id)")
     }
 
+    private var createAutomationButton: some View {
+        Button {
+            AppHaptics.shared.deckOpened()
+            showingTriggerSheet = true
+        } label: {
+            Label("autoCreateButton", systemImage: "plus")
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 44)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.roundedRectangle(radius: 14))
+        .disabled(!canWrite)
+        .accessibilityIdentifier("automationsCreateButton")
+    }
+
     @ViewBuilder
     private var bottomOverlay: some View {
-        VStack(spacing: 10) {
-            if copiedToastVisible {
-                Text("autoCopiedToast")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.primary)
+        let showsPinnedCreate = isPaired && !dynamicTypeSize.isAccessibilitySize
+        if copiedToastVisible || pendingDeletion != nil || showsPinnedCreate {
+            VStack(spacing: 10) {
+                if copiedToastVisible {
+                    Text("autoCopiedToast")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.regularMaterial, in: Capsule())
+                        .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+
+                if let pending = pendingDeletion {
+                    AdaptiveAccessibilityStack(horizontalAlignment: .center, verticalAlignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("autoUndoPending \(pending.automation.displayTitle)")
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                            Text("autoUndoHint")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Button("autoUndoButton") {
+                            cancelPendingDeletion()
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                        .tint(.teal)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("automationsUndoDelete")
+                    }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+                    .padding(.horizontal, 16)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-
-            if let pending = pendingDeletion {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("autoUndoPending \(pending.automation.displayTitle)")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        Text("autoUndoHint")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Button("autoUndoButton") {
-                        cancelPendingDeletion()
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .buttonStyle(.borderedProminent)
-                    .tint(.teal)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("automationsUndoDelete")
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
-                .padding(.horizontal, 16)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
 
-            if isPaired {
-                Button {
-                    AppHaptics.shared.deckOpened()
-                    showingTriggerSheet = true
-                } label: {
-                    Label("autoCreateButton", systemImage: "plus")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 44)
+                if showsPinnedCreate {
+                    createAutomationButton
+                        .padding(.horizontal, 16)
+                        .padding(.top, 6)
+                        .padding(.bottom, 10)
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.roundedRectangle(radius: 14))
-                .disabled(!canWrite)
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
-                .padding(.bottom, 10)
-                .accessibilityIdentifier("automationsCreateButton")
             }
-        }
-        .frame(maxWidth: ReadableColumn.maxWidth)
-        .frame(maxWidth: .infinity)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color(uiColor: .systemGroupedBackground).opacity(0),
-                    Color(uiColor: .systemGroupedBackground).opacity(0.95),
-                    Color(uiColor: .systemGroupedBackground)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
+            .frame(maxWidth: ReadableColumn.maxWidth)
+            .frame(maxWidth: .infinity)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(uiColor: .systemGroupedBackground).opacity(0),
+                        Color(uiColor: .systemGroupedBackground).opacity(0.95),
+                        Color(uiColor: .systemGroupedBackground)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea(edges: .bottom)
             )
-            .ignoresSafeArea(edges: .bottom)
-        )
+        }
     }
 
     private func agentDisplayName(for agentID: String) -> String {
@@ -1050,6 +1068,7 @@ struct AutomationsView: View {
 
 private struct AutomationRowView: View {
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let automation: BridgeAutomation
     let agentName: String
     let canWrite: Bool
@@ -1064,24 +1083,26 @@ private struct AutomationRowView: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        AdaptiveAccessibilityStack(horizontalAlignment: .center, verticalAlignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
             Button(action: onTap) {
-                HStack(spacing: 12) {
+                HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 12) {
                     ZStack {
                         Circle()
                             .fill(Color(uiColor: .tertiarySystemFill))
                             .frame(width: 30, height: 30)
                         Image(systemName: automation.triggerKind.iconName(oneShot: automation.oneShot))
-                            .font(.subheadline)
+                            .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(isDimmed ? .tertiary : .secondary)
                     }
+                    .padding(.top, dynamicTypeSize.isAccessibilitySize ? 4 : 0)
                     .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: automation.displayTitle)
                             .font(.body.weight(.medium))
                             .foregroundStyle(isDimmed ? .secondary : .primary)
-                            .lineLimit(1)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
 
                         metadataLine
                     }
@@ -1091,7 +1112,14 @@ private struct AutomationRowView: View {
             }
             .buttonStyle(.plain)
 
-            trailingAccessory
+            if dynamicTypeSize.isAccessibilitySize {
+                HStack {
+                    Spacer(minLength: 0)
+                    trailingAccessory
+                }
+            } else {
+                trailingAccessory
+            }
         }
         .contextMenu {
             menuActions
@@ -1136,63 +1164,39 @@ private struct AutomationRowView: View {
 
     @ViewBuilder
     private var metadataLine: some View {
-        HStack(spacing: 4) {
-            Text(verbatim: agentName)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(verbatim: "·")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-            Text(verbatim: automation.scheduleLabel)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: "\(agentName) · \(automation.scheduleLabel)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
 
             if automation.inFlight {
-                Text(verbatim: "·")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
                 Text("autoRunning")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.teal)
-            } else if automation.isExpired {
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if automation.isExpired || automation.isCompleted {
                 if let lastRun = AutomationDateFormat.displayKST(automation.lastRunAt, locale: locale) {
-                    Text(verbatim: "·")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
                     Text(verbatim: lastRun)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
-                }
-            } else if automation.isCompleted {
-                if let lastRun = AutomationDateFormat.displayKST(automation.lastRunAt, locale: locale) {
-                    Text(verbatim: "·")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                    Text(verbatim: lastRun)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else if automation.paused {
-                Text(verbatim: "·")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
                 Text("autoPaused")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if let nextDisplay = AutomationDateFormat.displayKST(automation.nextDueAt, locale: locale) {
-                Text(verbatim: "·")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
                 Text("autoNextRun \(nextDisplay)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .lineLimit(1)
     }
 
     @ViewBuilder

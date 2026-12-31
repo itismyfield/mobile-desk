@@ -10,6 +10,8 @@ struct Chat: View {
     private static let maxAttachments = 5
     private static let maxAttachmentBytes = 10 * 1024 * 1024
     private static let bottomSentinelID = "chat-bottom-sentinel"
+    private static let scrollSpaceName = "chatScroll"
+    private static let nearBottomTolerance: CGFloat = 48
 
     private struct ConversationTarget: Equatable {
         let agentID: String
@@ -39,6 +41,7 @@ struct Chat: View {
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage("speechLocale") private var speechLocale = ""
     @AppStorage("finishOnPause") private var finishOnPause = false
     @AppStorage("chatAutoplay") private var autoplay = false
@@ -73,6 +76,9 @@ struct Chat: View {
     @State private var isNearBottom = true
     @State private var hasUnreadBelow = false
     @State private var visibleAnchorMessageID: String?
+    @State private var scrollViewportHeight: CGFloat = 0
+    @State private var bottomSentinelMaxY: CGFloat?
+    @State private var visibleMessageMidY: [String: CGFloat] = [:]
     @State private var pendingScrollTarget: String?
     @State private var pendingScrollAnchor: UnitPoint = .bottom
     @State private var pendingScrollAnimated = true
@@ -381,6 +387,18 @@ struct Chat: View {
                 if editing {
                     Button("done") { editing = false }
                 } else {
+                    #if DEBUG
+                    if ChatDemoMode.allowsSimulatedReply {
+                        Button {
+                            deliverSimulatedDemoReply()
+                        } label: {
+                            Image(systemName: "plus.bubble")
+                                .frame(minWidth: 32, minHeight: 44)
+                        }
+                        .accessibilityIdentifier("demoDeliverReply")
+                    }
+                    #endif
+
                     Button {
                         refreshAll()
                     } label: {
@@ -418,85 +436,38 @@ struct Chat: View {
         ZStack(alignment: .bottomTrailing) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if catchUpStore.showsBundleBanner {
-                            CatchUpBundleBanner(store: catchUpStore)
-                                .padding(.top, 4)
-                        }
-
-                        if offlineCache {
-                            offlineBanner
-                        }
-
-                        missingSelectionBanner
-
-                        if let notice {
-                            noticeBanner(notice)
-                        }
-
-                        if nextBefore != nil && !hasMissingSelection {
-                            loadOlderButton(proxy: proxy)
-                        }
-
-                        if messages.isEmpty && !hasMissingSelection {
-                            emptyConversationCard
-                        } else {
-                            ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                                if ChatTimeline.startsNewDay(
-                                    message.createdAt,
-                                    after: index == 0 ? nil : messages[index - 1].createdAt
-                                ), let day = ChatTimeline.dayLabel(message.createdAt, locale: locale) {
-                                    dateSeparator(day)
-                                }
-                                MessageRow(
-                                    message: message,
-                                    card: isDemo || crate?.cards == true ? cardSessions[message.id] : nil,
-                                    agent: selectedAgent,
-                                    locale: locale,
-                                    isSpeaking: voice.playing,
-                                    onReadAloud: {
-                                        if voice.playing {
-                                            voice.stop()
-                                        } else {
-                                            voice.play(message.text)
-                                        }
-                                    },
-                                    onPreviewImage: { filename, data in
-                                        imagePreview = ImagePreviewItem(filename: filename, data: data)
-                                    }
-                                )
-                                .id(message.id)
-                                .onAppear {
-                                    visibleAnchorMessageID = message.id
-                                }
+                    VStack(spacing: 0) {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 14) {
+                                conversationRows(proxy: proxy)
                             }
-                        }
-
-                        if isSelectedAgentWorking {
-                            workingStatusRow
-                                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                        } else {
+                            LazyVStack(alignment: .leading, spacing: 14) {
+                                conversationRows(proxy: proxy)
+                            }
                         }
 
                         Color.clear
                             .frame(height: 1)
                             .id(Self.bottomSentinelID)
-                            .onAppear {
-                                isNearBottom = true
-                                if hasUnreadBelow {
-                                    withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-                                        hasUnreadBelow = false
-                                    }
-                                }
-                                markLatestAssistantReadIfNeeded()
-                            }
-                            .onDisappear {
-                                isNearBottom = false
+                            .onGeometryChange(for: CGFloat.self) { geo in
+                                geo.frame(in: .named(Self.scrollSpaceName)).maxY
+                            } action: { maxY in
+                                bottomSentinelMaxY = maxY
+                                updateNearBottomFromGeometry()
                             }
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                     .frame(maxWidth: ReadableColumn.maxWidth)
                     .frame(maxWidth: .infinity)
+                }
+                .coordinateSpace(name: Self.scrollSpaceName)
+                .onGeometryChange(for: CGFloat.self) { geo in
+                    geo.size.height
+                } action: { height in
+                    scrollViewportHeight = height
+                    updateNearBottomFromGeometry()
                 }
                 .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
@@ -512,7 +483,22 @@ struct Chat: View {
                     let anchor = pendingScrollAnchor
                     let animated = pendingScrollAnimated
                     pendingScrollTarget = nil
-                    if animated {
+                    if target == Self.bottomSentinelID {
+                        if let lastID = messages.last?.id {
+                            proxy.scrollTo(lastID, anchor: .bottom)
+                        }
+                        proxy.scrollTo(Self.bottomSentinelID, anchor: .bottom)
+                        Task { @MainActor in
+                            for _ in 0..<3 {
+                                try? await Task.sleep(for: .milliseconds(150))
+                                guard !isNearBottom else { break }
+                                if let lastID = messages.last?.id {
+                                    proxy.scrollTo(lastID, anchor: .bottom)
+                                }
+                                proxy.scrollTo(Self.bottomSentinelID, anchor: .bottom)
+                            }
+                        }
+                    } else if animated {
                         withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
                             proxy.scrollTo(target, anchor: anchor)
                         }
@@ -531,6 +517,111 @@ struct Chat: View {
         }
         .animation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion), value: showsFloatingScrollButton)
         .animation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion), value: hasUnreadBelow)
+    }
+
+    @ViewBuilder
+    private func conversationRows(proxy: ScrollViewProxy) -> some View {
+        if catchUpStore.showsBundleBanner {
+            CatchUpBundleBanner(store: catchUpStore)
+                .padding(.top, 4)
+        }
+
+        if offlineCache {
+            offlineBanner
+        }
+
+        missingSelectionBanner
+
+        if let notice {
+            noticeBanner(notice)
+        }
+
+        if nextBefore != nil && !hasMissingSelection {
+            loadOlderButton(proxy: proxy)
+        }
+
+        if messages.isEmpty && !hasMissingSelection {
+            emptyConversationCard
+        } else {
+            ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                if ChatTimeline.startsNewDay(
+                    message.createdAt,
+                    after: index == 0 ? nil : messages[index - 1].createdAt
+                ), let day = ChatTimeline.dayLabel(message.createdAt, locale: locale) {
+                    dateSeparator(day)
+                }
+                MessageRow(
+                    message: message,
+                    card: isDemo || crate?.cards == true ? cardSessions[message.id] : nil,
+                    agent: selectedAgent,
+                    locale: locale,
+                    isSpeaking: voice.playing,
+                    onReadAloud: {
+                        if voice.playing {
+                            voice.stop()
+                        } else {
+                            voice.play(message.text)
+                        }
+                    },
+                    onPreviewImage: { filename, data in
+                        imagePreview = ImagePreviewItem(filename: filename, data: data)
+                    }
+                )
+                .id(message.id)
+                .onGeometryChange(for: CGFloat?.self) { geo in
+                    let frame = geo.frame(in: .named(Self.scrollSpaceName))
+                    guard scrollViewportHeight > 0,
+                          frame.maxY > 0,
+                          frame.minY < scrollViewportHeight else {
+                        return nil
+                    }
+                    return frame.midY
+                } action: { midY in
+                    if let midY {
+                        visibleMessageMidY[message.id] = midY
+                    } else {
+                        visibleMessageMidY.removeValue(forKey: message.id)
+                    }
+                    updateVisibleAnchorMessageID()
+                }
+                .onDisappear {
+                    if visibleMessageMidY.removeValue(forKey: message.id) != nil {
+                        updateVisibleAnchorMessageID()
+                    }
+                }
+            }
+        }
+
+        if isSelectedAgentWorking {
+            workingStatusRow
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private func updateVisibleAnchorMessageID() {
+        guard scrollViewportHeight > 0 else { return }
+        let targetY = scrollViewportHeight * 0.5
+        visibleAnchorMessageID = visibleMessageMidY.min { lhs, rhs in
+            let dl = abs(lhs.value - targetY)
+            let dr = abs(rhs.value - targetY)
+            return dl == dr ? lhs.key < rhs.key : dl < dr
+        }?.key
+    }
+
+    private func updateNearBottomFromGeometry() {
+        guard scrollViewportHeight > 0, let maxY = bottomSentinelMaxY else { return }
+        let near = maxY <= scrollViewportHeight + Self.nearBottomTolerance
+        if near != isNearBottom {
+            isNearBottom = near
+        }
+        if near {
+            if hasUnreadBelow {
+                withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
+                    hasUnreadBelow = false
+                }
+            }
+            markLatestAssistantReadIfNeeded()
+        }
     }
 
     private var unpairedOnboardingBody: some View {
@@ -849,10 +940,7 @@ struct Chat: View {
 
     private var floatingScrollPill: some View {
         Button {
-            hasUnreadBelow = false
-            isNearBottom = true
             requestScroll(to: Self.bottomSentinelID, anchor: .bottom, animated: true)
-            markLatestAssistantReadIfNeeded()
         } label: {
             if hasUnreadBelow {
                 HStack(spacing: 6) {
@@ -917,101 +1005,132 @@ struct Chat: View {
                     pendingAttachmentsStrip
                 }
 
-                HStack(alignment: .bottom, spacing: 6) {
-                    if connected {
-                        Menu {
-                            Button {
-                                editing = false
-                                attachmentTargetConversation = currentConversationTarget
-                                showingPhotoPicker = true
-                            } label: {
-                                Label("chatAttachPhoto", systemImage: "photo.on.rectangle")
-                            }
-                            Button {
-                                editing = false
-                                attachmentTargetConversation = currentConversationTarget
-                                showingFileImporter = true
-                            } label: {
-                                Label("chatAttachFile", systemImage: "doc")
-                            }
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.title3.weight(.medium))
-                                .foregroundStyle(canAttach ? Color.primary : Color.secondary.opacity(0.5))
-                                .frame(width: 44, height: 44)
-                                .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        composerTextField
+                        HStack(spacing: 10) {
+                            composerAttachButton
+                            Spacer(minLength: 0)
+                            composerMicButton(blocked: blocked)
+                            composerSendButton
                         }
-                        .disabled(!canAttach)
-                        .accessibilityLabel(Text("chatAttachMenuLabel"))
-                        .accessibilityIdentifier("attachMedia")
                     }
-
-                    TextField("draft", text: $draft, axis: .vertical)
-                        .lineLimit(1...6)
-                        .focused($editing)
-                        .disabled(voice.listening || isSendingCurrentConversation || hasMissingSelection)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .frame(minHeight: 44)
-                        .background(
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .stroke(Color(uiColor: .separator).opacity(0.45), lineWidth: 0.5)
-                        )
-                        .accessibilityIdentifier("draft")
-
-                    Button {
-                        toggleDictation()
-                    } label: {
-                        Image(systemName: voice.listening ? "stop.fill" : (blocked ? "mic.slash" : "mic"))
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(voice.listening ? Color.white : Color.primary)
-                            .frame(width: 44, height: 44)
-                            .background(
-                                Circle()
-                                    .fill(voice.listening ? Color.red : Color(uiColor: .tertiarySystemFill))
-                            )
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                } else {
+                    HStack(alignment: .bottom, spacing: 6) {
+                        composerAttachButton
+                        composerTextField
+                        composerMicButton(blocked: blocked)
+                        composerSendButton
                     }
-                    .buttonStyle(.plain)
-                    .disabled(hasMissingSelection)
-                    .accessibilityLabel(voice.listening ? Text("stop") : Text("dictate"))
-                    .accessibilityValue(blocked ? Text("microphoneBlocked") : Text(verbatim: ""))
-                    .accessibilityIdentifier("dictate")
-
-                    Button {
-                        sendDraft()
-                    } label: {
-                        Group {
-                            if isSendingCurrentConversation {
-                                ProgressView()
-                                    .tint(.white)
-                            } else {
-                                Image(systemName: "arrow.up")
-                                    .font(.body.weight(.bold))
-                                    .foregroundStyle(canSend ? Color.white : Color.secondary)
-                            }
-                        }
-                        .frame(width: 44, height: 44)
-                        .background(
-                            Circle()
-                                .fill((canSend || isSendingCurrentConversation) ? Color.accentColor : Color(uiColor: .tertiarySystemFill))
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                    .accessibilityLabel(Text("send"))
-                    .accessibilityIdentifier("send")
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
             }
             .frame(maxWidth: ReadableColumn.maxWidth)
             .frame(maxWidth: .infinity)
         }
         .background(.bar)
+    }
+
+    @ViewBuilder
+    private var composerAttachButton: some View {
+        if connected {
+            Menu {
+                Button {
+                    editing = false
+                    attachmentTargetConversation = currentConversationTarget
+                    showingPhotoPicker = true
+                } label: {
+                    Label("chatAttachPhoto", systemImage: "photo.on.rectangle")
+                }
+                Button {
+                    editing = false
+                    attachmentTargetConversation = currentConversationTarget
+                    showingFileImporter = true
+                } label: {
+                    Label("chatAttachFile", systemImage: "doc")
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(canAttach ? Color.primary : Color.secondary.opacity(0.5))
+                    .frame(width: 44, height: 44)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+                    .clipShape(Circle())
+            }
+            .disabled(!canAttach)
+            .accessibilityLabel(Text("chatAttachMenuLabel"))
+            .accessibilityIdentifier("attachMedia")
+        }
+    }
+
+    private var composerTextField: some View {
+        TextField("draft", text: $draft, axis: .vertical)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 1...4 : 1...6)
+            .focused($editing)
+            .disabled(voice.listening || isSendingCurrentConversation || hasMissingSelection)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(minHeight: 44)
+            .background(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .stroke(Color(uiColor: .separator).opacity(0.45), lineWidth: 0.5)
+            )
+            .accessibilityIdentifier("draft")
+    }
+
+    private func composerMicButton(blocked: Bool) -> some View {
+        Button {
+            toggleDictation()
+        } label: {
+            Image(systemName: voice.listening ? "stop.fill" : (blocked ? "mic.slash" : "mic"))
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(voice.listening ? Color.white : Color.primary)
+                .frame(width: 44, height: 44)
+                .background(
+                    Circle()
+                        .fill(voice.listening ? Color.red : Color(uiColor: .tertiarySystemFill))
+                )
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(hasMissingSelection)
+        .accessibilityLabel(voice.listening ? Text("stop") : Text("dictate"))
+        .accessibilityValue(blocked ? Text("microphoneBlocked") : Text(verbatim: ""))
+        .accessibilityIdentifier("dictate")
+    }
+
+    private var composerSendButton: some View {
+        Button {
+            sendDraft()
+        } label: {
+            Group {
+                if isSendingCurrentConversation {
+                    ProgressView()
+                        .tint(.white)
+                } else {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(canSend ? Color.white : Color.secondary)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .background(
+                Circle()
+                    .fill((canSend || isSendingCurrentConversation) ? Color.accentColor : Color(uiColor: .tertiarySystemFill))
+            )
+            .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSend)
+        .accessibilityLabel(Text("send"))
+        .accessibilityIdentifier("send")
     }
 
     private var pendingAttachmentsStrip: some View {
@@ -1171,6 +1290,8 @@ struct Chat: View {
     private func cancelWaiting() {
         pollTask?.cancel()
         pollTask = nil
+        visibleMessageMidY = [:]
+        bottomSentinelMaxY = nil
         waitingForReply = false
         notice = "bridgeReplyPending"
     }
@@ -1485,6 +1606,8 @@ struct Chat: View {
         pendingAttachments = []
         attachmentsByConversation = [:]
         attachmentTargetConversation = nil
+        visibleMessageMidY = [:]
+        bottomSentinelMaxY = nil
         waitingForReply = false
         offlineCache = false
         hasUnreadBelow = false
@@ -1560,7 +1683,6 @@ struct Chat: View {
         if arrivedNewReply {
             if isNearBottom || !preserveReadingPosition {
                 requestScroll(to: Self.bottomSentinelID, anchor: .bottom, animated: !wasEmpty)
-                markLatestAssistantReadIfNeeded()
             } else {
                 hasUnreadBelow = true
             }
@@ -1568,9 +1690,29 @@ struct Chat: View {
             if wasEmpty && !updated.isEmpty {
                 requestScroll(to: Self.bottomSentinelID, anchor: .bottom, animated: false)
             }
-            markLatestAssistantReadIfNeeded()
+            if bottomSentinelMaxY != nil {
+                markLatestAssistantReadIfNeeded()
+            }
         }
     }
+
+    #if DEBUG
+    private func deliverSimulatedDemoReply() {
+        let nextIndex = messages.count
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        let reply = BridgeMessage(
+            id: "demo-incoming-\(nextIndex)",
+            turnID: "demo-incoming-turn-\(nextIndex)",
+            role: "assistant",
+            text: "Incoming test reply #\(nextIndex)",
+            createdAt: iso.string(from: Date()),
+            channelID: selectedChannelID,
+            model: nil
+        )
+        applyUpdatedMessages(messages + [reply], preserveReadingPosition: true)
+    }
+    #endif
 
     private func loadInitialCache() async {
         #if DEBUG
@@ -1696,7 +1838,9 @@ struct Chat: View {
             pollTask?.cancel()
             pollTask = nil
             olderWork?.cancel()
-            waitingForReply = false
+            visibleMessageMidY = [:]
+        bottomSentinelMaxY = nil
+        waitingForReply = false
             loadingOlder = false
             nextBefore = nil
             hasUnreadBelow = false
@@ -1726,7 +1870,6 @@ struct Chat: View {
             } else {
                 isNearBottom = true
                 requestScroll(to: Self.bottomSentinelID, anchor: .bottom, animated: false)
-                markLatestAssistantReadIfNeeded()
             }
         }
 
@@ -1767,7 +1910,9 @@ struct Chat: View {
                     if !pendingTurns.contains(where: { $0.agentID == agentID && $0.channelID == channelID }) {
                         pollTask?.cancel()
                         pollTask = nil
-                        waitingForReply = false
+                        visibleMessageMidY = [:]
+        bottomSentinelMaxY = nil
+        waitingForReply = false
                     }
                 case .missingAgent(let agentID):
                     selectedAgentID = agentID
@@ -1976,6 +2121,8 @@ struct Chat: View {
     private func disconnectBridge() {
         guard !isDemo else { return }
         busy = true
+        visibleMessageMidY = [:]
+        bottomSentinelMaxY = nil
         waitingForReply = false
         notice = nil
         voice.stop()
@@ -2147,7 +2294,9 @@ struct Chat: View {
         pollTask = Task {
             defer {
                 if !Task.isCancelled {
-                    waitingForReply = false
+                    visibleMessageMidY = [:]
+        bottomSentinelMaxY = nil
+        waitingForReply = false
                 }
             }
             for attempt in 0..<30 {
@@ -2235,6 +2384,7 @@ private enum AttachmentFormatting {
 }
 
 private struct MessageRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let message: BridgeMessage
     let card: AgentCardSession?
     let agent: BridgeAgent?
@@ -2340,25 +2490,31 @@ private struct MessageRow: View {
                     }
             }
 
-            HStack(spacing: 10) {
-                if let formattedTime {
-                    Text(verbatim: formattedTime)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+            AdaptiveAccessibilityStack(horizontalAlignment: .center, verticalAlignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                HStack(spacing: 10) {
+                    if let formattedTime {
+                        Text(verbatim: formattedTime)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let badge = channelBadgeText, (agent?.channels.count ?? 0) > 1 {
+                        Text(verbatim: badge)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let model = message.model, !model.isEmpty {
+                        Text(verbatim: model)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
                 }
-                if let badge = channelBadgeText, (agent?.channels.count ?? 0) > 1 {
-                    Text(verbatim: badge)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Spacer(minLength: 4)
                 }
-                if let model = message.model, !model.isEmpty {
-                    Text(verbatim: model)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
                 if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button {
                         onReadAloud()
@@ -2366,7 +2522,8 @@ private struct MessageRow: View {
                         Label(isSpeaking ? "stop" : "read", systemImage: isSpeaking ? "stop.fill" : "speaker.wave.2")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .frame(minHeight: 36)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -2677,6 +2834,10 @@ private struct ImageAttachmentPreviewSheet: View {
 private enum ChatDemoMode {
     static var isEnabled: Bool {
         ProcessInfo.processInfo.arguments.contains("-chat-demo")
+    }
+
+    static var allowsSimulatedReply: Bool {
+        isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-incoming-reply")
     }
 
     private struct CardTransport: AgentCardTransport {
