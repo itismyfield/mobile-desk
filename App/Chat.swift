@@ -229,13 +229,7 @@ struct Chat: View {
                 }
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Divider()
-                    .background {
-                        Color(uiColor: .systemGroupedBackground)
-                            .ignoresSafeArea(edges: .top)
-                    }
-            }
+            .modifier(OpaqueTopBar())
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 composerBar
             }
@@ -777,17 +771,17 @@ struct Chat: View {
 
             Toggle("autoplay", isOn: $autoplay)
 
-            LabeledContent("spoken") {
-                Picker("spoken", selection: Binding(get: { selectedLang }, set: { speechLocale = $0 })) {
-                    ForEach(Voice.languages.supported, id: \.self) { id in
-                        Text(verbatim: locale.localizedString(forIdentifier: id) ?? id).tag(id)
-                    }
+            MenuPickerField(
+                title: "spoken",
+                selection: Binding(get: { selectedLang }, set: { speechLocale = $0 }),
+                value: Text(verbatim: locale.localizedString(forIdentifier: selectedLang) ?? selectedLang)
+            ) {
+                ForEach(Voice.languages.supported, id: \.self) { id in
+                    Text(verbatim: locale.localizedString(forIdentifier: id) ?? id).tag(id)
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .disabled(voice.listening)
-                .accessibilityIdentifier("dictationLanguage")
             }
+            .disabled(voice.listening)
+            .accessibilityIdentifier("dictationLanguage")
 
             Toggle("finishOnPause", isOn: $finishOnPause)
                 .disabled(voice.listening)

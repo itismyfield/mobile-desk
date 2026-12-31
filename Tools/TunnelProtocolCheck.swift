@@ -63,11 +63,59 @@ enum TunnelProtocolCheck {
         for name in ["photo.jpg", "photo (1).jpg", "README", ".env"] {
             try Data("kept".utf8).write(to: directory.appendingPathComponent(name))
         }
-        let collected = try await ipc.collectReceivedFiles(into: .init(directory: directory, isAvailable: true))
+        let availableInbox = TaildropInbox(directory: directory, isAvailable: true)
+        let collected = try await ipc.collectReceivedFiles(into: availableInbox)
         try expect(collected.files.map(\.id) == ["4"], "readable files move once")
         for (name, content) in [("photo.jpg", "kept"), ("photo (2).jpg", "1"), ("README (1)", "2"), (".env (1)", "3")] {
             let data = try Data(contentsOf: directory.appendingPathComponent(name))
             try expect(data == Data(content.utf8), "collected \(name)")
+        }
+        try Data("ignored".utf8).write(to: directory.appendingPathComponent(".DS_Store"))
+        try files.createDirectory(at: directory.appendingPathComponent("nested", isDirectory: true), withIntermediateDirectories: true)
+        let saved = availableInbox.savedFiles()
+        try expect(saved.count == 7, "savedFiles lists regular files including dotfiles and skips .DS_Store/dirs")
+        try expect(saved.contains(where: { $0.filename == ".env (1)" && $0.size == 1 }), "savedFiles includes .env (1)")
+        try expect(saved.contains(where: { $0.filename == "photo (2).jpg" && $0.size == 1 }), "savedFiles includes numbered duplicate")
+        try expect(TaildropInbox(directory: directory, isAvailable: false).savedFiles().isEmpty, "unavailable inbox returns empty savedFiles")
+        let outside = root.appendingPathComponent("outside.txt")
+        try Data("stay".utf8).write(to: outside)
+        var rejectedInvalidMove = false
+        do {
+            try availableInbox.move(TaildropFile(id: "5", filename: "../escape.txt", size: 4, path: outside.path, sender: "", receivedAt: 0))
+        } catch {
+            rejectedInvalidMove = true
+        }
+        try expect(rejectedInvalidMove && files.fileExists(atPath: outside.path), "move rejects path traversal filename")
+        var rejectedOutsideDelete = false
+        do {
+            try availableInbox.delete(SavedTaildropFile(id: "outside.txt", filename: "outside.txt", size: 4, url: outside, modifiedAt: nil))
+        } catch {
+            rejectedOutsideDelete = true
+        }
+        try expect(rejectedOutsideDelete && files.fileExists(atPath: outside.path), "delete rejects file outside inbox")
+        let linkURL = directory.appendingPathComponent("link.jpg")
+        try files.createSymbolicLink(at: linkURL, withDestinationURL: directory.appendingPathComponent("photo.jpg"))
+        try expect(!availableInbox.savedFiles().contains(where: { $0.filename == "link.jpg" }), "savedFiles skips symlinks")
+        var rejectedSymlinkDelete = false
+        do {
+            try availableInbox.delete(SavedTaildropFile(id: "link.jpg", filename: "link.jpg", size: 4, url: linkURL, modifiedAt: nil))
+        } catch {
+            rejectedSymlinkDelete = true
+        }
+        try expect(rejectedSymlinkDelete && files.fileExists(atPath: directory.appendingPathComponent("photo.jpg").path), "delete rejects symlink without deleting target")
+        var rejectedDirDelete = false
+        do {
+            try availableInbox.delete(SavedTaildropFile(id: "nested", filename: "nested", size: 0, url: directory.appendingPathComponent("nested"), modifiedAt: nil))
+        } catch {
+            rejectedDirDelete = true
+        }
+        try expect(rejectedDirDelete && files.fileExists(atPath: directory.appendingPathComponent("nested").path), "delete rejects directory")
+        if let photo2 = saved.first(where: { $0.filename == "photo (2).jpg" }) {
+            try availableInbox.delete(photo2)
+            try expect(!files.fileExists(atPath: photo2.url.path), "delete removes saved file inside inbox")
+            try expect(availableInbox.savedFileCount == 6, "savedFileCount updates after delete")
+        } else {
+            throw Failure(check: "missing photo (2).jpg in savedFiles")
         }
     }
 

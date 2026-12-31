@@ -67,6 +67,8 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes: [audio, processing, remote-notification, screen-capture]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         NSSupportsLiveActivities: true
         NSSupportsLiveActivitiesFrequentUpdates: true
         BGTaskSchedulerPermittedIdentifiers:
@@ -125,6 +127,7 @@ targets:
     entitlements:
       path: ../build/DeviceInfo/MobileDeskRoute.entitlements
       properties:
+        com.apple.security.application-groups: ["$(MOBILE_DESK_APP_GROUP)"]
         com.apple.developer.networking.networkextension: [packet-tunnel-provider]
     dependencies:
       - framework: ../build/DeviceDeps/RouteLab.a

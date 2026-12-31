@@ -341,6 +341,7 @@ struct AutomationsView: View {
             }
         }
         .navigationTitle("autoTitle")
+        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .automatic)
         .toolbar {
             if isPaired {
                 ToolbarItem(placement: .topBarTrailing) {

@@ -3,7 +3,15 @@ import Foundation
 import NetworkExtension
 #endif
 
-struct TaildropInbox {
+struct SavedTaildropFile: Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    let filename: String
+    let size: Int64
+    let url: URL
+    let modifiedAt: Date?
+}
+
+struct TaildropInbox: Sendable {
     let directory: URL
     let isAvailable: Bool
 
@@ -20,11 +28,49 @@ struct TaildropInbox {
     }
 
     var savedFileCount: Int {
-        guard isAvailable else { return 0 }
-        return (try? FileManager.default.contentsOfDirectory(atPath: directory.path).count) ?? 0
+        savedFiles().count
+    }
+
+    func savedFiles() -> [SavedTaildropFile] {
+        guard isAvailable else { return [] }
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: keys,
+            options: []
+        ) else {
+            return []
+        }
+        let items: [SavedTaildropFile] = urls.compactMap { url in
+            let name = url.lastPathComponent
+            guard !name.isEmpty, name != ".DS_Store" else { return nil }
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isRegularFile == true,
+                  values.isSymbolicLink != true else {
+                return nil
+            }
+            return SavedTaildropFile(
+                id: name,
+                filename: name,
+                size: Int64(values.fileSize ?? 0),
+                url: url,
+                modifiedAt: values.contentModificationDate
+            )
+        }
+        return items.sorted { lhs, rhs in
+            let leftDate = lhs.modifiedAt ?? .distantPast
+            let rightDate = rhs.modifiedAt ?? .distantPast
+            if leftDate != rightDate {
+                return leftDate > rightDate
+            }
+            return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending
+        }
     }
 
     func move(_ file: TaildropFile) throws {
+        guard Self.isValidFilename(file.filename) else {
+            throw CocoaError(.fileReadInvalidFileName)
+        }
         let files = FileManager.default
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         var number = 0
@@ -37,6 +83,30 @@ struct TaildropInbox {
                 number += 1
             }
         }
+    }
+
+    func delete(_ file: SavedTaildropFile) throws {
+        guard isAvailable, Self.isValidFilename(file.filename) else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        let root = directory.resolvingSymlinksInPath().standardizedFileURL
+        let parent = file.url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        guard parent == root, file.url.lastPathComponent == file.filename else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        let target = root.appendingPathComponent(file.filename, isDirectory: false)
+        let attrs = try FileManager.default.attributesOfItem(atPath: target.path)
+        guard attrs[.type] as? FileAttributeType == .typeRegular else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        guard unlink(target.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EPERM)
+        }
+    }
+
+    private static func isValidFilename(_ filename: String) -> Bool {
+        guard !filename.isEmpty, filename != ".", filename != ".." else { return false }
+        return !filename.contains("/") && !filename.contains("\\")
     }
 
     private static func numbered(_ filename: String, _ number: Int) -> String {

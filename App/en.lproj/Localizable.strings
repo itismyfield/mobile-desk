@@ -320,7 +320,7 @@
 "autoPresetCheck15m" = "Every 15 min";
 "autoPresetCheck1h" = "Every 1 hour";
 "autoPresetCheck1d" = "Every 1 day";
-"autoEditorTitle" = "Automation setup";
+"autoEditorTitle" = "Automation";
 "autoEditorSave" = "Save";
 "autoEditorTrigger" = "Trigger";
 "autoEditorAgent" = "Agent";
@@ -328,7 +328,7 @@
 "autoEditorName" = "Name (optional)";
 "autoEditorNamePlaceholder" = "Name (optional · auto-filled if empty)";
 "autoEditorPrompt" = "Instruction";
-"autoEditorPromptPlaceholder" = "Describe what the agent should do when triggered.";
+"autoEditorPromptPlaceholder" = "What should the agent do?";
 "autoEditorPromptRequired" = "Enter an instruction for the agent.";
 "autoEditorPromptTooLong" = "Shorten the instruction to 8,192 UTF-8 bytes or less.";
 "autoTimeMode" = "Schedule type";
@@ -644,3 +644,7 @@
 "catchUpDictationStart" = "Start dictation";
 "catchUpSend" = "Send";
 "catchUpSelectionDone" = "Done";
+"taildropOpenFileAccessibility" = "Open %@";
+"taildropShareFileAccessibility" = "Share %@";
+"taildropAvailableFooter" = "Received files move to Mobile Desk › Taildrop in the Files app. Tap a file here to open it, or share it to save elsewhere.";
+"taildropDeleteFailed" = "Could not delete the file. Try again.";

@@ -143,6 +143,7 @@ struct CallView: View {
             }
             .modifier(ReadableColumn())
             .modifier(ProfilePrivacy())
+            .modifier(RegularWidthOpaqueTopBar())
             .navigationTitle("callTitle")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -411,6 +412,8 @@ struct CallView: View {
                                 HStack(spacing: 8) {
                                     Image(systemName: "rectangle.on.rectangle.slash").accessibilityHidden(true)
                                     Text(verbatim: profileText("화면 공유 중지", "Stop screen share", locale: locale))
+                                        .lineLimit(nil)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                                 .frame(maxWidth: .infinity)
                             }
@@ -426,6 +429,8 @@ struct CallView: View {
                                 HStack(spacing: 8) {
                                     Image(systemName: "rectangle.inset.filled.and.person.filled").accessibilityHidden(true)
                                     Text(verbatim: profileText("화면 공유 시작", "Start screen share", locale: locale))
+                                        .lineLimit(nil)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                                 .frame(maxWidth: .infinity)
                             }
@@ -596,11 +601,14 @@ struct CallView: View {
     }
 
     private var accountSection: some View {
-        Section {
-            HStack {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout())
+        return Section {
+            layout {
                 Text(runtime.isSignedIn ? "callSignedIn" : "callSignInRequired")
                     .accessibilityIdentifier(runtime.isSignedIn ? "callSignedIn" : "callSignInRequired")
-                Spacer()
+                Spacer(minLength: 0)
                 if runtime.changingAccount {
                     ProgressView()
                 } else if runtime.isSignedIn {

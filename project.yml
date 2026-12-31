@@ -33,6 +33,8 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         MobileDeskAppGroup: "$(MOBILE_DESK_APP_GROUP)"
         MobileDeskKeychainGroup: "$(AppIdentifierPrefix)$(MOBILE_DESK_APP_ID).bridge"
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         NSSupportsLiveActivities: true
     entitlements:
       path: build/SimulatorInfo/MobileDesk.entitlements

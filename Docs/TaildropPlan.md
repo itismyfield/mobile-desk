@@ -2,9 +2,9 @@
 
 ## 지금 되는 것과 남은 것
 
-- VPN이 켜져 있으면 확장(`MobileDeskRoute`)이 Taildrop 파일을 받아 디스크에 저장하고 알림을 띄운다. 설정의 Tailscale 화면에서 받기를 켜고 끄고, 받은 파일을 확인하고 지울 수 있다. 기본값은 켜짐이다.
-- **받은 파일을 앱이나 파일 앱에서 여는 것은 아직 안 된다.** 앱은 확장의 샌드박스를 읽을 수 없다. 아래 App Group 등록과 프로젝트 설정이 끝나면 코드 변경 없이 공유 저장소로 바뀐다.
-- 실제 iPad에서 300MB 파일 하나를 끝까지 받았고, 그동안 확장 메모리는 최고 약 20MB였다. iPhone에서는 아직 시험하지 않았다. Mac에서 가짜 제어 서버에 붙인 두 노드가 WireGuard로 파일을 주고받는 시험(`TestTaildropBetweenNodes`)까지 통과했다.
+- VPN이 켜져 있으면 확장(`MobileDeskRoute`)이 Taildrop 파일을 공유 App Group 컨테이너(`Taildrop/`)에 받아 저장하고 알림을 띄운다. 기본값은 켜짐이다.
+- VPN이 켜져 있는 상태에서 설정의 Tailscale 화면을 열면 공유 컨테이너의 받은 파일이 앱의 `Documents/Taildrop/`로 옮겨진다. 이미 옮겨진 파일은 VPN이 꺼져 있어도 앱 안에서 바로 열어 보거나(QuickLook) 공유·파일에 저장·삭제할 수 있고, 파일 앱의 **Mobile Desk › Taildrop**에서도 열 수 있다.
+- 실제 iPad에서 300MB 파일 하나를 끝까지 받았고, 그동안 확장 메모리는 최고 약 20MB였다. 1GB 실기 전송과 iPhone에서는 아직 시험하지 않았다. Mac에서 가짜 제어 서버에 붙인 두 노드가 WireGuard로 파일을 주고받는 시험(`TestTaildropBetweenNodes`)까지 통과했다.
 
 ## 구조
 
@@ -42,7 +42,7 @@ Taildrop/
 
 확장의 한도는 50MB다. 파일 내용은 `io.Copy`의 32KiB 버퍼를 거쳐 바로 디스크로 간다. 이어받기 해시는 64KiB씩 읽는다. 256MiB 전송 시험은 복사 버퍼가 32KiB를 넘거나 Go 힙이 8MiB 넘게 늘면 실패한다. 엔진의 기존 제한(`SetMemoryLimit` 35MiB, `SetGCPercent` 25)도 그대로 적용된다.
 
-기기에서의 최고 메모리는 재지 않았다. 첫 기기 시험에서 수백 MB 파일을 보내며 설정의 확장 메모리 값을 확인한다.
+실제 iPad에서 300MB 파일을 받을 때 확장 최고 메모리는 약 20MB였고, 1GB 전송은 실기기에서 추가로 확인한다.
 
 ## 앱을 열지 않고 파일 앱에 보이게 하려면
 
@@ -67,19 +67,7 @@ Taildrop/
 1. Identifiers › App Groups에서 그룹 두 개를 등록한다.
 2. App ID 네 개에서 App Groups를 켜고 같은 줄의 그룹만 연결한다. 기존 Network Extensions 권한은 그대로 둔다.
 3. 네 App ID의 프로비저닝 프로파일을 다시 만들어 내려받는다.
-4. `Tools/device_project.yml`의 `MobileDesk`와 `MobileDeskRoute` 권한에 그룹을 넣는다.
+4. `Tools/device_project.yml`의 `MobileDesk`와 `MobileDeskRoute` 권한에 `com.apple.security.application-groups: ["$(MOBILE_DESK_APP_GROUP)"]`가 들어 있고, `MobileDesk`의 `info.properties`에 `UIFileSharingEnabled: true`와 `LSSupportsOpeningDocumentsInPlace: true`가 켜져 있다.
+5. 기기에서 확인한다. 다른 기기에서 파일을 보내고, 알림을 받고, Tailscale 화면에서 바로 열거나 공유하고, 파일 앱의 Mobile Desk › Taildrop에서도 연다.
 
-   ```yaml
-   com.apple.security.application-groups: ["group.$(MOBILE_DESK_APP_ID)"]
-   ```
-
-5. `MobileDesk`의 `info.properties`에 파일 공유 키를 넣는다. 두 키가 모두 있어야 앱이 파일을 옮긴다.
-
-   ```yaml
-   UIFileSharingEnabled: true
-   LSSupportsOpeningDocumentsInPlace: true
-   ```
-
-6. 기기에서 확인한다. 다른 기기에서 파일을 보내고, 알림을 받고, Tailscale 화면을 열고, 파일 앱의 Mobile Desk › Taildrop에서 연다.
-
-4번을 등록 전에 넣으면 서명이 실패하므로 등록과 함께 바꾼다. 등록 전에 받은 파일은 확장이 다음에 시작할 때 공유 컨테이너로 옮겨진다. 5번은 앱의 `Documents` 전체를 파일 앱에 보인다. 지금 앱은 `Documents`를 다른 용도로 쓰지 않는다.
+App Group을 등록하기 전 빌드로 받은 파일은 확장이 다음에 시작할 때 공유 컨테이너로 옮겨진다. `UIFileSharingEnabled`와 `LSSupportsOpeningDocumentsInPlace`는 앱의 `Documents` 전체를 파일 앱에 보인다. 지금 앱은 `Documents`를 다른 용도로 쓰지 않는다.

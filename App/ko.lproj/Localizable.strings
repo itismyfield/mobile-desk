@@ -320,7 +320,7 @@
 "autoPresetCheck15m" = "15분마다 확인";
 "autoPresetCheck1h" = "1시간마다 확인";
 "autoPresetCheck1d" = "1일마다 확인";
-"autoEditorTitle" = "자동 작업 설정";
+"autoEditorTitle" = "자동 작업";
 "autoEditorSave" = "저장";
 "autoEditorTrigger" = "시작 방식";
 "autoEditorAgent" = "담당 에이전트";
@@ -328,7 +328,7 @@
 "autoEditorName" = "이름 (선택)";
 "autoEditorNamePlaceholder" = "이름 (선택 · 비워 두면 자동 생성)";
 "autoEditorPrompt" = "지시 내용";
-"autoEditorPromptPlaceholder" = "에이전트가 실행될 때 할 일을 적으세요.";
+"autoEditorPromptPlaceholder" = "에이전트가 할 일을 쓰세요.";
 "autoEditorPromptRequired" = "에이전트가 할 지시 내용을 입력하세요.";
 "autoEditorPromptTooLong" = "지시 내용을 UTF-8 기준 8,192바이트 이하로 줄이세요.";
 "autoTimeMode" = "실행 방식";
@@ -644,3 +644,7 @@
 "catchUpDictationStart" = "받아쓰기 시작";
 "catchUpSend" = "보내기";
 "catchUpSelectionDone" = "선택 완료";
+"taildropOpenFileAccessibility" = "%@ 열기";
+"taildropShareFileAccessibility" = "%@ 공유";
+"taildropAvailableFooter" = "받은 파일은 파일 앱의 Mobile Desk › Taildrop 폴더로 옮겨집니다. 여기서 눌러 바로 열거나 다른 앱·파일에 공유할 수 있습니다.";
+"taildropDeleteFailed" = "파일을 삭제하지 못했습니다. 다시 시도하세요.";

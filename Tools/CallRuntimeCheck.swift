@@ -1564,7 +1564,7 @@ private enum CallRuntimeCheck {
         await hangupPeer.receive(try JSONSerialization.data(withJSONObject: hangupBatch))
         await hangupGate.waitUntilStarted()
         try await eventually("hangup ends call while auto-save stays in flight") {
-            !hangupRuntime.hasSession
+            !hangupRuntime.hasSession && !hangupRuntime.stopping
         }
         let hangupCancelled = await hangupGate.cancelled
         try check(!hangupCancelled && hangupRuntime.memoryNotice == nil,

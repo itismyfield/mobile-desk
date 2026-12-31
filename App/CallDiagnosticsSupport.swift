@@ -840,6 +840,8 @@ struct DiagnosticIssueView: View {
                     systemImage: copied ? "checkmark" : "doc.on.doc"
                 )
                 .font(.footnote.weight(.medium))
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)

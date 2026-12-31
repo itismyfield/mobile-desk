@@ -540,6 +540,7 @@ struct VoicePreview: View {
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("preferredKoreanVoiceID") private var preferredKoreanVoiceID = ""
     @AppStorage("speechRateMultiplier") private var speechRateMultiplier = 1.0
     @AppStorage("callAudioRouteMode") private var callAudioRouteMode: CallAudioRouteMode = .a2dpMediaCoexistence
@@ -554,30 +555,19 @@ struct VoicePreview: View {
         }, set: { preferredKoreanVoiceID = $0 })
     }
 
-    private var koreanVoicePicker: some View {
-        Picker("koreanVoice", selection: selectedVoice) {
-            Text("automaticVoice").tag("")
-            ForEach(koreanVoices, id: \.identifier) { descriptor in
-                voiceLabel(descriptor).tag(descriptor.identifier)
-            }
-        }
-        .pickerStyle(.menu)
-        .labelsHidden()
-        .accessibilityIdentifier("preferredKoreanVoiceID")
+    private var selectedVoiceLabel: Text {
+        koreanVoices.first { $0.identifier == selectedVoice.wrappedValue }.map(voiceLabel) ?? Text("automaticVoice")
     }
 
     private var speechSettings: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("koreanVoice")
-                    koreanVoicePicker
-                }
-            } else {
-                LabeledContent("koreanVoice") {
-                    koreanVoicePicker
+            MenuPickerField(title: "koreanVoice", selection: selectedVoice, value: selectedVoiceLabel) {
+                Text("automaticVoice").tag("")
+                ForEach(koreanVoices, id: \.identifier) { descriptor in
+                    voiceLabel(descriptor).tag(descriptor.identifier)
                 }
             }
+            .accessibilityIdentifier("preferredKoreanVoiceID")
             if recommendsEnhancedKoreanVoice {
                 Text("enhancedKoreanVoiceHelp").font(.footnote).foregroundStyle(.secondary)
             }
@@ -713,7 +703,9 @@ struct VoicePreview: View {
             }
             .opacity(phase == .active ? 1 : 0)
             .background(Color(uiColor: .systemGroupedBackground))
+            .modifier(RegularWidthOpaqueTopBar())
             .navigationTitle("Mobile Desk")
+            .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .automatic)
             .onDisappear { voice.stop() }
             .onAppear {
                 if sample.isEmpty { sample = String(localized: "sample", locale: locale) }

@@ -40,6 +40,8 @@ class DeviceProjectTests(unittest.TestCase):
                          ["[audio, processing, remote-notification, screen-capture]"])
         self.assertIn("NSMicrophoneUsageDescription:", info)
         self.assertIn("NSSpeechRecognitionUsageDescription:", info)
+        self.assertIn("UIFileSharingEnabled: true\n", info)
+        self.assertIn("LSSupportsOpeningDocumentsInPlace: true\n", info)
         self.assertIn('NSBonjourServices: ["_remotepairing-pairable-host._tcp.", "_remotepairing._tcp."]\n', info)
         self.assertNotIn("MOBILE_DESK_LOCAL_TUNNEL_TEST", self.spec)
         self.assertIn("- target: MobileDeskRoute\n  embed: true", block(self.app, "dependencies"))
@@ -107,6 +109,7 @@ class DeviceProjectTests(unittest.TestCase):
         for target in (self.app, self.route):
             props = block(block(target, "entitlements"), "properties")
             self.assertIn("com.apple.developer.networking.networkextension: [packet-tunnel-provider]", props)
+            self.assertIn('com.apple.security.application-groups: ["$(MOBILE_DESK_APP_GROUP)"]', props)
 
     def test_extension_only_engine(self):
         self.assertNotRegex(self.app + block(self.spec, "settings"), r"RouteLab|Route/Engine")

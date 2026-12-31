@@ -14,7 +14,7 @@ To disconnect a paired device, open the agent chat in Mobile Desk, open **Chat s
 
 **Install only on devices you own and control.** Screen sharing and remote control can expose screen contents and perform actions on your device. Starting Mobile Desk VPN can replace your active VPN. It stays on after the call ends. To switch back, select your previous VPN in Settings. See [network behavior](Docs/Network.md).
 
-**Mobile Desk VPN receives Taildrop files by default.** Devices that your tailnet allows can send files to it. You can list and delete received files, but you cannot open them in Mobile Desk or Files yet. To stop receiving, open **Settings** > **Tailscale VPN** in the app. See [Taildrop](Docs/TaildropPlan.md).
+**Mobile Desk VPN receives Taildrop files by default.** Devices that your tailnet allows can send files to it. Received files move into **Mobile Desk > Taildrop** in the Files app, and you can open, share, save to Files, or delete them from **Settings > Tailscale VPN**. To stop receiving, turn off Receive Files there. See [Taildrop](Docs/TaildropPlan.md).
 
 ### Choose a build
 
@@ -120,7 +120,7 @@ iPhone이나 iPad에서 ChatGPT에 직접 전화를 걸거나 Mac에서 실행 �
 
 **본인이 소유하고 직접 관리하는 기기에만 설치하세요.** 화면을 공유하면 화면 내용이 상대에게 보이고, 원격 조작을 허용하면 상대가 기기에서 작업할 수 있습니다. Mobile Desk VPN을 켜면 기존 VPN 연결이 바뀔 수 있습니다. 통화를 마쳐도 VPN은 켜져 있습니다. 이전 VPN을 다시 쓰려면 설정에서 직접 선택하세요. [VPN 동작 안내](Docs/Network.md)
 
-**Mobile Desk VPN을 켜면 Taildrop 파일 받기도 기본으로 켜집니다.** 내 tailnet에서 허용한 기기가 파일을 보낼 수 있습니다. 받은 파일은 목록에서 보고 지울 수 있지만, 아직 Mobile Desk나 파일 앱에서 열 수는 없습니다. 받지 않으려면 앱의 **설정** > **Tailscale VPN**에서 끄세요. [Taildrop 안내](Docs/TaildropPlan.md)
+**Mobile Desk VPN을 켜면 Taildrop 파일 받기도 기본으로 켜집니다.** 내 tailnet에서 허용한 기기가 파일을 보낼 수 있습니다. 받은 파일은 파일 앱의 **Mobile Desk > Taildrop** 폴더로 옮겨지며, 앱의 **설정 > Tailscale VPN**에서도 바로 열거나 공유·파일에 저장·삭제할 수 있습니다. 받지 않으려면 그 화면에서 파일 받기를 끄세요. [Taildrop 안내](Docs/TaildropPlan.md)
 
 ### 빌드 고르기
 

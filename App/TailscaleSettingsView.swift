@@ -3,6 +3,9 @@ import SwiftUI
 #if canImport(NetworkExtension)
 import NetworkExtension
 #endif
+#if canImport(QuickLook)
+import QuickLook
+#endif
 
 struct TailscaleSettingsView: View {
     var onMacPeerAuthorized: ((TailscalePeer) -> Void)? = nil
@@ -34,11 +37,24 @@ struct TailscaleSettingsView: View {
     @State private var errorCode: DiagnosticErrorCode?
     @State private var noticeMessage: String?
     @State private var postLoginPoll: Task<Void, Never>?
+    private enum TaildropDeleteTarget {
+        case staged(TaildropFile)
+        case saved(SavedTaildropFile)
+
+        var filename: String {
+            switch self {
+            case .staged(let file): file.filename
+            case .saved(let file): file.filename
+            }
+        }
+    }
+
     @State private var taildrop: TaildropStatus?
-    @State private var savedFileCount = 0
+    @State private var savedFiles: [SavedTaildropFile] = []
+    @State private var previewFileURL: URL?
     @State private var taildropBusy = false
     @State private var taildropError: String?
-    @State private var fileToDelete: TaildropFile?
+    @State private var fileToDelete: TaildropDeleteTarget?
     private let inbox = TaildropInbox.documents
 
     private var isKorean: Bool {
@@ -289,7 +305,9 @@ struct TailscaleSettingsView: View {
     }
 
     private var taildropSection: some View {
-        Section {
+        let stagedFiles = isConnected ? (taildrop?.files ?? []) : []
+        let totalReceived = stagedFiles.count + savedFiles.count
+        return Section {
             if !isConnected {
                 Text(t("Turn on VPN to change file receiving.", "VPN을 켜면 파일 받기 설정을 바꿀 수 있습니다."))
                     .font(.footnote)
@@ -306,15 +324,6 @@ struct TailscaleSettingsView: View {
                     LabeledContent(t("Receiving Now", "받는 중"), value: fileCountLabel(taildrop.receiving))
                         .monospacedDigit()
                 }
-                LabeledContent(
-                    t("Received Files", "받은 파일"),
-                    value: fileCountLabel(taildrop.files.count + savedFileCount)
-                )
-                .monospacedDigit()
-                .accessibilityIdentifier("taildropReceivedFiles")
-                ForEach(taildrop.files) { file in
-                    taildropFileRow(file)
-                }
             } else {
                 Text(t(
                     "Could not load file receiving. Stop the VPN, then start it again.",
@@ -323,6 +332,20 @@ struct TailscaleSettingsView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("taildropUnavailable")
+            }
+            if isConnected && taildrop != nil || !savedFiles.isEmpty {
+                LabeledContent(
+                    t("Received Files", "받은 파일"),
+                    value: fileCountLabel(totalReceived)
+                )
+                .monospacedDigit()
+                .accessibilityIdentifier("taildropReceivedFiles")
+            }
+            ForEach(savedFiles) { file in
+                savedTaildropFileRow(file)
+            }
+            ForEach(stagedFiles) { file in
+                taildropFileRow(file)
             }
             if let taildropError {
                 Text(taildropError)
@@ -339,9 +362,9 @@ struct TailscaleSettingsView: View {
                     "VPN이 켜져 있으면 같은 Tailscale 계정의 기기나 관리자가 허용한 기기에서 파일을 보낼 수 있습니다. 꺼도 이미 받은 파일은 남습니다."
                 ))
                 Text(inbox.isAvailable
-                    ? t(
-                        "Opening this screen moves received files to Mobile Desk › Taildrop in the Files app.",
-                        "이 화면을 열면 받은 파일이 파일 앱의 Mobile Desk › Taildrop 폴더로 옮겨집니다."
+                    ? AppStrings.text(
+                        "taildropAvailableFooter",
+                        defaultValue: "Received files move to Mobile Desk › Taildrop in the Files app. Tap a file here to open it, or share it to save elsewhere."
                     )
                     : t(
                         "This build can receive and store files, but cannot open them yet.",
@@ -349,18 +372,69 @@ struct TailscaleSettingsView: View {
                     ))
             }
         }
+        #if canImport(QuickLook)
+        .quickLookPreview($previewFileURL)
+        #endif
         .confirmationDialog(
             t("Delete “\(fileToDelete?.filename ?? "")”?", "‘\(fileToDelete?.filename ?? "")’ 파일을 삭제할까요?"),
             isPresented: Binding(get: { fileToDelete != nil }, set: { if !$0 { fileToDelete = nil } }),
             titleVisibility: .visible,
             presenting: fileToDelete
-        ) { file in
+        ) { target in
             Button(t("Delete File", "파일 삭제"), role: .destructive) {
-                Task { await deleteReceivedFile(file) }
+                Task { await deleteTaildropTarget(target) }
             }
         } message: { _ in
             Text(t("You can’t undo this.", "삭제한 파일은 되살릴 수 없습니다."))
         }
+    }
+
+    private func savedTaildropFileRow(_ file: SavedTaildropFile) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                previewFileURL = file.url
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: file.filename)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                    Text(verbatim: savedTaildropFileDetail(file))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(AppStrings.format(
+                "taildropOpenFileAccessibility",
+                defaultValue: "Open %@",
+                file.filename
+            ))
+            ShareLink(item: file.url) {
+                Image(systemName: "square.and.arrow.up")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(AppStrings.format(
+                "taildropShareFileAccessibility",
+                defaultValue: "Share %@",
+                file.filename
+            ))
+            Button(role: .destructive) {
+                fileToDelete = .saved(file)
+            } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.borderless)
+            .disabled(taildropBusy)
+            .accessibilityLabel(t("Delete \(file.filename)", "\(file.filename) 삭제"))
+        }
+        .accessibilityIdentifier("taildropSavedFileRow.\(file.id)")
+    }
+
+    private func savedTaildropFileDetail(_ file: SavedTaildropFile) -> String {
+        file.size.formatted(.byteCount(style: .file).locale(locale))
     }
 
     private func taildropFileRow(_ file: TaildropFile) -> some View {
@@ -375,7 +449,7 @@ struct TailscaleSettingsView: View {
             }
             Spacer()
             Button(role: .destructive) {
-                fileToDelete = file
+                fileToDelete = .staged(file)
             } label: {
                 Image(systemName: "trash")
             }
@@ -692,6 +766,8 @@ struct TailscaleSettingsView: View {
             vpnStatus = .invalid
             status = nil
             proxyStatus = nil
+            taildrop = nil
+            await reloadSavedFiles()
             errorMessage = t("Route extension not found in app bundle.", "앱 번들에서 터널 확장을 찾지 못했습니다.")
             errorCode = .vpnTunnelUnavailable
             return
@@ -721,22 +797,35 @@ struct TailscaleSettingsView: View {
             } else {
                 status = nil
                 proxyStatus = nil
+                taildrop = nil
                 cancelBridgePeerProbing()
                 respondingBridgeIPs = []
+                await reloadSavedFiles()
             }
             errorMessage = nil
             errorCode = nil
         } catch {
+            taildrop = nil
+            await reloadSavedFiles()
             errorMessage = describe(error)
             errorCode = DiagnosticErrorCode.forVPNError(error)
         }
+        #else
+        await reloadSavedFiles()
         #endif
+    }
+
+    private func reloadSavedFiles() async {
+        let currentInbox = inbox
+        savedFiles = await Task.detached(priority: .userInitiated) {
+            currentInbox.savedFiles()
+        }.value
     }
 
     #if canImport(NetworkExtension)
     private func loadTaildrop(_ ipc: TunnelIPC) async {
         taildrop = try? await ipc.collectReceivedFiles(into: inbox)
-        savedFileCount = inbox.savedFileCount
+        await reloadSavedFiles()
         taildropError = nil
     }
     #endif
@@ -748,10 +837,35 @@ struct TailscaleSettingsView: View {
         )) { try await $0.setTaildropEnabled(enabled) }
     }
 
+    private func deleteTaildropTarget(_ target: TaildropDeleteTarget) async {
+        switch target {
+        case .staged(let file):
+            await deleteReceivedFile(file)
+        case .saved(let file):
+            await deleteSavedFile(file)
+        }
+    }
+
+    private func deleteSavedFile(_ file: SavedTaildropFile) async {
+        taildropError = nil
+        do {
+            if previewFileURL == file.url {
+                previewFileURL = nil
+            }
+            try inbox.delete(file)
+            await reloadSavedFiles()
+        } catch {
+            taildropError = AppStrings.text(
+                "taildropDeleteFailed",
+                defaultValue: "Could not delete the file. Try again."
+            )
+        }
+    }
+
     private func deleteReceivedFile(_ file: TaildropFile) async {
-        await updateTaildrop(failure: t(
-            "Could not delete the file. Try again.",
-            "파일을 삭제하지 못했습니다. 다시 시도하세요."
+        await updateTaildrop(failure: AppStrings.text(
+            "taildropDeleteFailed",
+            defaultValue: "Could not delete the file. Try again."
         )) { try await $0.clearReceivedFile(id: file.id) }
     }
 
@@ -938,6 +1052,7 @@ struct TailscaleSettingsView: View {
             vpnStatus = active.connection.status
             if vpnStatus != .connected {
                 status = nil
+                taildrop = nil
             }
             if let onDemandError {
                 errorMessage = describe(onDemandError, saving: true)
