@@ -1,8 +1,16 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::{Parser, Subcommand, ValueEnum};
-use mobile_call_bridge::control::batch::{BatchInput, execute_batch_with_options};
+use mobile_call_bridge::control::apns::{ApnsClient, ApnsConfig, ApnsError};
+use mobile_call_bridge::control::batch::{BatchAction, BatchInput, execute_batch_with_options};
 use mobile_call_bridge::control::coords::DisplayMetrics;
 use mobile_call_bridge::control::device::{INNER_UNAVAILABLE_GUIDANCE, LiveDeviceSession};
+use mobile_call_bridge::control::goal::{
+    GoalError, ProxyGoalPayload, send_proxy_goal, validate_goal,
+};
+use mobile_call_bridge::control::goal_daemon::{
+    GoalDaemon, GoalDaemonRequest, default_min_update_interval, format_daemon_reply_json,
+    send_goal_daemon_request,
+};
 use mobile_call_bridge::control::hold_client::HoldSession;
 use mobile_call_bridge::control::keychain::{
     ClaimError, NotifyError, NotifyKind, ProxyNotifyPayload, claim_proxy_token, load_proxy_token,
@@ -31,8 +39,85 @@ struct Cli {
     proxy_token: Option<String>,
     #[arg(long, global = true, env = "CONTROL_CTL_HOLD_SOCK")]
     hold_sock: Option<PathBuf>,
+    #[arg(long, global = true, env = "MOBILE_DESK_GOAL_SOCK")]
+    goal_sock: Option<PathBuf>,
+    #[arg(
+        long,
+        global = true,
+        env = "MOBILE_DESK_APNS_CONFIG",
+        hide_env_values = true
+    )]
+    apns_config: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
+}
+
+fn build_apns_client(cli: &Cli, warn_on_error: bool) -> Option<ApnsClient> {
+    let path = cli.apns_config.as_deref()?;
+    let config = match ApnsConfig::from_json_file(path) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            if warn_on_error {
+                eprintln!(
+                    "mobile-desk goal-daemon: APNs config unavailable ({}); falling back to proxy notifications",
+                    match err {
+                        ApnsError::InvalidConfig(_) => "invalid_config",
+                        ApnsError::KeyLoad(_) => "key_load_failed",
+                        _ => "config_error",
+                    }
+                );
+            }
+            return None;
+        }
+    };
+    match ApnsClient::new(config) {
+        Ok(client) => Some(client),
+        Err(_) => {
+            if warn_on_error {
+                eprintln!(
+                    "mobile-desk goal-daemon: APNs client initialization failed; falling back to proxy notifications"
+                );
+            }
+            None
+        }
+    }
+}
+
+async fn deliver_proxy_goal(
+    addr: &str,
+    token: &str,
+    goal: Option<&str>,
+) -> Result<Value, CliError> {
+    let payload = match goal {
+        Some(clean_goal) => ProxyGoalPayload {
+            goal: clean_goal.to_owned(),
+            clear: false,
+        },
+        None => ProxyGoalPayload {
+            goal: String::new(),
+            clear: true,
+        },
+    };
+    let resp = send_proxy_goal(addr, token, &payload)
+        .await
+        .map_err(|err| match err {
+            GoalError::Unauthorized => CliError::Json(json!({
+                "ok": false,
+                "error": "unauthorized",
+            })),
+            GoalError::PeerNotAllowed => CliError::Json(json!({
+                "ok": false,
+                "error": "peer_not_allowed",
+            })),
+            other => CliError::Message(other.to_string()),
+        })?;
+    let serialized = serde_json::to_value(&resp)
+        .map_err(|e| CliError::Message(format!("failed serializing goal response: {e}")))?;
+    if resp.ok {
+        Ok(serialized)
+    } else {
+        Err(CliError::Json(serialized))
+    }
 }
 
 enum CliError {
@@ -80,6 +165,15 @@ enum Command {
         #[arg(long)]
         body: String,
     },
+    Goal {
+        #[arg(long, conflicts_with_all = ["clear", "stdin"])]
+        set: Option<String>,
+        #[arg(long, default_value_t = false, conflicts_with_all = ["set", "stdin"])]
+        clear: bool,
+        #[arg(long, default_value_t = false, conflicts_with_all = ["set", "clear"])]
+        stdin: bool,
+    },
+    GoalDaemon,
     Display {
         udid: Option<String>,
     },
@@ -99,6 +193,8 @@ enum Command {
         no_return_screen: bool,
         #[arg(long, default_value_t = false)]
         include_screenshot: bool,
+        #[arg(long)]
+        goal: Option<String>,
     },
     LaunchNoActivate {
         udid: String,
@@ -211,6 +307,14 @@ fn display_output(metrics: &DisplayMetrics) -> Result<String, CliError> {
 }
 
 async fn run(cli: Cli) -> Result<String, CliError> {
+    let goal_sock = cli
+        .goal_sock
+        .as_deref()
+        .filter(|path| !path.as_os_str().is_empty());
+    let apns_client = match &cli.command {
+        Command::GoalDaemon => build_apns_client(&cli, true),
+        _ => None,
+    };
     let proxy_addr = cli.proxy_addr.as_deref();
     let proxy_token = cli.proxy_token.as_deref();
     let hold_sock = cli
@@ -280,6 +384,184 @@ async fn run(cli: Cli) -> Result<String, CliError> {
                 Err(CliError::Json(serialized))
             }
         }
+        Command::GoalDaemon => {
+            let addr = proxy_addr.filter(|a| !a.trim().is_empty()).ok_or_else(|| {
+                CliError::Message("--proxy-addr is required for goal-daemon".to_owned())
+            })?;
+            let sock = goal_sock.ok_or_else(|| {
+                CliError::Message("--goal-sock is required for goal-daemon".to_owned())
+            })?;
+            let token = match proxy_token.filter(|t| !t.is_empty()) {
+                Some(explicit) => explicit.to_owned(),
+                None => load_proxy_token(addr).await.map_err(CliError::Message)?,
+            };
+            let daemon = GoalDaemon::new(
+                addr.to_owned(),
+                token,
+                apns_client,
+                default_min_update_interval(),
+            );
+            daemon.serve(sock).await.map_err(CliError::Message)?;
+            Ok(json!({ "ok": true, "stopped": true }).to_string())
+        }
+        Command::Goal { set, clear, stdin } => {
+            if let Some(sock) = goal_sock {
+                if stdin {
+                    let mut input = String::new();
+                    std::io::stdin()
+                        .read_to_string(&mut input)
+                        .map_err(|e| CliError::Message(format!("failed reading stdin: {e}")))?;
+                    let mut results = Vec::new();
+                    for raw_line in input.lines() {
+                        let line = raw_line.trim();
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let item: Value = serde_json::from_str(line).map_err(|e| {
+                            CliError::Message(format!("invalid goal JSON line: {e}"))
+                        })?;
+                        if let Some(wait_ms) = item.get("wait_ms").and_then(Value::as_u64) {
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                wait_ms.min(10_000),
+                            ))
+                            .await;
+                            continue;
+                        }
+                        let is_clear = item.get("clear").and_then(Value::as_bool).unwrap_or(false);
+                        let req = if is_clear {
+                            GoalDaemonRequest::Clear { wait: true }
+                        } else if let Some(raw_goal) = item.get("set").and_then(Value::as_str) {
+                            let clean = validate_goal(raw_goal, &[]).map_err(|err| {
+                                CliError::Json(json!({
+                                    "ok": false,
+                                    "error": match err {
+                                        GoalError::Sensitive => "sensitive_goal",
+                                        GoalError::ContainsTypedText => "typed_text_in_goal",
+                                        _ => "invalid_goal",
+                                    },
+                                    "message": err.to_string(),
+                                }))
+                            })?;
+                            GoalDaemonRequest::Set {
+                                goal: clean,
+                                wait: true,
+                            }
+                        } else {
+                            return Err(CliError::Message(
+                                "each stdin JSON line must have set, clear, or wait_ms".to_owned(),
+                            ));
+                        };
+                        let reply = send_goal_daemon_request(sock, &req)
+                            .await
+                            .map_err(CliError::Message)?;
+                        results.push(format_daemon_reply_json(&reply));
+                    }
+                    return Ok(json!({ "ok": true, "results": results }).to_string());
+                }
+                let req = if clear {
+                    GoalDaemonRequest::Clear { wait: true }
+                } else if let Some(raw_goal) = set {
+                    let clean = validate_goal(&raw_goal, &[]).map_err(|err| {
+                        CliError::Json(json!({
+                            "ok": false,
+                            "error": match err {
+                                GoalError::Sensitive => "sensitive_goal",
+                                GoalError::ContainsTypedText => "typed_text_in_goal",
+                                _ => "invalid_goal",
+                            },
+                            "message": err.to_string(),
+                        }))
+                    })?;
+                    GoalDaemonRequest::Set {
+                        goal: clean,
+                        wait: true,
+                    }
+                } else {
+                    return Err(CliError::Message(
+                        "specify --set <text>, --clear, or --stdin for goal".to_owned(),
+                    ));
+                };
+                let reply = send_goal_daemon_request(sock, &req)
+                    .await
+                    .map_err(CliError::Message)?;
+                let val = format_daemon_reply_json(&reply);
+                return if reply.ok {
+                    Ok(val.to_string())
+                } else {
+                    Err(CliError::Json(val))
+                };
+            }
+            let addr = proxy_addr
+                .ok_or_else(|| CliError::Message("--proxy-addr is required for goal".to_owned()))?;
+            let token = match proxy_token {
+                Some(explicit) => explicit.to_owned(),
+                None => load_proxy_token(addr).await.map_err(CliError::Message)?,
+            };
+            if stdin {
+                let mut input = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut input)
+                    .map_err(|e| CliError::Message(format!("failed reading stdin: {e}")))?;
+                let mut results = Vec::new();
+                for raw_line in input.lines() {
+                    let line = raw_line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let item: Value = serde_json::from_str(line)
+                        .map_err(|e| CliError::Message(format!("invalid goal JSON line: {e}")))?;
+                    if let Some(wait_ms) = item.get("wait_ms").and_then(Value::as_u64) {
+                        tokio::time::sleep(std::time::Duration::from_millis(wait_ms.min(10_000)))
+                            .await;
+                        continue;
+                    }
+                    let is_clear = item.get("clear").and_then(Value::as_bool).unwrap_or(false);
+                    let clean_goal = if is_clear {
+                        None
+                    } else if let Some(raw_goal) = item.get("set").and_then(Value::as_str) {
+                        Some(validate_goal(raw_goal, &[]).map_err(|err| {
+                            CliError::Json(json!({
+                                "ok": false,
+                                "error": match err {
+                                    GoalError::Sensitive => "sensitive_goal",
+                                    GoalError::ContainsTypedText => "typed_text_in_goal",
+                                    _ => "invalid_goal",
+                                },
+                                "message": err.to_string(),
+                            }))
+                        })?)
+                    } else {
+                        return Err(CliError::Message(
+                            "each stdin JSON line must have set, clear, or wait_ms".to_owned(),
+                        ));
+                    };
+                    let out = deliver_proxy_goal(addr, &token, clean_goal.as_deref()).await?;
+                    results.push(out);
+                }
+                return Ok(json!({ "ok": true, "results": results }).to_string());
+            }
+            let clean_goal = if clear {
+                None
+            } else if let Some(raw_goal) = set {
+                Some(validate_goal(&raw_goal, &[]).map_err(|err| {
+                    CliError::Json(json!({
+                        "ok": false,
+                        "error": match err {
+                            GoalError::Sensitive => "sensitive_goal",
+                            GoalError::ContainsTypedText => "typed_text_in_goal",
+                            _ => "invalid_goal",
+                        },
+                        "message": err.to_string(),
+                    }))
+                })?)
+            } else {
+                return Err(CliError::Message(
+                    "specify --set <text>, --clear, or --stdin for goal".to_owned(),
+                ));
+            };
+            let out = deliver_proxy_goal(addr, &token, clean_goal.as_deref()).await?;
+            Ok(out.to_string())
+        }
         Command::Display { udid } => {
             if let Some(hold) = connect_hold(hold_sock, proxy_addr, udid.as_deref()).await? {
                 return display_output(hold.display_metrics());
@@ -323,6 +605,7 @@ async fn run(cli: Cli) -> Result<String, CliError> {
             screenshot_cmd,
             no_return_screen,
             include_screenshot,
+            goal,
         } => {
             let (udid, batch_json) = if proxy_addr.is_some() || hold_sock.is_some() {
                 match second {
@@ -353,13 +636,67 @@ async fn run(cli: Cli) -> Result<String, CliError> {
             if include_screenshot {
                 spec.include_screenshot = true;
             }
-            let hold = connect_hold(hold_sock, proxy_addr, udid.as_deref()).await?;
+            let (validated_goal, mut goal_warning) = prepare_batch_goal(goal, &spec.actions);
+            if goal_sock.is_none() && validated_goal.is_some() {
+                goal_warning = Some(
+                    "--goal in batch requires --goal-sock; start control-ctl goal-daemon first (goal skipped)"
+                        .to_owned(),
+                );
+            }
+            let attach_warn = |mut err: CliError, warn: &Option<String>| -> CliError {
+                if let Some(w) = warn {
+                    match err {
+                        CliError::Json(ref mut val) => {
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert("goal_warning".to_owned(), Value::String(w.clone()));
+                            }
+                        }
+                        CliError::Message(msg) => {
+                            return CliError::Json(json!({
+                                "ok": false,
+                                "error": msg,
+                                "goal_warning": w,
+                            }));
+                        }
+                    }
+                }
+                err
+            };
+            let hold = connect_hold(hold_sock, proxy_addr, udid.as_deref())
+                .await
+                .map_err(|e| attach_warn(e, &goal_warning))?;
             let outcome = if let Some(mut hold) = hold {
+                if let (Some(sock), Some(clean_goal)) = (goal_sock, validated_goal.as_ref())
+                    && let Err(err) = send_goal_daemon_request(
+                        sock,
+                        &GoalDaemonRequest::Set {
+                            goal: clean_goal.clone(),
+                            wait: false,
+                        },
+                    )
+                    .await
+                {
+                    goal_warning.get_or_insert(err);
+                }
                 let outcome = execute_batch_with_options(&mut hold, &spec).await;
                 hold.cleanup().await;
                 outcome
             } else {
-                let mut session = connect_session(proxy_addr, proxy_token, udid.as_deref()).await?;
+                let mut session = connect_session(proxy_addr, proxy_token, udid.as_deref())
+                    .await
+                    .map_err(|e| attach_warn(e, &goal_warning))?;
+                if let (Some(sock), Some(clean_goal)) = (goal_sock, validated_goal.as_ref())
+                    && let Err(err) = send_goal_daemon_request(
+                        sock,
+                        &GoalDaemonRequest::Set {
+                            goal: clean_goal.clone(),
+                            wait: false,
+                        },
+                    )
+                    .await
+                {
+                    goal_warning.get_or_insert(err);
+                }
                 session.set_screen_commands(udid.unwrap_or_default(), elements_cmd, screenshot_cmd);
                 let outcome = execute_batch_with_options(&mut session, &spec).await;
                 session.cleanup().await;
@@ -378,9 +715,20 @@ async fn run(cli: Cli) -> Result<String, CliError> {
                     if let Some(screen_error) = done.screen_error {
                         body["screen_error"] = Value::String(screen_error);
                     }
+                    if let Some(warn) = goal_warning {
+                        body["goal_warning"] = Value::String(warn);
+                    }
                     Ok(body.to_string())
                 }
-                Err(err) => Err(CliError::Json(err.failure_payload())),
+                Err(err) => {
+                    let mut payload = err.failure_payload();
+                    if let Some(warn) = goal_warning
+                        && let Some(obj) = payload.as_object_mut()
+                    {
+                        obj.insert("goal_warning".to_owned(), Value::String(warn));
+                    }
+                    Err(CliError::Json(payload))
+                }
             }
         }
         Command::LaunchNoActivate {
@@ -412,5 +760,61 @@ async fn run(cli: Cli) -> Result<String, CliError> {
             })
             .to_string())
         }
+    }
+}
+
+fn prepare_batch_goal(
+    raw_goal: Option<String>,
+    actions: &[BatchAction],
+) -> (Option<String>, Option<String>) {
+    let Some(raw_goal) = raw_goal else {
+        return (None, None);
+    };
+    let typed: Vec<&str> = actions
+        .iter()
+        .filter_map(|action| match action {
+            BatchAction::Type { text } | BatchAction::Paste { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    match validate_goal(&raw_goal, &typed) {
+        Ok(clean) => (Some(clean), None),
+        Err(err) => {
+            let code = match err {
+                GoalError::Sensitive => "sensitive_goal",
+                GoalError::ContainsTypedText => "typed_text_in_goal",
+                _ => "invalid_goal",
+            };
+            (None, Some(format!("goal skipped ({code}): {err}")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_goal_skips_sensitive_and_typed_text_without_blocking() {
+        let actions = vec![BatchAction::Type {
+            text: "secret999".to_owned(),
+        }];
+        let (goal, warn) = prepare_batch_goal(Some("비밀번호는 123456".to_owned()), &actions);
+        assert!(goal.is_none());
+        assert!(warn.as_deref().unwrap_or("").contains("sensitive_goal"));
+
+        let (goal, warn) = prepare_batch_goal(Some("검색어 secret999 확인".to_owned()), &actions);
+        assert!(goal.is_none());
+        assert!(warn.as_deref().unwrap_or("").contains("typed_text_in_goal"));
+    }
+
+    #[test]
+    fn batch_goal_allows_short_digit_type_with_alarm_goal() {
+        let actions = vec![BatchAction::Type {
+            text: "1".to_owned(),
+        }];
+        let (goal, warn) = prepare_batch_goal(Some("1시 알람 설정".to_owned()), &actions);
+        assert_eq!(goal.as_deref(), Some("1시 알람 설정"));
+        assert!(warn.is_none());
     }
 }

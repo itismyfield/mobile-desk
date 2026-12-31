@@ -23,6 +23,7 @@ settings:
     MOBILE_DESK_ROUTE_ID: org.example.MobileDesk.route
     MOBILE_DESK_WIDGETS_ID: org.example.MobileDesk.widgets
     MOBILE_DESK_APP_GROUP: "group.$(MOBILE_DESK_APP_ID)"
+    MOBILE_DESK_APS_ENVIRONMENT: development
     DEVELOPMENT_TEAM: "$(MOBILE_DESK_SIGNING_TEAM)"
     CODE_SIGN_STYLE: Automatic
 targets:
@@ -64,13 +65,15 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        UIBackgroundModes: [audio, processing, screen-capture]
+        UIBackgroundModes: [audio, processing, remote-notification, screen-capture]
         NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
         BGTaskSchedulerPermittedIdentifiers:
           - "$(PRODUCT_BUNDLE_IDENTIFIER).control.enroll.*"
     entitlements:
       path: ../build/DeviceInfo/MobileDesk.entitlements
       properties:
+        aps-environment: "$(MOBILE_DESK_APS_ENVIRONMENT)"
         com.apple.security.application-groups: ["$(MOBILE_DESK_APP_GROUP)"]
         com.apple.developer.networking.networkextension: [packet-tunnel-provider]
     dependencies:

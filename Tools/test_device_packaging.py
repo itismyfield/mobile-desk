@@ -37,7 +37,7 @@ class DeviceProjectTests(unittest.TestCase):
         self.assertIn("path: ../App\n", block(self.app, "sources"))
         info = block(block(self.app, "info"), "properties")
         self.assertEqual(re.findall(r"^UIBackgroundModes: (.+)$", info, re.MULTILINE),
-                         ["[audio, processing, screen-capture]"])
+                         ["[audio, processing, remote-notification, screen-capture]"])
         self.assertIn("NSMicrophoneUsageDescription:", info)
         self.assertIn("NSSpeechRecognitionUsageDescription:", info)
         self.assertIn('NSBonjourServices: ["_remotepairing-pairable-host._tcp.", "_remotepairing._tcp."]\n', info)

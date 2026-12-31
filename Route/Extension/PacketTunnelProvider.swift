@@ -8,6 +8,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private static let proxyConfigKey = "proxy.config.v1"
     private let queue = DispatchQueue(label: "mobile-desk.tunnel")
     private let packets = DispatchQueue(label: "mobile-desk.packets", qos: .userInitiated)
+    private let goalPresenter: any MacGoalPresenting = NotificationMacGoalPresenter.system()
     private var generation = 0
     private var bridge: FlowBridge?
     private var backend = BackendState()
@@ -29,6 +30,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             disarm()
             session = ReflectionSession()
             loginRequestedAt = nil
+            goalPresenter.clear()
             return generation
         }
         let initial = NetworkPlan()
@@ -143,6 +145,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             }
         }, notify: { request in
             Self.deliverLocalNotification(request)
+        }, goal: { [goalPresenter] event in
+            goalPresenter.apply(event)
         }, file: { file in
             Self.notifyReceived(file)
         })
@@ -223,6 +227,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             lastPath = nil
             bridge?.stop()
             bridge = nil
+            goalPresenter.clear()
             applying = false
             loginRequestedAt = nil
             backend = BackendState(state: "Stopped")
@@ -358,6 +363,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         case .setMacControlPaused(let paused):
             guard bridge?.setMacControlPaused(paused) == true else { return .rejected(.unavailable) }
             return .macControlUpdated
+        case .setCallActive(let active):
+            guard bridge?.setCallActive(active) == true else { return .rejected(.unavailable) }
+            return .callStateUpdated
+        case .setActivityPushTokens(let tokens):
+            guard bridge?.setActivityPushTokens(tokens) == true else { return .rejected(.unavailable) }
+            return .activityPushTokensUpdated
         case .status:
             guard let bridge else { return .rejected(.unavailable) }
             if let fresh = bridge.backendState() {

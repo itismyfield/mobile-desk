@@ -46,6 +46,32 @@ build_device() {
 build_device -configuration Debug -derivedDataPath build/DeviceDerived build
 ```
 
+### 통화 없이 목표 표시(선택)
+
+통화하지 않을 때 Mac이 기기를 조작하는 동안 잠금 화면과 다이나믹 아일랜드에 목표를 띄운다. 푸시 키가 없으면 소리 없는 알림으로 보여 준다.
+
+1. Apple Developer에서 앱 ID에 Push Notifications를 켜고 프로비저닝 프로파일을 다시 받는다. 빌드 설정 `MOBILE_DESK_APS_ENVIRONMENT`의 기본값은 `development`다.
+2. APNs 키(`.p8`)를 만들고 저장소 밖에 설정 파일을 둔다. 개발용으로 서명한 앱은 `sandbox`, 배포용은 `production`을 쓴다. 키 파일을 디스크에 두지 않으려면 `key_path` 대신 키를 출력하는 명령을 `key_command`에 배열로 적는다.
+
+```json
+{
+  "key_path": "AuthKey.p8",
+  "key_id": "KEY1234567",
+  "team_id": "TEAM123456",
+  "environment": "sandbox"
+}
+```
+
+3. 목표를 맡는 프로세스를 켜 두고 목표를 보낸다. 키는 시작할 때 한 번만 읽어 메모리에 둔다.
+
+```sh
+control-ctl --proxy-addr "$PROXY_ADDR" --goal-sock "$GOAL_SOCK" --apns-config "$APNS_CONFIG" goal-daemon
+control-ctl --goal-sock "$GOAL_SOCK" goal --set "내일 날씨 확인"
+control-ctl --goal-sock "$GOAL_SOCK" goal --clear
+```
+
+여러 동작을 한 번에 보낼 때는 `batch --goal`을 쓴다. 목표를 보내지 못해도 조작은 기다리지 않고 진행한다. 자세한 동작은 [네트워크 안내](Network.md)에 있다.
+
 ## 3. 설치와 회귀 확인
 
 개발자 모드를 켠 등록 기기를 연결하고 로컬 `DEVICE` 변수로 선택한다. 설치 전 앱에 확장이 들어 있는지 확인한다.

@@ -15,6 +15,7 @@ final class FlowBridge: @unchecked Sendable {
     private let onState: @Sendable (BackendState) -> Void
     private let onConfig: @Sendable (NetworkPlan) -> Void
     private let onNotify: @Sendable (ProxyNotificationRequest) -> ProxyNotificationDeliveryResult
+    private let onGoal: @Sendable (ProxyGoalEvent) -> MacGoalDeliveryResult
     private let onFile: @Sendable (TaildropFile) -> Void
 
     init(
@@ -22,12 +23,14 @@ final class FlowBridge: @unchecked Sendable {
         state: @escaping @Sendable (BackendState) -> Void,
         config: @escaping @Sendable (NetworkPlan) -> Void,
         notify: @escaping @Sendable (ProxyNotificationRequest) -> ProxyNotificationDeliveryResult = { _ in .failed("notify_unavailable") },
+        goal: @escaping @Sendable (ProxyGoalEvent) -> MacGoalDeliveryResult = { _ in .failed("goal_unavailable") },
         file: @escaping @Sendable (TaildropFile) -> Void = { _ in }
     ) {
         self.flow = flow
         onState = state
         onConfig = config
         onNotify = notify
+        onGoal = goal
         onFile = file
     }
 
@@ -133,6 +136,28 @@ final class FlowBridge: @unchecked Sendable {
             footprintOut?.pointee = memory.footprint
             peakOut?.pointee = memory.peak
         })
+        RouteEngineSetProxyGoalHandler { ptr, length, errBuf, errLen in
+            autoreleasepool {
+                guard let ptr, length > 0, let bridge = FlowBridge.current.withLock({ $0 }) else {
+                    FlowBridge.writeCError("goal_unavailable", errBuf: errBuf, errLen: errLen)
+                    return 1
+                }
+                let data = Data(bytes: ptr, count: Int(length))
+                guard let event = try? JSONDecoder().decode(ProxyGoalEvent.self, from: data) else {
+                    FlowBridge.writeCError("invalid_goal_payload", errBuf: errBuf, errLen: errLen)
+                    return 1
+                }
+                switch bridge.onGoal(event) {
+                case .delivered:
+                    errBuf?.pointee = nil
+                    errLen?.pointee = 0
+                    return 0
+                case .failed(let message):
+                    FlowBridge.writeCError(message, errBuf: errBuf, errLen: errLen)
+                    return 1
+                }
+            }
+        }
         return true
     }
 
@@ -211,6 +236,18 @@ final class FlowBridge: @unchecked Sendable {
 
     func setMacControlPaused(_ paused: Bool) -> Bool {
         RouteEngineSetMacControlPaused(paused ? 1 : 0) == 0
+    }
+
+    func setCallActive(_ active: Bool) -> Bool {
+        RouteEngineSetCallActive(active ? 1 : 0) == 0
+    }
+
+    func setActivityPushTokens(_ tokens: ActivityPushTokens) -> Bool {
+        guard let data = try? JSONEncoder().encode(tokens), !data.isEmpty else { return false }
+        return data.withUnsafeBytes { buf in
+            guard let base = buf.bindMemory(to: UInt8.self).baseAddress else { return false }
+            return RouteEngineSetActivityPushTokens(UnsafeMutablePointer(mutating: base), Int32(data.count)) == 0
+        }
     }
 
     func openProxyInner(candidatePorts: [UInt16]) -> Bool {
@@ -299,6 +336,7 @@ final class FlowBridge: @unchecked Sendable {
     }
 
     func stop() {
+        RouteEngineSetProxyGoalHandler(nil)
         RouteEngineSetProxyNotifyHandler(nil, nil)
         Self.current.withLock { $0 = nil }
         RouteEngineStop()

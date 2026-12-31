@@ -317,11 +317,77 @@ enum TaildropStorage {
     }
 }
 
+enum MacGoalNotification {
+    static let identifier = "mobileDesk.ext.macGoal"
+    static let category = "mobileDesk.macGoal"
+    static let stopAction = "stop_control"
+    static let kind = "mac_goal"
+}
+
+struct ProxyGoalEvent: Codable, Equatable, Sendable {
+    let action: String
+    let goal: String
+    let isUpdate: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case action
+        case goal
+        case isUpdate = "is_update"
+    }
+
+    init(action: String, goal: String = "", isUpdate: Bool = false) {
+        self.action = action
+        self.goal = goal
+        self.isUpdate = isUpdate
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        action = try container.decode(String.self, forKey: .action)
+        goal = try container.decodeIfPresent(String.self, forKey: .goal) ?? ""
+        isUpdate = try container.decodeIfPresent(Bool.self, forKey: .isUpdate) ?? false
+    }
+}
+
+struct ActivityPushTokens: Codable, Equatable, Sendable, CustomStringConvertible {
+    let environment: String
+    let bundleID: String
+    let pushToStartToken: String
+    let activityPushToken: String
+    let activityID: String
+
+    var description: String { "ActivityPushTokens(redacted)" }
+
+    enum CodingKeys: String, CodingKey {
+        case environment
+        case bundleID = "bundle_id"
+        case pushToStartToken = "push_to_start_token"
+        case activityPushToken = "activity_push_token"
+        case activityID = "activity_id"
+    }
+
+    init(
+        environment: String,
+        bundleID: String,
+        pushToStartToken: String = "",
+        activityPushToken: String = "",
+        activityID: String = ""
+    ) {
+        self.environment = environment
+        self.bundleID = bundleID
+        self.pushToStartToken = pushToStartToken
+        self.activityPushToken = activityPushToken
+        self.activityID = activityID
+    }
+}
+
 enum TunnelCommand: Codable, Sendable, Equatable {
     case status
     case loginURL
     case logout
     case setMacControlPaused(Bool)
+    case setCallActive(Bool)
+    case setActivityPushTokens(ActivityPushTokens)
     case capabilities
     case reflection(TunnelReflectionRequest)
     case configureProxy(TunnelProxyConfiguration)
@@ -437,6 +503,8 @@ enum TunnelReply: Codable, Sendable, Equatable {
     case loginURL(URL?)
     case loggedOut(serverConfirmed: Bool)
     case macControlUpdated
+    case callStateUpdated
+    case activityPushTokensUpdated
     case rejected(TunnelRejection)
     case capabilities(TunnelCapabilities)
     case reflection(TunnelReflectionReceipt)
@@ -531,5 +599,106 @@ struct NetworkPlan: Equatable, Sendable {
     private static func isTailIPv6(_ address: String) -> Bool {
         guard var value = ipv6(address) else { return false }
         return withUnsafeBytes(of: &value) { $0.starts(with: [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]) }
+    }
+}
+
+enum SensitiveTextFilter {
+    private static let sensitivePatterns: [NSRegularExpression] = [
+        "(?i)(?:-----begin\\s+(?:[a-z0-9 ]+\\s+)?private\\s+key-----)",
+        "(?<![A-Za-z0-9_-])sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])",
+        "(?<![A-Za-z0-9_])(?:ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})(?![A-Za-z0-9_])",
+        "(?i)(?<![A-Za-z0-9])bearer\\s+[A-Za-z0-9._\\-]{16,}",
+        "(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
+        "(?:비밀\\s*번호|패스워드|(?<!예)비번(?!호)|암호|인증\\s*번호|인증\\s*코드|보안\\s*코드|보안\\s*번호|핀\\s*번호)(?:\\s*(?:은|는|이|가|을|를))?\\s*(?:[:=]|is)?\\s*(?:\\d{3,}|(?=[A-Za-z0-9!@#$%^&*_.-]{4,})[A-Za-z0-9!@#$%^&*_.-]*\\d[A-Za-z0-9!@#$%^&*_.-]*)",
+        "(?:비밀\\s*번호|패스워드|(?<!예)비번(?!호)|암호)(?:\\s*(?:은|는)|\\s*(?:[:=]|is))\\s*[A-Za-z][A-Za-z!@#$%^&*_.-]{3,}(?![가-힣])",
+        "(?<!\\d)\\d{4,8}\\s*(?:이|가)?\\s*(?:비밀\\s*번호|패스워드|(?<!예)비번(?!호)|암호|인증\\s*번호|인증\\s*코드|보안\\s*코드|핀\\s*번호)",
+        "(?i)(?<![a-z0-9])(?:password|passwd|passcode)(?![a-z0-9])\\s*(?:is|was|[:=]|은|는)\\s*['\"]?[A-Za-z0-9!@#$%^&*_.-]{3,}['\"]?",
+        "(?i)(?<![a-z0-9])(?:password|passwd|passcode)(?![a-z0-9])\\s+(?=[A-Za-z0-9!@#$%^&*_.-]*[\\d!@#$%^&*])[A-Za-z0-9!@#$%^&*_.-]{3,}",
+        "(?i)(?<![a-z0-9])(?:otp|cvv|cvc)(?![a-z0-9])(?:\\s*(?:code|number|번호))?\\s*(?:is|는|은|[:=-])?\\s*\\d{3,8}(?!\\d)",
+        "(?i)(?<![a-z0-9])pin(?![a-z0-9])(?:\\s*(?:code|number|번호))?\\s*(?:is|는|은|[:=-])?\\s*\\d{3,8}(?!\\d)",
+        "(?i)(?<![a-z0-9])(?:secret|security|verification|one[- ]?time)\\s*(?:pass)?code(?![a-z0-9])\\s*(?:is|는|은|[:=-])?\\s*[A-Za-z0-9-]{3,}"
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    private static let koreanIDPattern = try? NSRegularExpression(pattern: "(?<!\\d)(\\d{6})[\\s-]?([1-8]\\d{6})(?!\\d)")
+    private static let cardCandidatePattern = try? NSRegularExpression(pattern: "(?<!\\d)\\d(?:[ -]?\\d){12,18}(?!\\d)")
+
+    static func containsSensitiveData(_ text: String) -> Bool {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        for regex in sensitivePatterns {
+            if regex.firstMatch(in: text, range: range) != nil {
+                return true
+            }
+        }
+        if hasValidKoreanID(text, range: range) {
+            return true
+        }
+        if let cardCandidatePattern {
+            let matches = cardCandidatePattern.matches(in: text, range: range)
+            for match in matches {
+                guard let swiftRange = Range(match.range, in: text) else { continue }
+                let slice = text[swiftRange]
+                if slice.contains("-") && slice.contains(" ") { continue }
+                let digits = slice.compactMap { $0.wholeNumberValue }
+                if isPlausibleCardPrefix(digits) && passesLuhn(digits) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func isPlausibleCardPrefix(_ digits: [Int]) -> Bool {
+        guard let first = digits.first else { return false }
+        if first == 3 || first == 4 || first == 5 || first == 6 || first == 9 {
+            return true
+        }
+        if first == 2, digits.count >= 4 {
+            let prefix4 = digits[0] * 1000 + digits[1] * 100 + digits[2] * 10 + digits[3]
+            return (2221...2720).contains(prefix4)
+        }
+        return false
+    }
+
+    private static func hasValidKoreanID(_ text: String, range: NSRange) -> Bool {
+        guard let koreanIDPattern else { return false }
+        for match in koreanIDPattern.matches(in: text, range: range) {
+            guard match.numberOfRanges == 3,
+                  let frontRange = Range(match.range(at: 1), in: text),
+                  let backRange = Range(match.range(at: 2), in: text) else { continue }
+            let front = Array(text[frontRange])
+            guard front.count == 6,
+                  let yy = Int(String(front[0...1])),
+                  let month = Int(String(front[2...3])),
+                  let day = Int(String(front[4...5])),
+                  let gender = text[backRange].first?.wholeNumberValue else { continue }
+            guard (1...12).contains(month), day >= 1 else { continue }
+            let century = (gender == 3 || gender == 4 || gender == 7 || gender == 8) ? 2000 : 1900
+            let year = century + yy
+            let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+            let maxDay: Int
+            switch month {
+            case 2: maxDay = isLeap ? 29 : 28
+            case 4, 6, 9, 11: maxDay = 30
+            default: maxDay = 31
+            }
+            if day <= maxDay {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func passesLuhn(_ digits: [Int]) -> Bool {
+        guard (13...19).contains(digits.count) else { return false }
+        var sum = 0
+        for (offset, digit) in digits.reversed().enumerated() {
+            if offset % 2 == 1 {
+                let doubled = digit * 2
+                sum += doubled > 9 ? doubled - 9 : doubled
+            } else {
+                sum += digit
+            }
+        }
+        return sum % 10 == 0
     }
 }

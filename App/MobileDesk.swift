@@ -200,8 +200,71 @@ private enum DeskTab {
     case chat, call, automations, skills, settings
 }
 
+#if os(iOS) && canImport(UIKit)
+import UIKit
+
+final class MobileDeskAppDelegate: NSObject, UIApplicationDelegate {
+    private final class TaskIDBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var id: UIBackgroundTaskIdentifier = .invalid
+        func store(_ value: UIBackgroundTaskIdentifier) { lock.withLock { id = value } }
+        func take() -> UIBackgroundTaskIdentifier {
+            lock.withLock {
+                let current = id
+                id = .invalid
+                return current
+            }
+        }
+    }
+
+    @MainActor
+    private static func syncActivityPushTokens(_ snapshot: ActivityPushTokenSnapshot) async {
+        let box = TaskIDBox()
+        let started = UIApplication.shared.beginBackgroundTask(withName: "MobileDeskActivityPushTokenSync") {
+            let expired = box.take()
+            if expired != .invalid {
+                Task { @MainActor in
+                    UIApplication.shared.endBackgroundTask(expired)
+                }
+            }
+        }
+        box.store(started)
+        await TunnelIPC.setActivityPushTokensIfConnected(ActivityPushTokens(
+            environment: snapshot.environment,
+            bundleID: snapshot.bundleID,
+            pushToStartToken: snapshot.pushToStartToken,
+            activityPushToken: snapshot.activityPushToken,
+            activityID: snapshot.activityID
+        ))
+        let remaining = box.take()
+        if remaining != .invalid {
+            UIApplication.shared.endBackgroundTask(remaining)
+        }
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        #if canImport(ActivityKit) && canImport(AppIntents)
+        ControlActivityStopBus.shared.registerFallback {
+            await TunnelIPC.pauseMacControlIfConnected()
+            await ControlLiveActivityManager.endAllHomeAgentImmediate()
+        }
+        ActivityPushTokenObserver.shared.start { snapshot in
+            await Self.syncActivityPushTokens(snapshot)
+        }
+        #endif
+        return true
+    }
+}
+#endif
+
 @main
 struct MobileDesk: App {
+    #if os(iOS) && canImport(UIKit)
+    @UIApplicationDelegateAdaptor(MobileDeskAppDelegate.self) private var appDelegate
+    #endif
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("language") private var language = "auto"

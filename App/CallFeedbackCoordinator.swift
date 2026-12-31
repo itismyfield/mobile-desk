@@ -530,7 +530,35 @@ extension CallRuntime {
     #endif
 
     func syncLiveActivityOnPublish() {
+        let callActive = isPCAgentCallActive || isScreenSharing || hasSession
+        desiredCallActive = callActive
+        if callActive {
+            #if os(iOS)
+            notifications.removeMacGoal()
+            #endif
+            #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
+            liveActivity.endAllHomeAgent()
+            #endif
+        }
+        if lastSyncedCallActive != desiredCallActive, callActiveSyncTask == nil {
+            let tunnel = connectedTunnel
+            callActiveSyncTask = Task { [weak self] in
+                defer { self?.callActiveSyncTask = nil }
+                while let self, self.lastSyncedCallActive != self.desiredCallActive {
+                    let target = self.desiredCallActive
+                    let ok = await tunnel.setCallActive(target)
+                    if ok {
+                        self.lastSyncedCallActive = target
+                    } else {
+                        break
+                    }
+                }
+            }
+        }
         #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
+        if !callActive {
+            pushTokenObserver.pushCurrentIfAvailable()
+        }
         if isPCAgentCallActive {
             let goal = liveActivityText ?? goalText ?? CallLocalization.text(
                 ko: "요청 대기 중", en: "Listening", defaults: defaults
@@ -559,7 +587,7 @@ extension CallRuntime {
             liveActivity.update(goalText: "다시 연결 중")
         } else if !hasSession && !isScreenSharing && !screenSharePending {
             liveActivityReconnecting = false
-            liveActivity.end()
+            liveActivity.end(onlyVoiceCall: true)
         }
         #endif
     }
@@ -766,6 +794,11 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
             textInputButtonTitle: CallLocalization.text(ko: "보내기", en: "Send", defaults: store),
             textInputPlaceholder: CallLocalization.text(ko: "답변 입력", en: "Type a reply", defaults: store)
         )
+        let stopMacGoalAction = UNNotificationAction(
+            identifier: MacGoalNotification.stopAction,
+            title: CallLocalization.text(ko: "멈추기", en: "Stop", defaults: store),
+            options: [.destructive]
+        )
         center.setNotificationCategories([
             UNNotificationCategory(
                 identifier: category,
@@ -776,6 +809,12 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
             UNNotificationCategory(
                 identifier: messageCategory,
                 actions: [replyAction],
+                intentIdentifiers: [],
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: MacGoalNotification.category,
+                actions: [stopMacGoalAction],
                 intentIdentifiers: [],
                 options: []
             )
@@ -837,6 +876,11 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
         center.removeDeliveredNotifications(withIdentifiers: ids)
     }
 
+    func removeMacGoal() {
+        center.removePendingNotificationRequests(withIdentifiers: [MacGoalNotification.identifier])
+        center.removeDeliveredNotifications(withIdentifiers: [MacGoalNotification.identifier])
+    }
+
     private final class NotificationCompletion: @unchecked Sendable {
         let finish: () -> Void
         init(_ finish: @escaping () -> Void) { self.finish = finish }
@@ -847,7 +891,13 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        if notification.request.identifier.hasPrefix("mobileDesk.ext.") {
+        if notification.request.identifier == MacGoalNotification.identifier {
+            if notification.request.content.interruptionLevel == .passive {
+                completionHandler([.list])
+            } else {
+                completionHandler([.banner, .list])
+            }
+        } else if notification.request.identifier.hasPrefix("mobileDesk.ext.") {
             completionHandler([.banner, .list, .sound])
         } else {
             completionHandler([])
@@ -868,7 +918,14 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
         let channelID = (userInfo["channel_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let completion = NotificationCompletion(completionHandler)
         Task { @MainActor in
-            if categoryID == CallNotificationAction.messageCategory {
+            if categoryID == MacGoalNotification.category && action == MacGoalNotification.stopAction {
+                self.removeMacGoal()
+                if let runtime = self.runtime {
+                    await runtime.stopControlAndPauseMac()
+                } else {
+                    await TunnelIPC.pauseMacControlIfConnected()
+                }
+            } else if categoryID == CallNotificationAction.messageCategory {
                 if action == CallNotificationAction.reply {
                     _ = await self.runtime?.handleNotificationTextReply(questionID: nil, rawText: replyText ?? "")
                 }

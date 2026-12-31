@@ -38,13 +38,17 @@ The app itself runs on iOS 17 or later.
 
 **Control during calls:** A screen-sharing call controls the device through the connection that Mobile Desk VPN already keeps open. If that fails before any command is sent, the same call switches to a direct connection. Update the app and `control-ctl` on your Mac together.
 
+**Goals without a call:** While your Mac controls the device outside a call, the Lock Screen and Dynamic Island show what it is doing, even when the app is closed. Set this up in the [device build guide](Docs/DeviceBuild.md); it needs an Apple push key. Without the key, or when iOS does not show the Live Activity within 10 seconds, the goal appears as a silent notification. In our test, iOS allowed 10 new Live Activities by push per hour. Changing the goal does not use up that limit.
+
+Tapping Stop ends control at once. On a locked device, iOS asks you to unlock first. Goal text passes through Apple's servers, so a goal that seems to contain a password, code or token is not shown, but control continues.
+
 **Off, unfinished or untested:**
 
 - Agent cards in chat show sample data in debug builds only. Real messages and button presses are not connected.
 - Freefall is a ChatGPT mode that looks at screenshots and controls the device one step at a time. You can choose it instead of the default, Skydive, when you pick the AI for calls. It uses your ChatGPT plan, so you allow that once when you sign in. If the same action would run a third time on an unchanged screen, it stops and asks you what to do. We have not tested it with a real ChatGPT account yet.
 - Connecting a device directly to an AgentDesk server, and answering agent cards from the app, is off by default. The server side is still in development. When you turn it on with `--device-status-base-url`, a call ends if the bridge cannot check for revoked devices for 10 minutes.
 
-**Device verification:** Automated checks use synthetic data and do not prove behavior on physical hardware. We have used live ChatGPT calls, enrollment, screen sharing and control on our own iPads, including one over cellular. On an iPad, we also received a 300 MB Taildrop file and a notification while the app was closed. Treat these as **unverified on device**: every feature on iPhone, Korean text entry in other apps, sharing, widgets, Live Activity on a locked device, Bluetooth audio, and the battery and memory use of agent icons.
+**Device verification:** Automated checks use synthetic data and do not prove behavior on physical hardware. We have used live ChatGPT calls, enrollment, screen sharing and control on our own iPads, including one over cellular. On an iPad, we also received a 300 MB Taildrop file and a notification while the app was closed, and saw goals appear, change and disappear on the Lock Screen. Treat these as **unverified on device**: every feature on iPhone, Korean text entry in other apps, sharing, widgets, the call Live Activity on a locked device, Bluetooth audio, and the battery and memory use of agent icons.
 
 ### Build for the simulator
 
@@ -140,13 +144,17 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 
 **통화 중 조작:** 화면을 공유하는 통화는 Mobile Desk VPN이 이미 열어 둔 연결로 기기를 조작합니다. 명령을 보내기 전에 이 연결이 실패하면 같은 통화에서 직접 연결로 바꿉니다. 앱과 Mac의 `control-ctl`은 함께 업데이트하세요.
 
+**통화 없이 목표 보기:** 통화하지 않을 때 Mac이 기기를 조작하면, 지금 무엇을 하는지 잠금 화면과 다이나믹 아일랜드에 표시합니다. 앱이 꺼져 있어도 됩니다. Apple 푸시 키가 필요하며 설정 방법은 [기기용 빌드 안내](Docs/DeviceBuild.md)에 있습니다. 키가 없거나 iOS가 10초 안에 실시간 현황을 띄우지 않으면 소리 없는 알림으로 보여 줍니다. 저희 시험에서 iOS는 푸시로 새로 띄우는 것을 한 시간에 10번까지 허용했습니다. 떠 있는 목표를 바꾸는 것은 이 횟수에 들어가지 않습니다.
+
+`멈추기`를 누르면 조작이 바로 멈춥니다. 잠긴 기기에서는 iOS가 먼저 잠금을 풀라고 합니다. 목표 글은 Apple 서버를 거치므로 비밀번호, 인증 번호, 토큰이 든 것으로 보이면 표시하지 않습니다. 그래도 조작은 계속됩니다.
+
 **꺼져 있거나, 완성되지 않았거나, 시험하지 않은 기능:**
 
 - 대화 속 에이전트 카드는 디버그 빌드에서 견본만 보여 줍니다. 실제 메시지와 버튼은 아직 연결되지 않았습니다.
 - Freefall은 ChatGPT가 화면 사진을 보고 한 단계씩 조작하는 방식입니다. 통화할 AI를 고를 때 기본값인 Skydive 대신 선택할 수 있습니다. ChatGPT 구독 사용량을 쓰므로 로그인할 때 한 번 허용해야 합니다. 화면이 그대로인데 같은 조작을 세 번째 하려고 하면 멈추고 어떻게 할지 묻습니다. 실제 ChatGPT 계정으로는 아직 시험하지 않았습니다.
 - 기기를 AgentDesk 서버에 직접 연결하는 기능과 앱에서 카드에 답하는 기능은 기본으로 꺼져 있습니다. 서버 쪽은 아직 만들고 있습니다. `--device-status-base-url`로 켜면, 브리지가 연결이 끊긴 기기 목록을 10분 동안 확인하지 못할 때 통화를 끝냅니다.
 
-**실제 기기 확인 상태:** 자동 시험은 가상 데이터로 실행하므로 실제 기기에서 잘 된다는 뜻은 아닙니다. ChatGPT 실시간 통화, 기기 등록, 화면 공유와 조작은 저희 iPad에서 써 봤고, 한 대에서는 셀룰러로도 확인했습니다. iPad에서 Taildrop으로 300MB 파일을 받는 것과 앱이 꺼져 있을 때 알림이 오는 것도 확인했습니다. 다음은 **실제 기기에서 확인하기 전**입니다. iPhone에서의 모든 기능, 다른 앱에 한글 입력, 공유하기, 위젯, 잠긴 기기의 실시간 현황, 블루투스 오디오, 에이전트 아이콘의 배터리와 메모리 사용량.
+**실제 기기 확인 상태:** 자동 시험은 가상 데이터로 실행하므로 실제 기기에서 잘 된다는 뜻은 아닙니다. ChatGPT 실시간 통화, 기기 등록, 화면 공유와 조작은 저희 iPad에서 써 봤고, 한 대에서는 셀룰러로도 확인했습니다. iPad에서 Taildrop으로 300MB 파일을 받는 것과 앱이 꺼져 있을 때 알림이 오는 것, 잠금 화면에서 목표가 뜨고 바뀌고 사라지는 것도 확인했습니다. 다음은 **실제 기기에서 확인하기 전**입니다. iPhone에서의 모든 기능, 다른 앱에 한글 입력, 공유하기, 위젯, 잠긴 기기에서 통화의 실시간 현황, 블루투스 오디오, 에이전트 아이콘의 배터리와 메모리 사용량.
 
 ### 시뮬레이터에서 실행하기
 

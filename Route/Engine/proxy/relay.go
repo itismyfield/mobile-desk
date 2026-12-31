@@ -230,10 +230,18 @@ type Relay struct {
 	reopenDelay            time.Duration
 
 	mu             sync.Mutex
+	goalMu         sync.Mutex
 	persistMu      sync.Mutex
 	savePeers      func([]byte) error
 	memStats       MemoryStatsFunc
 	notifyHandler  NotifyHandlerFunc
+	goalHandler    GoalHandlerFunc
+	activeGoal     string
+	goalOwnerIP    netip.Addr
+	goalSeq        uint64
+	goalPresented  bool
+	callActive     bool
+	activityTokens ActivityPushTokens
 	notifyDedup    notifyDedupRing
 	notifyInflight map[string]struct{}
 	trust          *Trust
@@ -457,9 +465,12 @@ func (r *Relay) RevokeMacPeer(peerIP string) error {
 		delete(r.pendingClaims, ip)
 	}
 	var evicted *attachClient
+	var clearSeq uint64
+	clearGoal := false
 	if r.attached != nil && r.attached.owner == OwnerMac && r.attached.remoteIP == ip {
 		evicted = r.attached
 		r.attached = nil
+		clearSeq, clearGoal = r.clearGoalLocked()
 	}
 	saveFn := r.savePeers
 	snapshot, marshalErr := r.marshalPeersLocked()
@@ -474,6 +485,9 @@ func (r *Relay) RevokeMacPeer(peerIP string) error {
 
 	if evicted != nil {
 		evicted.close()
+	}
+	if clearGoal {
+		go r.dispatchGoalClear(clearSeq)
 	}
 	if marshalErr != nil {
 		return marshalErr
@@ -721,13 +735,21 @@ func (r *Relay) SetControlPaused(paused bool) {
 	r.mu.Lock()
 	r.controlPaused = paused
 	var client *attachClient
-	if paused && r.attached != nil && r.attached.owner == OwnerMac {
-		client = r.attached
-		r.attached = nil
+	var clearSeq uint64
+	clearGoal := false
+	if paused {
+		if r.attached != nil && r.attached.owner == OwnerMac {
+			client = r.attached
+			r.attached = nil
+		}
+		clearSeq, clearGoal = r.clearGoalLocked()
 	}
 	r.mu.Unlock()
 	if client != nil {
 		client.close()
+	}
+	if clearGoal {
+		go r.dispatchGoalClear(clearSeq)
 	}
 }
 
@@ -771,12 +793,17 @@ func (r *Relay) Clear() {
 	r.inner = nil
 	client := r.attached
 	r.attached = nil
+	r.activityTokens = ActivityPushTokens{}
+	clearSeq, clearGoal := r.clearGoalLocked()
 	r.mu.Unlock()
 	if client != nil {
 		client.close()
 	}
 	if inner != nil {
 		inner.close()
+	}
+	if clearGoal {
+		r.dispatchGoalClear(clearSeq)
 	}
 }
 
@@ -1010,15 +1037,23 @@ func (r *Relay) innerReadLoop(sess *innerSession) {
 		r.mu.Lock()
 		var client *attachClient
 		var shouldReopen bool
+		var clearSeq uint64
+		clearGoal := false
 		if r.inner == sess {
 			r.inner = nil
 			client = r.attached
 			r.attached = nil
+			if client != nil && client.owner == OwnerMac {
+				clearSeq, clearGoal = r.clearGoalLocked()
+			}
 			shouldReopen = !r.closing && r.innerEligible && r.trust != nil
 		}
 		r.mu.Unlock()
 		if client != nil {
 			client.close()
+		}
+		if clearGoal {
+			go r.dispatchGoalClear(clearSeq)
 		}
 		if shouldReopen {
 			r.triggerAutoReopen()
@@ -1058,11 +1093,19 @@ func (r *Relay) innerReadLoop(sess *innerSession) {
 
 func (r *Relay) detachClient(client *attachClient) {
 	r.mu.Lock()
+	var clearSeq uint64
+	clearGoal := false
 	if r.attached == client {
 		r.attached = nil
+		if client.owner == OwnerMac {
+			clearSeq, clearGoal = r.clearGoalLocked()
+		}
 	}
 	r.mu.Unlock()
 	client.close()
+	if clearGoal {
+		go r.dispatchGoalClear(clearSeq)
+	}
 }
 
 func (r *Relay) Serve(ln net.Listener) error {
@@ -1131,6 +1174,8 @@ func (r *Relay) Close() {
 	}
 
 	r.notifyHandler = nil
+	r.activityTokens = ActivityPushTokens{}
+	clearSeq, clearGoal := r.clearGoalLocked()
 	r.notifyDedup.reset()
 	r.notifyInflight = nil
 	r.mu.Unlock()
@@ -1144,6 +1189,12 @@ func (r *Relay) Close() {
 	if inner != nil {
 		inner.close()
 	}
+	if clearGoal {
+		r.dispatchGoalClear(clearSeq)
+	}
+	r.mu.Lock()
+	r.goalHandler = nil
+	r.mu.Unlock()
 }
 
 func readBoundedLine(br *bufio.Reader, limit int) (string, error) {
@@ -1193,6 +1244,11 @@ func (r *Relay) handleConn(conn net.Conn) {
 		return
 	}
 	if strings.HasPrefix(line, "GET ") {
+		parts := strings.Split(line, " ")
+		if len(parts) >= 2 && parts[1] == "/proxy/activity-tokens" {
+			r.handleHTTPActivityTokens(conn, br)
+			return
+		}
 		r.handleHTTPHealth(conn, br, line)
 		return
 	}
@@ -1316,6 +1372,9 @@ func (r *Relay) handleHTTPPost(conn net.Conn, br *bufio.Reader, requestLine stri
 			return
 		case "/proxy/notify":
 			r.handleHTTPNotify(conn, br)
+			return
+		case "/proxy/goal":
+			r.handleHTTPGoal(conn, br)
 			return
 		}
 	}
@@ -1689,6 +1748,8 @@ func (r *Relay) handleAttach(conn net.Conn, br *bufio.Reader, owner string) {
 	prev := r.attached
 	now := r.now()
 	var rejection attachErrorResponse
+	var clearSeq uint64
+	clearGoal := false
 	if denial := r.attachDenialLocked(owner, remoteIP); denial != "" {
 		rejection.Error = denial
 	} else if dialErr != nil || sess == nil || r.closing {
@@ -1698,6 +1759,9 @@ func (r *Relay) handleAttach(conn net.Conn, br *bufio.Reader, owner string) {
 	} else {
 		client.lastSeen.Store(now.UnixNano())
 		r.attached = client
+		if owner == OwnerApp || (prev != nil && prev.owner == OwnerMac && prev.remoteIP != remoteIP) {
+			clearSeq, clearGoal = r.clearGoalLocked()
+		}
 	}
 	r.mu.Unlock()
 	if rejection.Error != "" {
@@ -1706,6 +1770,9 @@ func (r *Relay) handleAttach(conn net.Conn, br *bufio.Reader, owner string) {
 	}
 	if prev != nil {
 		prev.close()
+	}
+	if clearGoal {
+		r.dispatchGoalClear(clearSeq)
 	}
 
 	headerBytes, err := json.Marshal(AttachHeader{

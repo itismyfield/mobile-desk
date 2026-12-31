@@ -106,8 +106,12 @@ final class CallRuntime: SkydiveCommandHost {
     #endif
     #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
     let liveActivity = ControlLiveActivityManager()
+    let pushTokenObserver = ActivityPushTokenObserver.shared
     var liveActivityReconnecting = false
     #endif
+    var desiredCallActive = false
+    var lastSyncedCallActive: Bool?
+    var callActiveSyncTask: Task<Void, Never>?
     var inkText: String?
     var goalText: String?
     var liveActivityText: String?
@@ -498,9 +502,19 @@ final class CallRuntime: SkydiveCommandHost {
         notifications.install(for: self, defaults: defaults)
         #endif
         #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
-        liveActivity.endAllStale()
+        liveActivity.endAllStale(onlyVoiceCall: true)
         ControlActivityStopBus.shared.register { [weak self] in
             await self?.stopControlAndPauseMac()
+        }
+        let tokenTunnel = connectedTunnel
+        pushTokenObserver.start { snapshot in
+            await tokenTunnel.setActivityPushTokens(ActivityPushTokens(
+                environment: snapshot.environment,
+                bundleID: snapshot.bundleID,
+                pushToStartToken: snapshot.pushToStartToken,
+                activityPushToken: snapshot.activityPushToken,
+                activityID: snapshot.activityID
+            ))
         }
         #endif
         let machine = CellularControlStartMachine(
@@ -1158,7 +1172,9 @@ final class CallRuntime: SkydiveCommandHost {
         } else if case .live = state, isScreenSharing, canControl {
             _ = liveActivity.retryIfNeeded()
         }
+        pushTokenObserver.pushCurrentIfAvailable(force: true)
         #endif
+        lastSyncedCallActive = nil
         publish()
         if pendingScreenShare != nil && cellularControlPhase == .controlLinkReady {
             Task { @MainActor [weak self] in

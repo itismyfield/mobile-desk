@@ -375,6 +375,70 @@ func RouteEngineSetProxyNotifyHandler(cb C.RouteEngineNotifyCB, memCB C.RouteEng
 	})
 }
 
+//export RouteEngineSetProxyGoalHandler
+func RouteEngineSetProxyGoalHandler(cb C.RouteEngineNotifyCB) {
+	n := live.Load()
+	if n == nil || n.relay == nil {
+		return
+	}
+	if cb == nil {
+		n.relay.SetGoalHandler(nil)
+		return
+	}
+	gcb := cb
+	n.relay.SetGoalHandler(func(ev proxy.GoalEvent) error {
+		data, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		var errBuf *C.uint8_t
+		var errLen C.int
+		rc := C.deliverNotify(gcb, (*C.uint8_t)(&data[0]), C.int(len(data)), &errBuf, &errLen)
+		var errMsg string
+		if errBuf != nil {
+			if errLen > 0 {
+				errMsg = string(C.GoBytes(unsafe.Pointer(errBuf), errLen))
+			}
+			C.free(unsafe.Pointer(errBuf))
+		}
+		if rc != 0 {
+			if errMsg != "" {
+				return errors.New(errMsg)
+			}
+			return errors.New("goal_delivery_failed")
+		}
+		return nil
+	})
+}
+
+//export RouteEngineSetCallActive
+func RouteEngineSetCallActive(active C.int) C.int {
+	n := live.Load()
+	if n == nil || n.relay == nil {
+		return 1
+	}
+	n.relay.SetCallActive(active != 0)
+	return 0
+}
+
+//export RouteEngineSetActivityPushTokens
+func RouteEngineSetActivityPushTokens(data *C.uint8_t, size C.int) C.int {
+	n := live.Load()
+	if n == nil || n.relay == nil || data == nil || size <= 0 || size > 4096 {
+		return 1
+	}
+	raw := C.GoBytes(unsafe.Pointer(data), size)
+	defer clear(raw)
+	var tokens proxy.ActivityPushTokens
+	if err := json.Unmarshal(raw, &tokens); err != nil {
+		return 2
+	}
+	if err := n.relay.SetActivityPushTokens(tokens); err != nil {
+		return 3
+	}
+	return 0
+}
+
 //export RouteEngineClearProxy
 func RouteEngineClearProxy() {
 	if n := live.Load(); n != nil && n.relay != nil {

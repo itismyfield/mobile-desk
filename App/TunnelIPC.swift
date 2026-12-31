@@ -360,6 +360,36 @@ final class TunnelIPC: TunnelControlMessenger {
         }
     }
 
+    func setCallActive(_ active: Bool) async throws {
+        guard case .callStateUpdated = try await send(.setCallActive(active)) else {
+            throw ControlRouteError.tunnelUnavailable
+        }
+    }
+
+    func setActivityPushTokens(_ tokens: ActivityPushTokens) async throws {
+        guard case .activityPushTokensUpdated = try await send(.setActivityPushTokens(tokens)) else {
+            throw ControlRouteError.tunnelUnavailable
+        }
+    }
+
+    static func pauseMacControlIfConnected() async {
+        #if os(iOS) && canImport(NetworkExtension)
+        guard let id = providerBundleIdentifier(),
+              let manager = try? await existing(providerBundleIdentifier: id),
+              manager.connection.status == .connected else { return }
+        try? await TunnelIPC(manager: manager, ports: { _ in nil }).setMacControlPaused(true)
+        #endif
+    }
+
+    static func setActivityPushTokensIfConnected(_ tokens: ActivityPushTokens) async {
+        #if os(iOS) && canImport(NetworkExtension)
+        guard let id = providerBundleIdentifier(),
+              let manager = try? await existing(providerBundleIdentifier: id),
+              manager.connection.status == .connected else { return }
+        try? await TunnelIPC(manager: manager, ports: { _ in nil }).setActivityPushTokens(tokens)
+        #endif
+    }
+
     func configureProxy(_ configuration: TunnelProxyConfiguration) async throws {
         guard case .proxyConfigured = try await send(.configureProxy(configuration)) else {
             throw ControlRouteError.tunnelUnavailable

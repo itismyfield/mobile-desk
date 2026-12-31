@@ -171,6 +171,7 @@ enum TunnelProtocolCheck {
         try await v2(grant)
         #if TUNNEL_EXTENSION_CHECK
         try packets(grant)
+        try macGoalPresenter()
         try discovery()
         try services()
         try lifetime()
@@ -374,6 +375,8 @@ enum TunnelProtocolCheck {
             case .capabilities: reply = .rejected(.unsupportedVersion)
             case .reflection: throw Failure(check: "missing capabilities")
             case .setMacControlPaused: reply = .macControlUpdated
+            case .setCallActive: reply = .callStateUpdated
+            case .setActivityPushTokens: reply = .activityPushTokensUpdated
             case .status: reply = .status(status)
             case .loginURL: reply = .loginURL(nil)
             case .logout: reply = .loggedOut(serverConfirmed: logoutConfirmed)
@@ -416,6 +419,19 @@ enum TunnelProtocolCheck {
         try await ipc.setMacControlPaused(true)
         try await ipc.setMacControlPaused(false)
         try expect(commands.suffix(2) == [.setMacControlPaused(true), .setMacControlPaused(false)], "pause and resume")
+        try await ipc.setCallActive(true)
+        try await ipc.setCallActive(false)
+        try expect(commands.suffix(2) == [.setCallActive(true), .setCallActive(false)], "setCallActive")
+        let pushTokens = ActivityPushTokens(
+            environment: "sandbox",
+            bundleID: "org.example.mobiledesk",
+            pushToStartToken: String(repeating: "ab", count: 32),
+            activityPushToken: String(repeating: "cd", count: 32),
+            activityID: "act-1"
+        )
+        try expect(!"\(pushTokens)".contains(pushTokens.pushToStartToken), "push tokens redacted")
+        try await ipc.setActivityPushTokens(pushTokens)
+        try expect(commands.last == .setActivityPushTokens(pushTokens), "setActivityPushTokens")
         try expect(try await ipc.status() == status, "status")
         try expect(try await ipc.loginURL() == nil, "no login pending")
         try expect(try await ipc.logout() == true, "server confirmed logout")
@@ -776,6 +792,55 @@ enum TunnelProtocolCheck {
         #if canImport(Darwin)
         try expect(TunnelMemory.read().footprint > 0, "memory")
         #endif
+    }
+
+    private final class MockGoalSink: MacGoalNotificationSink, @unchecked Sendable {
+        var categories = [(String, String, String)]()
+        var posted = [MacGoalNotificationPayload]()
+        var removed = [String]()
+
+        func ensureStopCategory(categoryIdentifier: String, stopActionIdentifier: String, stopTitle: String) {
+            categories.append((categoryIdentifier, stopActionIdentifier, stopTitle))
+        }
+
+        func post(_ payload: MacGoalNotificationPayload) -> MacGoalDeliveryResult {
+            posted.append(payload)
+            return .delivered
+        }
+
+        func remove(identifier: String) {
+            removed.append(identifier)
+        }
+    }
+
+    private static func macGoalPresenter() throws {
+        let sink = MockGoalSink()
+        let presenter = NotificationMacGoalPresenter(sink: sink, isKorean: { true })
+
+        let first = presenter.apply(ProxyGoalEvent(action: "set", goal: "날씨 확인", isUpdate: false))
+        try expect(first == .delivered, "initial goal delivered")
+        try expect(sink.posted.count == 1, "one notification posted")
+        try expect(sink.posted[0].identifier == MacGoalNotification.identifier, "fixed goal identifier")
+        try expect(sink.posted[0].categoryIdentifier == MacGoalNotification.category, "stop category attached")
+        try expect(sink.posted[0].silent && !sink.posted[0].passive, "initial goal silent active")
+        try expect(sink.categories.first?.1 == MacGoalNotification.stopAction, "stop action registered")
+
+        let second = presenter.apply(ProxyGoalEvent(action: "set", goal: "서울 기온 읽기", isUpdate: true))
+        try expect(second == .delivered, "updated goal delivered")
+        try expect(sink.posted.count == 2, "second update posted")
+        try expect(sink.posted[1].identifier == sink.posted[0].identifier, "replaces same identifier")
+        try expect(sink.posted[1].silent && sink.posted[1].passive, "update is silent and passive")
+
+        let syntheticKey = "sk-proj-" + "1234567890abcdef123456"
+        for secret in ["482910", "비밀번호는 test1234", "OTP 123456", syntheticKey, "900101-1234567"] {
+            let blocked = presenter.apply(ProxyGoalEvent(action: "set", goal: secret, isUpdate: true))
+            try expect(blocked == .failed("sensitive_goal"), "sensitive goal blocked")
+        }
+        try expect(sink.posted.count == 2, "sensitive goals never posted")
+
+        let cleared = presenter.apply(ProxyGoalEvent(action: "clear"))
+        try expect(cleared == .delivered, "clear delivered")
+        try expect(sink.removed == [MacGoalNotification.identifier], "fixed identifier removed")
     }
     #endif
 }

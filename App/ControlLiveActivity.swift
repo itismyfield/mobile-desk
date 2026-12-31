@@ -191,6 +191,9 @@ final class ControlLiveActivityCoalescer {
 
 #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
 import ActivityKit
+#if canImport(NetworkExtension)
+import NetworkExtension
+#endif
 import AppIntents
 
 @available(iOS 17.0, *)
@@ -240,13 +243,18 @@ final class ControlActivityStopBus: @unchecked Sendable {
     static let shared = ControlActivityStopBus()
     private let lock = NSLock()
     private var handler: (@MainActor @Sendable () async -> Void)?
+    private var fallbackHandler: (@MainActor @Sendable () async -> Void)?
 
     func register(_ handler: @escaping @MainActor @Sendable () async -> Void) {
         lock.withLock { self.handler = handler }
     }
 
+    func registerFallback(_ handler: @escaping @MainActor @Sendable () async -> Void) {
+        lock.withLock { self.fallbackHandler = handler }
+    }
+
     func requestStop() async {
-        let callback = lock.withLock { handler }
+        let callback = lock.withLock { handler ?? fallbackHandler }
         await callback?()
     }
 }
@@ -255,6 +263,7 @@ final class ControlActivityStopBus: @unchecked Sendable {
 struct StopControlLiveActivityIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "조작 멈추기"
     static let description = IntentDescription("진행 중인 화면 조작을 바로 멈춥니다.")
+    static let openAppWhenRun = false
 
     init() {}
 
@@ -274,13 +283,18 @@ final class ControlLiveActivityManager {
 
     var isActive: Bool { activityID != nil }
 
-    func endAllStale() {
+    func endAllStale(onlyVoiceCall: Bool = false) {
         activityID = nil
         desiredGoal = nil
         desiredSource = .voiceCall
         coalescer?.reset()
         coalescer = nil
-        let ids = Activity<ControlActivityAttributes>.activities.map(\.id)
+        let ids = Activity<ControlActivityAttributes>.activities.compactMap { item -> String? in
+            if onlyVoiceCall && item.content.state.source == .homeAgent {
+                return nil
+            }
+            return item.id
+        }
         guard !ids.isEmpty else { return }
         let content = ActivityContent(
             state: ControlActivityAttributes.ContentState(active: false, goalText: "중지됨", source: .voiceCall),
@@ -348,8 +362,178 @@ final class ControlLiveActivityManager {
         coalescer.enqueue(snapshot)
     }
 
-    func end() {
-        endAllStale()
+    func end(onlyVoiceCall: Bool = false) {
+        endAllStale(onlyVoiceCall: onlyVoiceCall)
+    }
+
+    func endAllHomeAgent() {
+        Task {
+            await Self.endAllHomeAgentImmediate()
+        }
+    }
+
+    static func endAllHomeAgentImmediate() async {
+        let ids = Activity<ControlActivityAttributes>.activities.compactMap { item -> String? in
+            item.content.state.source == .homeAgent ? item.id : nil
+        }
+        guard !ids.isEmpty else { return }
+        let content = ActivityContent(
+            state: ControlActivityAttributes.ContentState(active: false, goalText: "중지됨", source: .homeAgent),
+            staleDate: nil
+        )
+        for item in Activity<ControlActivityAttributes>.activities where ids.contains(item.id) {
+            await item.end(content, dismissalPolicy: .immediate)
+        }
+    }
+}
+
+struct ActivityPushTokenSnapshot: Equatable, Sendable, CustomStringConvertible {
+    let environment: String
+    let bundleID: String
+    let pushToStartToken: String
+    let activityPushToken: String
+    let activityID: String
+
+    var description: String { "ActivityPushTokenSnapshot(redacted)" }
+}
+
+@available(iOS 17.0, *)
+@MainActor
+final class ActivityPushTokenObserver {
+    static let shared = ActivityPushTokenObserver()
+    private var startTask: Task<Void, Never>?
+    private var activitiesTask: Task<Void, Never>?
+    private var vpnStatusTask: Task<Void, Never>?
+    private var tokenTasks = [String: Task<Void, Never>]()
+    private var pushToStartToken = ""
+    private var activityPushToken = ""
+    private var activityID = ""
+    private var onUpdate: (@Sendable (ActivityPushTokenSnapshot) async -> Void)?
+
+    private static func hex(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func detectedAPNsEnvironment() -> String {
+        if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+           let raw = try? Data(contentsOf: url),
+           let text = String(data: raw, encoding: .isoLatin1),
+           let start = text.range(of: "<?xml"),
+           let end = text.range(of: "</plist>") {
+            let plistString = String(text[start.lowerBound..<end.upperBound])
+            if let plistData = plistString.data(using: .utf8),
+               let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+               let entitlements = plist["Entitlements"] as? [String: Any],
+               let env = entitlements["aps-environment"] as? String {
+                return env == "production" ? "production" : "sandbox"
+            }
+        }
+        #if DEBUG
+        return "sandbox"
+        #else
+        return "production"
+        #endif
+    }
+
+    var currentSnapshot: ActivityPushTokenSnapshot {
+        ActivityPushTokenSnapshot(
+            environment: Self.detectedAPNsEnvironment(),
+            bundleID: Bundle.main.bundleIdentifier ?? "",
+            pushToStartToken: pushToStartToken,
+            activityPushToken: activityPushToken,
+            activityID: activityID
+        )
+    }
+
+    func start(onUpdate: @escaping @Sendable (ActivityPushTokenSnapshot) async -> Void) {
+        self.onUpdate = onUpdate
+        if startTask != nil || activitiesTask != nil {
+            pushCurrentIfAvailable(force: true)
+            return
+        }
+        if #available(iOS 17.2, *) {
+            if let existing = Activity<ControlActivityAttributes>.pushToStartToken {
+                self.pushToStartToken = Self.hex(existing)
+                Task { [weak self] in
+                    await self?.emit()
+                }
+            }
+            startTask = Task { [weak self] in
+                for await data in Activity<ControlActivityAttributes>.pushToStartTokenUpdates {
+                    guard let self, !Task.isCancelled else { break }
+                    self.pushToStartToken = Self.hex(data)
+                    await self.emit()
+                }
+            }
+        }
+        #if canImport(NetworkExtension)
+        vpnStatusTask = Task { [weak self] in
+            for await note in NotificationCenter.default.notifications(named: .NEVPNStatusDidChange) {
+                guard let self, !Task.isCancelled else { break }
+                if let conn = note.object as? NEVPNConnection, conn.status != .connected {
+                    continue
+                }
+                self.pushCurrentIfAvailable(force: true)
+            }
+        }
+        #endif
+        for existing in Activity<ControlActivityAttributes>.activities {
+            observe(activity: existing)
+        }
+        activitiesTask = Task { [weak self] in
+            for await activity in Activity<ControlActivityAttributes>.activityUpdates {
+                guard let self, !Task.isCancelled else { break }
+                self.observe(activity: activity)
+            }
+        }
+    }
+
+    private var lastEmitted: ActivityPushTokenSnapshot?
+
+    func pushCurrentIfAvailable(force: Bool = false) {
+        let snapshot = currentSnapshot
+        guard !snapshot.bundleID.isEmpty,
+              !snapshot.pushToStartToken.isEmpty || !snapshot.activityPushToken.isEmpty else { return }
+        guard force || snapshot != lastEmitted else { return }
+        Task { [weak self] in
+            await self?.emit()
+        }
+    }
+
+    private func observe(activity: Activity<ControlActivityAttributes>) {
+        guard activity.content.state.source == .homeAgent else { return }
+        let id = activity.id
+        if let existing = activity.pushToken {
+            self.activityID = id
+            self.activityPushToken = Self.hex(existing)
+            Task { [weak self] in
+                await self?.emit()
+            }
+        }
+        guard tokenTasks[id] == nil else { return }
+        tokenTasks[id] = Task { [weak self] in
+            for await data in activity.pushTokenUpdates {
+                guard let self, !Task.isCancelled else { break }
+                self.activityID = id
+                self.activityPushToken = Self.hex(data)
+                await self.emit()
+            }
+            guard let self else { return }
+            self.tokenTasks[id] = nil
+            if self.activityID == id {
+                self.activityID = ""
+                self.activityPushToken = ""
+                await self.emit()
+            }
+        }
+    }
+
+    private func emit() async {
+        guard let onUpdate else { return }
+        let snapshot = currentSnapshot
+        guard !snapshot.bundleID.isEmpty else { return }
+        lastEmitted = snapshot
+        await onUpdate(snapshot)
     }
 }
 #endif

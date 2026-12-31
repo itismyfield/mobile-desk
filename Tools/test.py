@@ -89,7 +89,7 @@ def swift_check(debug=False):
     flags = ("-D", "DEBUG") if debug else ()
     check("swiftc", "-swift-version", "6", *flags,
           "App/CallProfile.swift", "App/SkillDocument.swift", "App/MementoClient.swift",
-          "App/CallContextLoader.swift", "App/CallInstructionAssembler.swift",
+          "App/CallContextLoader.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/CallSessionCore.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
           "App/SkydiveHistory.swift", "App/SkydiveAccount.swift", "App/SkydiveAuth.swift",
           "Tools/CallProfileCheck.swift", "Tools/MementoCheck.swift",
@@ -126,7 +126,7 @@ def portable_swift_checks():
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CALL_PROFILE_CHECK", "App/CallProfile.swift", "App/SkillDocument.swift", "Tools/CallProfileCheck.swift",
           "App/MementoClient.swift", "App/CallContextLoader.swift",
-          "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "Tools/CallSessionCheck.swift",
+          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "Tools/CallSessionCheck.swift",
           "-o", "build/call-session-check", output=None)
     check("build/call-session-check", output=PIPE)
     print("build/call-session-check passed")
@@ -141,7 +141,7 @@ def portable_swift_checks():
     check("build/control-live-activity-check", output=PIPE)
     print("build/control-live-activity-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-          "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift", "App/CallTransport.swift",
+          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift", "App/CallTransport.swift",
           "App/ControlConsentGuard.swift", "App/SkydiveHistory.swift", "App/ScreenShareCapture.swift",
           "App/SkydiveChannelCodec.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift", "Tools/SkydiveCommandAdapterCheck.swift",
           "-o", "build/skydive-command-adapter-check", output=None)
@@ -149,21 +149,21 @@ def portable_swift_checks():
     print("build/skydive-command-adapter-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SKYDIVE_TRANSPORT_CHECK",
-          "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
+          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
           "App/SkydiveHistory.swift", "App/CallAudioPolicy.swift", "Tools/SkydiveTransportCheck.swift",
           "-o", "build/skydive-transport-check", output=None)
     check("build/skydive-transport-check", output=PIPE)
     print("build/skydive-transport-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SKYDIVE_ACCOUNT_CHECK",
-          "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
+          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
           "App/SkydiveHistory.swift", "App/SkydiveAccount.swift", "Tools/SkydiveAccountCheck.swift",
           "-o", "build/skydive-account-check", output=None)
     check("build/skydive-account-check", output=PIPE)
     print("build/skydive-account-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CALL_COORDINATOR_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift",
           "Tools/CallCoordinatorCheck.swift", "-o", "build/call-coordinator-check", output=None)
@@ -171,7 +171,7 @@ def portable_swift_checks():
     print("build/call-coordinator-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CONTROL_EXECUTOR_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift",
           "App/ControlExecutor.swift", "Tools/ControlExecutorCheck.swift",
@@ -180,7 +180,7 @@ def portable_swift_checks():
     print("build/control-executor-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SKYDIVE_AUTH_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift",
           "App/CallCoordinator.swift", "App/ControlExecutor.swift", "App/SkydiveAuth.swift",
@@ -190,7 +190,7 @@ def portable_swift_checks():
     print("build/skydive-auth-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CONTROL_ROUTE_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift",
           "App/ControlExecutor.swift", "App/DeviceControlRoute.swift",
@@ -214,7 +214,7 @@ def portable_swift_checks():
     print(check("build/widget-share-check", output=PIPE).decode().strip())
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SKYDIVE_LIVE_BRIDGE_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift",
           "App/CallCoordinator.swift", "App/ControlExecutor.swift",
@@ -239,6 +239,7 @@ def portable_swift_checks():
               "App/SkydiveHistory.swift", "App/DeviceControlRoute.swift", "App/TunnelProtocol.swift",
               "App/TunnelIPC.swift", "Route/Extension/LocalPacketReflector.swift", "Route/Extension/Reflect.swift",
               "Route/Extension/NetworkPlan.swift", "Route/Extension/TunnelMemory.swift",
+              "Route/Extension/MacGoalPresenter.swift",
               "Tools/TunnelProtocolCheck.swift", "-o", "build/tunnel-extension-check", output=None)
         check("build/tunnel-extension-check", output=PIPE)
         print("build/tunnel-extension-check passed")
@@ -246,7 +247,7 @@ def portable_swift_checks():
         print("Tunnel extension check requires Route/Extension sources.")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CONTROL_SOCKET_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift",
           "App/ControlExecutor.swift", "App/LocalControlSocket.swift", "App/PinnedControlDriver.swift",
@@ -255,7 +256,7 @@ def portable_swift_checks():
     print("build/control-socket-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "WEBRTC_PEER_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift",
           "App/CallCoordinator.swift", "App/ControlExecutor.swift",
@@ -266,7 +267,7 @@ def portable_swift_checks():
     check("build/webrtc-peer-check", output=PIPE)
     print("build/webrtc-peer-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift",
           "App/CallCoordinator.swift", "App/ControlExecutor.swift",
@@ -319,7 +320,7 @@ def main():
     if sys.platform == "darwin":
         check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
               "App/ControlConsentGuard.swift", "App/DictationEvent.swift", "App/BridgeClient.swift",
-              "App/BridgeCallSession.swift", "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift",
+              "App/BridgeCallSession.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
               "App/CallTransport.swift", "App/SkydiveHistory.swift", "App/ScreenShareCapture.swift",
               "App/SkydiveChannelCodec.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift",
               "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift", "App/FreefallAuth.swift",
