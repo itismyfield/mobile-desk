@@ -1,10 +1,10 @@
-# ChatGPT Freefall 통화 모드
+# ChatGPT 화면 보고 조작 통화 모드
 
-통화할 AI에서 ChatGPT를 고르면 실시간 음성(Skydive)과 화면 보고 조작(Freefall) 중 하나를 저장할 수 있다. 처음 쓰거나 기존 설정에 통화 방식이 없으면 Skydive로 시작한다. Freefall은 화면 공유를 시작한 뒤 통화한다.
+통화할 AI에서 ChatGPT를 고르면 실시간 음성(Skydive)과 화면 보고 조작 중 하나를 저장할 수 있다. 처음 쓰거나 기존 설정에 통화 방식이 없으면 Skydive로 시작한다. 화면 보고 조작은 화면 공유를 시작한 뒤 통화한다.
 
 ## iPhone과 iPad에서 로그인할 수 있는가
 
-실제 iPad에서 `App/SkydiveBrowserAuth.swift`의 `CallLogin`이 127.0.0.1에서 HTTP 콜백을 받는 것을 확인했다. Freefall도 이 수신기와 시스템 인증 화면을 사용한다. 앱이 전경에서 루프백 포트를 확보하면 인증 화면을 열고, 유효한 GET 콜백에 응답한 뒤 수신기와 인증 화면을 닫는다. 취소해도 수신기를 닫는다. 인증 코드를 원격 중계 서버로 보내지 않는다.
+실제 iPad에서 `App/SkydiveBrowserAuth.swift`의 `CallLogin`이 127.0.0.1에서 HTTP 콜백을 받는 것을 확인했다. 화면 보고 조작도 이 수신기와 시스템 인증 화면을 사용한다. 앱이 전경에서 루프백 포트를 확보하면 인증 화면을 열고, 유효한 GET 콜백에 응답한 뒤 수신기와 인증 화면을 닫는다. 취소해도 수신기를 닫는다. 인증 코드를 원격 중계 서버로 보내지 않는다.
 
 두 방식의 PKCE와 state, 토큰 저장소는 분리한다. 실제 iPad에서 확인한 범위는 루프백 로그인이다. 이번 자동 검사는 모의 인증과 추론 응답만 사용하며 실제 계정의 구독 동의나 사용 권한은 확인하지 않는다.
 
@@ -13,14 +13,14 @@
 ## 인증 및 저장 계약
 
 1. 설치별 UUID를 한 번 저장하고 계정 전환 뒤에도 같은 `urn:uuid:<UUID>`를 사용한다. 빈 포트를 먼저 확보하고 `http://127.0.0.1:<port>/auth/callback`을 만든다. 이후 시도에서 포트만 바꿀 수 있다. localhost는 사용하지 않는다.
-2. 매번 FreefallAuth를 새로 만든다. 독립적인 32바이트 난수 세 개를 패딩 없는 base64url로 바꿔 state, nonce, code_verifier로 쓴다. code_challenge는 verifier의 UTF-8 바이트를 SHA-256으로 해시해 같은 방식으로 인코딩한다.
+2. 매번 ScreenControlAuth를 새로 만든다. 독립적인 32바이트 난수 세 개를 패딩 없는 base64url로 바꿔 state, nonce, code_verifier로 쓴다. code_challenge는 verifier의 UTF-8 바이트를 SHA-256으로 해시해 같은 방식으로 인코딩한다.
 3. `https://auth.openai.com/api/accounts/authorize`에 response_type=code, code_challenge_method=S256, code_challenge, state, nonce, redirect_uri, ext_agent_host_id, resource=`https://api.openai.com/v1`, scope=`openid profile email offline_access resource.invoke chatgpt.tokens.use.direct`를 전달한다. 첫 등록은 client_id=dynamic_agent_client와 agent_name_hint=Mobile Desk를 보낸다. 재인증은 저장한 발급 ID를 쓰고 이름 힌트를 뺀다.
 4. 정확한 리디렉션 주소와 state를 대조한다. 동의 거부(error=access_denied)는 accessDenied로, 나머지 오류는 invalidCallback으로 구분한다. 중복 필드, 빈 코드, 신규 등록의 발급 ID 누락, 기존 ID 변경을 거부한다. Exchange.clientID를 교환 전에 등록 정보로 보존한다. `https://auth.openai.com/api/accounts/oauth/token`에 폼 POST로 grant_type=authorization_code, 발급 client_id, code, code_verifier, 앞서 쓴 redirect_uri와 resource를 전달한다. 클라이언트 비밀값은 없다.
 5. HTTP 200 본문만 Exchange.accept에 넘긴다. 주입하는 verifyIDToken은 [OIDC 메타데이터](https://auth.openai.com/.well-known/openid-configuration)의 JWKS로 서명과 발급자, 발급 ID에 대한 audience, 만료를 검사한 뒤 검증된 sub와 nonce를 반환해야 한다. 재인증 때는 선택 계정의 sub도 대조한다. 모듈은 nonce와 실제 허용된 chatgpt.tokens.use.direct 범위를 확인한다. JWT 본문만 디코딩해 신뢰하지 않는다.
-6. FreefallKeychain은 한 계정과 발급 ID에 고정한다. FreefallCredentials는 앱 전용 Keychain generic password 항목에 FreefallTokens 전체를 하나로 저장한다. 동기화를 끄고 kSecAttrAccessibleWhenUnlockedThisDeviceOnly를 쓴다. 교체는 SecItemUpdate 한 번으로 한다. 인증 URL, 코드, 자격 증명, 화면과 본문을 로그·분석·진단에 남기지 않는다. 토큰과 PKCE 값을 담은 타입은 문자열로 출력해도 내용을 가린다. 계정 전환 전에 루프와 갱신 작업을 정리한다.
+6. ScreenControlKeychain은 한 계정과 발급 ID에 고정한다. ScreenControlCredentials는 앱 전용 Keychain generic password 항목에 ScreenControlTokens 전체를 하나로 저장한다. 동기화를 끄고 kSecAttrAccessibleWhenUnlockedThisDeviceOnly를 쓴다. 교체는 SecItemUpdate 한 번으로 한다. 인증 URL, 코드, 자격 증명, 화면과 본문을 로그·분석·진단에 남기지 않는다. 토큰과 PKCE 값을 담은 타입은 문자열로 출력해도 내용을 가린다. 계정 전환 전에 루프와 갱신 작업을 정리한다.
 7. [토큰 수명](https://developers.openai.com/siwc/token-sharing-open-source/token-reference)은 접근 1시간, 갱신 30일이다. expires_in 기준 만료 60초 전부터 또는 첫 401에 같은 토큰 주소로 grant_type=refresh_token, 발급 client_id, refresh_token, resource를 폼 전송한다. scope는 생략한다. 계정당 클라이언트 하나가 갱신 작업을 공유하고 교체 토큰을 저장한 뒤 401 요청을 한 번만 재시도한다. 반복 401은 인증 오류로 전달한다. 무효 갱신 코드가 확인되면 자격 증명을 지우고 기존 등록으로 로그인한다. 일시적 장애에는 보존한다. 로그아웃은 발견 문서의 revocation_endpoint에 refresh token과 token_type_hint=refresh_token, client_id를 전송하고 로컬 자격 증명을 지운다. 설치 ID와 등록은 유지한다.
 
-브라우저, 리스너, 서명 검증기, 실제 Keychain, 네트워크 전송은 통합 측 책임이다. FreefallTransport는 요청의 취소를 전파하고, 리디렉션으로 인증 정보를 전달하지 않으며 HTTP 상태, 전체 SSE 바이트, Retry-After를 초로 환산한 값 또는 nil을 반환한다.
+브라우저, 리스너, 서명 검증기, 실제 Keychain, 네트워크 전송은 통합 측 책임이다. ScreenControlTransport는 요청의 취소를 전파하고, 리디렉션으로 인증 정보를 전달하지 않으며 HTTP 상태, 전체 SSE 바이트, Retry-After를 초로 환산한 값 또는 nil을 반환한다.
 
 ## 화면과 사용 한도
 
@@ -32,7 +32,7 @@
 
 ## 통화 루프와 경계
 
-1. CallProfile, 개인 지침, 활성 스킬과 CallMemory의 승인된 메모를 CallInstructionAssembler.assemble에 넣고 실제 화면 크기를 전달한다. 결과의 instructions를 루프에 준다. Freefall의 출력 규칙이 기존 computer.* 표기와 픽셀 단위를 JSON과 정규화 좌표로 대체한다. 정책과 확인 조건은 유지한다.
+1. CallProfile, 개인 지침, 활성 스킬과 CallMemory의 승인된 메모를 CallInstructionAssembler.assemble에 넣고 실제 화면 크기를 전달한다. 결과의 instructions를 루프에 준다. 화면 보고 조작의 출력 규칙이 기존 computer.* 표기와 픽셀 단위를 JSON과 정규화 좌표로 대체한다. 정책과 확인 조건은 유지한다.
 2. DictationBackend는 iOS 26 이상에서 지원 언어와 자산을 확인해 SpeechTranscriber를 선택하고 가능하지 않으면 기존 음성 인식을 쓴다. EchoBargeInFilter로 CallVoiceSpeaker의 반향을 제거한 뒤 DictationEvent를 전달한다. 이벤트 소비자는 이전 receive의 모델 완료를 기다리지 않고 다음 발화를 전달할 수 있어야 한다.
 3. 부분·최종 발화를 BridgeCallStopDetector.isStopUtterance로 판정한다. ‘멈춰 줘’, ‘그만해’ 같은 중지 요청이면 모델을 부르지 않고 로컬에서 작업을 취소하고 hardStop으로 재생과 대기 중인 제어를 즉시 중지한다. 이미 전달된 기기 동작은 되돌릴 수 없다. 늦게 도착한 모델 결과를 폐기한다. 일반 부분 발화는 무시한다. 새 최종 발화가 이전 작업을 대체한다. 음성 인식 실패는 dictationFailed로 알리기만 하고 진행 중인 기기 작업은 유지한다.
 4. 기본은 직접 비전 턴이다. 향후 선택적 소형 분류기는 중지 판정 뒤에 둔다. 화면이 필요 없는 대화만 별도 응답하고 불확실하면 비전 턴으로 보낸다. 동의된 최신 화면 한 장과 발화, 이번 요청에서 성공한 단계 요약을 보낸다. 입력한 텍스트와 URL 본문은 단계 요약에서 뺀다.
@@ -66,9 +66,9 @@
 외부 제공자가 직접 명령을 실행하지 않는다. 모든 구현은 같은 Swift 계약을 따른다.
 
 ```swift
-protocol FreefallModelClient: Sendable {
-    func turn(_ input: FreefallTurn) async throws -> [FreefallCommand]
+protocol ScreenControlModelClient: Sendable {
+    func turn(_ input: ScreenControlTurn) async throws -> [ScreenControlCommand]
 }
 ```
 
-Claude 어댑터는 instructions를 system에, 발화와 단계 요약 및 이미지 바이트를 Messages의 텍스트와 base64 이미지 블록에 넣는다. Gemini 어댑터는 systemInstruction과 contents의 text, inlineData로 변환한다. 온디바이스 어댑터는 동일한 화면 바이트와 텍스트를 로컬 비전 모델에 전달한다. 각 구현은 인증과 전송을 분리하고 완료된 결과를 FreefallCommand.parse로 변환해 반환한다. parse는 잘못된 명령 앞까지의 명령과 malformed 하나를 돌려준다. 취소를 전파하고 인증·한도·잘못된 응답 오류를 FreefallError로 통일한다. 루프, 화면 콜백, 동의 절차, 발화와 활동 처리는 그대로 사용한다. 제공자 변경은 사용자가 선택할 때만 한다.
+Claude 어댑터는 instructions를 system에, 발화와 단계 요약 및 이미지 바이트를 Messages의 텍스트와 base64 이미지 블록에 넣는다. Gemini 어댑터는 systemInstruction과 contents의 text, inlineData로 변환한다. 온디바이스 어댑터는 동일한 화면 바이트와 텍스트를 로컬 비전 모델에 전달한다. 각 구현은 인증과 전송을 분리하고 완료된 결과를 ScreenControlCommand.parse로 변환해 반환한다. parse는 잘못된 명령 앞까지의 명령과 malformed 하나를 돌려준다. 취소를 전파하고 인증·한도·잘못된 응답 오류를 ScreenControlError로 통일한다. 루프, 화면 콜백, 동의 절차, 발화와 활동 처리는 그대로 사용한다. 제공자 변경은 사용자가 선택할 때만 한다.

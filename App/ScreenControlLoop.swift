@@ -1,9 +1,9 @@
 import Foundation
 import CryptoKit
 
-actor FreefallCallLoop {
+actor ScreenControlCallLoop {
     struct Hooks: Sendable {
-        let capture: @Sendable (ContinuousClock.Instant?) async throws -> FreefallFrame
+        let capture: @Sendable (ContinuousClock.Instant?) async throws -> ScreenControlFrame
         let dispatch: @Sendable (ControlStep) async throws -> Bool
         let speak: @Sendable (String) async -> Void
         let goal: @Sendable (String) async -> Void
@@ -11,7 +11,7 @@ actor FreefallCallLoop {
         let teardown: @Sendable () -> Void
     }
 
-    private let model: any FreefallModelClient
+    private let model: any ScreenControlModelClient
     private let instructions: String
     private var lateMemories: [String] = []
     private var lastActionCompletion: ContinuousClock.Instant?
@@ -21,11 +21,11 @@ actor FreefallCallLoop {
     private var pending = Pending()
 
     private struct Pending {
-        var dialogue: [FreefallExchange] = []
+        var dialogue: [ScreenControlExchange] = []
         var completed: [ControlStep] = []
     }
 
-    init(model: any FreefallModelClient, instructions: String, hooks: Hooks) {
+    init(model: any ScreenControlModelClient, instructions: String, hooks: Hooks) {
         self.model = model
         self.instructions = instructions
         self.hooks = hooks
@@ -44,7 +44,7 @@ actor FreefallCallLoop {
             if case .final = event { pending = Pending() }
             return
         }
-        if case .failure = event { throw FreefallError.dictationFailed }
+        if case .failure = event { throw ScreenControlError.dictationFailed }
         guard case .final = event, let prompt = event.draftText else { return }
         if active != nil { stop() }
         let prior = pending
@@ -59,8 +59,8 @@ actor FreefallCallLoop {
         }
     }
 
-    private static func normalized(_ commands: [FreefallCommand]) -> [FreefallCommand] {
-        var result: [FreefallCommand] = []
+    private static func normalized(_ commands: [ScreenControlCommand]) -> [ScreenControlCommand] {
+        var result: [ScreenControlCommand] = []
         for command in commands {
             switch command {
             case .goal: continue
@@ -79,19 +79,19 @@ actor FreefallCallLoop {
         var completed = prior.completed
         var failure: String?
         var lastDigest: SHA256.Digest?
-        var lastCommands = [FreefallCommand]()
+        var lastCommands = [ScreenControlCommand]()
         var repeats = 0
         while true {
             try Task.checkCancellation()
             let frame = try await hooks.capture(lastActionCompletion)
             try Task.checkCancellation()
             lastActionCompletion = nil
-            let commands: [FreefallCommand]
+            let commands: [ScreenControlCommand]
             do {
                 commands = try await model.turn(.init(instructions: instructions, prompt: prompt, frame: frame,
                                                       completed: completed, dialogue: prior.dialogue, failure: failure,
                                                       lateMemories: lateMemories))
-            } catch let error as FreefallError {
+            } catch let error as ScreenControlError {
                 try Task.checkCancellation()
                 switch error {
                 case .rateLimited, .usageUnavailable, .http(429), .http(503):
@@ -121,9 +121,9 @@ actor FreefallCallLoop {
                     do {
                         let mapped = try frame.normalized(step)
                         defer { lastActionCompletion = .now }
-                        guard try await hooks.dispatch(mapped) else { throw FreefallError.actionFailed }
+                        guard try await hooks.dispatch(mapped) else { throw ScreenControlError.actionFailed }
                     } catch let error where !(error is CancellationError) {
-                        failure = "\(step.freefallSummary) failed (\(error)) and may have partly run. Later commands were skipped."
+                        failure = "\(step.screenControlSummary) failed (\(error)) and may have partly run. Later commands were skipped."
                         break batch
                     }
                     completed.append(step)

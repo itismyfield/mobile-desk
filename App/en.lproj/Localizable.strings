@@ -214,7 +214,7 @@
 "bridgePairingHint" = "Approve this code on your Mac, then tap Check approval.";
 "bridgeConnectionFooter" = "Once connected, this device can read and change files and run commands on your Mac. Connect only a device you control.";
 "bridgeNoMessages" = "No messages yet.";
-"bridgePairToChat" = "Connect Mac Bridge to view and send agent messages.";
+"bridgePairToChat" = "Connect Mac Bridge to chat with your agents.";
 "bridgeInvalidAddress" = "Enter an HTTPS Mac Bridge address.";
 "bridgeRateLimited" = "Too many pairing requests. Try again in a minute.";
 "bridgeSendFailed" = "Couldn’t send your message. Your draft is still here—check the connection and try again.";
@@ -478,9 +478,9 @@
 "callChatGPTMode" = "ChatGPT call mode";
 "callModeSkydive" = "Real-time voice (Skydive)";
 "callModeHintSkydive" = "Talk back and forth in real time";
-"callModeFreefall" = "Screen control (Freefall)";
-"callModeHintFreefall" = "Work through your screen one step at a time";
-"callFreefallStart" = "Share screen and start call";
+"callModeScreenControl" = "Screen control";
+"callModeHintScreenControl" = "Work through your screen one step at a time";
+"callScreenControlStart" = "Share screen and start call";
 "callRevocationTimeout" = "The call ended because your Mac’s connection couldn’t be confirmed";
 "bridgePartialRevoke" = "Disconnected from Mac Bridge only. Revoke access in the AgentDesk dashboard too.";
 "crateTitle" = "Device connection";
@@ -493,7 +493,7 @@
 "crateDMFailed" = "Couldn’t send the approval DM. Request a new code.";
 "crateRejected" = "The owner declined the request.";
 "crateConflict" = "Try again when the previous request ends.";
-"crateInvalidName" = "Enter 1 to 64 characters. Remove leading or trailing spaces and control characters.";
+"crateInvalidName" = "Enter a device name of 1 to 64 characters, without leading or trailing spaces or control characters.";
 "crateVPNRequired" = "Turn on Mobile Desk VPN. Retrying automatically once connected.";
 "goalAgentTitle" = "Mac Agent";
 "goalDefault" = "Controlling the screen";
@@ -650,5 +650,5 @@
 "catchUpSelectionDone" = "Done";
 "taildropOpenFileAccessibility" = "Open %@";
 "taildropShareFileAccessibility" = "Share %@";
-"taildropAvailableFooter" = "Received files move to Mobile Desk › Taildrop in the Files app. Tap a file here to open it, or share it to save elsewhere.";
-"taildropDeleteFailed" = "Could not delete the file. Try again.";
+"taildropAvailableFooter" = "Received files are saved to Mobile Desk › Taildrop in the Files app. Tap a file here to open or share it.";
+"taildropDeleteFailed" = "Couldn’t delete the file. Try again.";

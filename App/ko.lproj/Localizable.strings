@@ -214,7 +214,7 @@
 "bridgePairingHint" = "Mac에서 이 코드를 승인한 뒤 승인 확인을 누르세요.";
 "bridgeConnectionFooter" = "연결하면 이 기기로 Mac의 파일을 읽고 바꾸고 명령을 실행할 수 있습니다. 직접 관리하는 기기만 연결하세요.";
 "bridgeNoMessages" = "표시할 대화가 없습니다.";
-"bridgePairToChat" = "Mac 브리지를 연결하면 에이전트 대화가 표시됩니다.";
+"bridgePairToChat" = "Mac 브리지를 연결하면 에이전트와 대화할 수 있습니다.";
 "bridgeInvalidAddress" = "HTTPS Mac 브리지 주소를 입력하세요.";
 "bridgeRateLimited" = "요청이 너무 많습니다. 1분 뒤 다시 시도하세요.";
 "bridgeSendFailed" = "보내지 못했습니다. 초안은 그대로 남아 있으니 연결을 확인한 뒤 다시 보내세요.";
@@ -478,9 +478,9 @@
 "callChatGPTMode" = "ChatGPT 통화 방식";
 "callModeSkydive" = "실시간 음성 (Skydive)";
 "callModeHintSkydive" = "말을 주고받으며 바로 답합니다";
-"callModeFreefall" = "화면 보고 조작 (Freefall)";
-"callModeHintFreefall" = "화면을 보며 한 단계씩 조작합니다";
-"callFreefallStart" = "화면 공유하고 통화 시작";
+"callModeScreenControl" = "화면 보고 조작";
+"callModeHintScreenControl" = "화면을 보며 한 단계씩 조작합니다";
+"callScreenControlStart" = "화면 공유하고 통화 시작";
 "callRevocationTimeout" = "Mac 연결을 확인하지 못해 통화를 끝냈습니다";
 "bridgePartialRevoke" = "Mac 브리지 연결만 끊었습니다. AgentDesk 대시보드에서도 해제하세요.";
 "crateTitle" = "기기 연결";
@@ -650,5 +650,5 @@
 "catchUpSelectionDone" = "선택 완료";
 "taildropOpenFileAccessibility" = "%@ 열기";
 "taildropShareFileAccessibility" = "%@ 공유";
-"taildropAvailableFooter" = "받은 파일은 파일 앱의 Mobile Desk › Taildrop 폴더로 옮겨집니다. 여기서 눌러 바로 열거나 다른 앱·파일에 공유할 수 있습니다.";
+"taildropAvailableFooter" = "받은 파일은 파일 앱의 Mobile Desk › Taildrop 폴더에 저장됩니다. 여기서 눌러 열거나 공유할 수 있습니다.";
 "taildropDeleteFailed" = "파일을 삭제하지 못했습니다. 다시 시도하세요.";

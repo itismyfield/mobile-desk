@@ -56,10 +56,10 @@ struct CallAISelectorSheet: View {
                             } label: {
                                 HStack(spacing: 12) {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(mode == .skydive ? LocalizedStringKey("callModeSkydive") : LocalizedStringKey("callModeFreefall"))
+                                        Text(mode == .skydive ? LocalizedStringKey("callModeSkydive") : LocalizedStringKey("callModeScreenControl"))
                                             .font(.body.weight(.medium))
                                             .foregroundStyle(.primary)
-                                        Text(mode == .skydive ? LocalizedStringKey("callModeHintSkydive") : LocalizedStringKey("callModeHintFreefall"))
+                                        Text(mode == .skydive ? LocalizedStringKey("callModeHintSkydive") : LocalizedStringKey("callModeHintScreenControl"))
                                             .font(.footnote)
                                             .foregroundStyle(.secondary)
                                     }

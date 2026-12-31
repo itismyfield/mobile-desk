@@ -546,11 +546,11 @@ enum CallAISelectorCheck {
         try expect(direct.pillLabel(locale: ko, agentName: nil) == "ChatGPT · Skydive", "pill label shows Skydive")
         defaults.removeObject(forKey: CallAISelectionStore.modeKey)
         try expect(CallAISelectionStore.load(from: defaults).chatGPTMode == .skydive, "legacy selection")
-        let freefall = CallAISelection(chatGPTMode: .freefall)
-        CallAISelectionStore.save(freefall, to: defaults)
+        let screenControl = CallAISelection(chatGPTMode: .screenControl)
+        CallAISelectionStore.save(screenControl, to: defaults)
         let saved = CallAISelectionStore.load(from: defaults)
-        try expect(saved == freefall && saved.usesFreefall, "Freefall persists")
-        try expect(saved.pillLabel(locale: ko, agentName: nil) == "ChatGPT · Freefall", "Freefall pill")
+        try expect(saved == screenControl && saved.usesScreenControl, "ScreenControl persists")
+        try expect(saved.pillLabel(locale: ko, agentName: nil) == "ChatGPT · 화면 조작", "screen control pill")
         CallAISelectionStore.save(direct, to: defaults)
     }
 

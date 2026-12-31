@@ -419,7 +419,7 @@ struct CallView: View {
                             }
                             .tint(.orange)
                             .accessibilityIdentifier("screenShareStopButton")
-                        } else if !runtime.callAISelection.usesFreefall && !runtime.isPCAgentCallActive &&
+                        } else if !runtime.callAISelection.usesScreenControl && !runtime.isPCAgentCallActive &&
                                     !(!runtime.hasSession && runtime.callAISelection.backend == .pcAgent) {
                             Button {
                                 errorMessage = nil
@@ -498,7 +498,7 @@ struct CallView: View {
                         Button { connect(resume: false) } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "phone.fill").accessibilityHidden(true)
-                                Text(LocalizedStringKey(runtime.callAISelection.usesFreefall ? "callFreefallStart" : "callStart"))
+                                Text(LocalizedStringKey(runtime.callAISelection.usesScreenControl ? "callScreenControlStart" : "callStart"))
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -680,7 +680,7 @@ struct CallView: View {
         dialing = Task {
             defer { if !Task.isCancelled { dialing = nil } }
             do {
-                if runtime.callAISelection.usesFreefall && !resume {
+                if runtime.callAISelection.usesScreenControl && !resume {
                     await runtime.startScreenShare(audioMode: audioMode, canInteract: { interactive })
                     return
                 }

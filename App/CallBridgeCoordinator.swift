@@ -19,18 +19,18 @@ final class ActiveBridgeCallState {
     let connectionID: Int
     enum Backend {
         case pc(any BridgeCallSessionProtocol)
-        case freefall(FreefallCallLoop)
+        case screenControl(ScreenControlCallLoop)
     }
     let backend: Backend
     var session: (any BridgeCallSessionProtocol)? {
         if case .pc(let session) = backend { return session }
         return nil
     }
-    var freefall: FreefallCallLoop? {
-        if case .freefall(let loop) = backend { return loop }
+    var screenControl: ScreenControlCallLoop? {
+        if case .screenControl(let loop) = backend { return loop }
         return nil
     }
-    var freefallTurn: UUID?
+    var screenControlTurn: UUID?
     let audioPolicy: CallAudioPolicy
     var eventTask: Task<Void, Never>?
     var dictationSession: (any DictationBackendSession)?
@@ -322,8 +322,8 @@ extension CallRuntime {
         }
     }
 
-    func connectFreefall(request: CallStartRequest, connectionID id: Int) async throws {
-        guard let freefallModel, request.computerVideoSize != nil, isScreenSharing,
+    func connectScreenControl(request: CallStartRequest, connectionID id: Int) async throws {
+        guard let screenControlModel, request.computerVideoSize != nil, isScreenSharing,
               let audioMode = activeAudioMode else { throw Failure.unavailable }
         let policy = CallAudioPolicy(routeMode: audioMode)
         try await bridgeAudioActivator?.activate(policy: policy)
@@ -331,12 +331,12 @@ extension CallRuntime {
             await bridgeAudioActivator?.deactivate(policy: policy)
             throw CancellationError()
         }
-        let hooks = FreefallCallLoop.Hooks(capture: { @MainActor [weak self] completion in
+        let hooks = ScreenControlCallLoop.Hooks(capture: { @MainActor [weak self] completion in
             guard let self, self.connectionID == id, self.canControl, self.isScreenSharing,
                   let session = self.screenShareSession else { throw ScreenShareError.captureFailed }
             let frame = try await session.snapshot(after: completion)
             guard self.connectionID == id, self.canControl, self.screenShareSession === session else { throw CancellationError() }
-            return FreefallFrame(format: .jpeg, bytes: frame.bytes, layout: frame.info.layout)
+            return ScreenControlFrame(format: .jpeg, bytes: frame.bytes, layout: frame.info.layout)
         }, dispatch: { @MainActor [weak self] step in
             guard let self, self.connectionID == id, self.isScreenSharing, !Task.isCancelled else { return false }
             if case .completed = await self.execute(step) { return true }
@@ -352,8 +352,8 @@ extension CallRuntime {
                   !CallInstructionAssembler.containsSensitiveData(goal) else { return }
             self.updateGoal(goal)
         }, hardStop: {}, teardown: {})
-        let loop = FreefallCallLoop(model: freefallModel, instructions: request.packet.instructions, hooks: hooks)
-        activeBridgeCall = ActiveBridgeCallState(connectionID: id, backend: .freefall(loop), audioPolicy: policy)
+        let loop = ScreenControlCallLoop(model: screenControlModel, instructions: request.packet.instructions, hooks: hooks)
+        activeBridgeCall = ActiveBridgeCallState(connectionID: id, backend: .screenControl(loop), audioPolicy: policy)
         sessionStartedConnectionID = id
         await flushPendingMemories(connectionID: id)
     }
@@ -448,7 +448,7 @@ extension CallRuntime {
         stopInkSpeech()
         failedBridgeUtterance = nil
         failedBridgeUtteranceOriginID = nil
-        await active.freefall?.close()
+        await active.screenControl?.close()
         await bridgeAudioActivator?.deactivate(policy: active.audioPolicy)
         let deleteError = await active.session?.close()
         if let deleteError {
@@ -490,7 +490,7 @@ extension CallRuntime {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("\0") else { return false }
 
-        if let loop = active.freefall {
+        if let loop = active.screenControl {
             if BridgeCallStopDetector.isStopUtterance(trimmed) {
                 return await stopPCAgentCurrentTurn()
             }
@@ -499,28 +499,28 @@ extension CallRuntime {
             stopInkSpeech()
             coordinator.cancelCurrentControl()
             let id = UUID()
-            active.freefallTurn = id
+            active.screenControlTurn = id
             active.hasActiveTurn = true
             let token = idleMonitor.markAwaitingResponse(connectionID: active.connectionID)
             defer {
-                if active.freefallTurn == id { active.hasActiveTurn = false }
+                if active.screenControlTurn == id { active.hasActiveTurn = false }
                 idleMonitor.turnCompleted(connectionID: active.connectionID, token: token)
             }
             do {
                 try await loop.receive(.final(trimmed))
-                return activeBridgeCall === active && active.freefallTurn == id
+                return activeBridgeCall === active && active.screenControlTurn == id
             } catch {
-                guard activeBridgeCall === active, active.freefallTurn == id, !(error is CancellationError) else { return false }
+                guard activeBridgeCall === active, active.screenControlTurn == id, !(error is CancellationError) else { return false }
                 let message: (String, String)
                 switch error {
-                case FreefallError.rateLimited(_, true):
+                case ScreenControlError.rateLimited(_, true):
                     message = ("ChatGPT 사용 한도에 도달했어요. 나중에 다시 시도해 주세요.", "ChatGPT usage limit reached. Try again later.")
-                case FreefallError.rateLimited(_, false), FreefallError.http(429):
+                case ScreenControlError.rateLimited(_, false), ScreenControlError.http(429):
                     message = ("요청이 너무 많아요. 잠시 후 다시 시도해 주세요.", "Too many requests. Try again shortly.")
-                case FreefallError.usageUnavailable, FreefallError.http(503):
+                case ScreenControlError.usageUnavailable, ScreenControlError.http(503):
                     message = ("지금은 ChatGPT를 사용할 수 없어요. 잠시 후 다시 시도해 주세요.", "ChatGPT is unavailable. Try again later.")
-                case FreefallError.unauthorized:
-                    freefallSignedIn = false
+                case ScreenControlError.unauthorized:
+                    screenControlSignedIn = false
                     message = ("통화를 끝내고 ChatGPT에 다시 로그인해 주세요.", "End the call and sign in to ChatGPT again.")
                 default:
                     message = ("요청을 처리하지 못했어요. 다시 말씀해 주세요.", "I couldn't complete the request. Please try again.")
@@ -589,8 +589,8 @@ extension CallRuntime {
     func stopPCAgentCurrentTurn() async -> Bool {
         guard let active = activeBridgeCall else { return false }
         stopInkSpeech()
-        if let loop = active.freefall {
-            active.freefallTurn = nil
+        if let loop = active.screenControl {
+            active.screenControlTurn = nil
             active.hasActiveTurn = false
             coordinator.cancelCurrentControl()
             await loop.stop(clearContext: true)

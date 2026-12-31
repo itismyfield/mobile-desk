@@ -270,7 +270,7 @@ def localization_check():
         "App/ControlTargetTestView.swift",
         "App/DictationEndpoint.swift",
         "App/EchoBargeInFilter.swift",
-        "App/FreefallLoop.swift",
+        "App/ScreenControlLoop.swift",
         "App/InstalledAppResolver.swift",
         "App/MementoView.swift",
         "App/MobileDesk.swift",
@@ -308,7 +308,7 @@ def call_runtime_check():
         sdk = check("xcrun", "--sdk", "iphoneos", "--show-sdk-path", output=PIPE).decode().strip()
         sdk_flags = ("-sdk", sdk)
     runtime_sources = (
-        "App/FreefallAuth.swift", "App/FreefallClient.swift", "App/FreefallLoop.swift",
+        "App/ScreenControlAuth.swift", "App/ScreenControlClient.swift", "App/ScreenControlLoop.swift",
         "App/CallProfile.swift", "App/SkillDocument.swift",
         "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
         "App/SkydiveHistory.swift", "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift",
@@ -621,9 +621,9 @@ def main():
               "App/BridgeCallSession.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
               "App/CallTransport.swift", "App/SkydiveHistory.swift", "App/ScreenShareCapture.swift",
               "App/SkydiveChannelCodec.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift",
-              "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift", "App/FreefallAuth.swift",
-              "App/FreefallClient.swift", "App/FreefallLoop.swift", "Tools/FreefallCheck.swift", "-o", "build/freefall-check", output=None)
-        check("build/freefall-check", output=None)
+              "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift", "App/ScreenControlAuth.swift",
+              "App/ScreenControlClient.swift", "App/ScreenControlLoop.swift", "Tools/ScreenControlCheck.swift", "-o", "build/screen-control-check", output=None)
+        check("build/screen-control-check", output=None)
     swift_check(debug=True)
 
 

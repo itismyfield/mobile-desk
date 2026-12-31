@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 
-enum FreefallError: Error, Equatable {
+enum ScreenControlError: Error, Equatable {
     case invalidCallback, accessDenied, invalidIdentity, unauthorized, invalidResponse, invalidCommand
     case rateLimited(retryAfter: TimeInterval?, planLimit: Bool)
     case usageUnavailable(retryAfter: TimeInterval?)
@@ -25,15 +25,15 @@ enum FreefallError: Error, Equatable {
     }
 }
 
-protocol FreefallRedacted: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {}
+protocol ScreenControlRedacted: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {}
 
-extension FreefallRedacted {
+extension ScreenControlRedacted {
     var description: String { "\(Self.self)(redacted)" }
     var debugDescription: String { description }
     var customMirror: Mirror { Mirror(self, children: []) }
 }
 
-struct FreefallHTTPResponse: Sendable {
+struct ScreenControlHTTPResponse: Sendable {
     let status: Int
     let data: Data
     var retryAfter: TimeInterval? = nil
@@ -43,15 +43,15 @@ struct FreefallHTTPResponse: Sendable {
         return (object["error"] as? [String: Any])?["code"] as? String ?? object["error"] as? String
     }
 
-    var failure: FreefallError {
-        FreefallError.usage(code: errorCode, retryAfter: retryAfter)
+    var failure: ScreenControlError {
+        ScreenControlError.usage(code: errorCode, retryAfter: retryAfter)
             ?? (status == 429 ? .rateLimited(retryAfter: retryAfter, planLimit: false) : .http(status))
     }
 }
 
-typealias FreefallTransport = @Sendable (URLRequest) async throws -> FreefallHTTPResponse
+typealias ScreenControlTransport = @Sendable (URLRequest) async throws -> ScreenControlHTTPResponse
 
-struct FreefallTokens: Codable, Sendable, FreefallRedacted {
+struct ScreenControlTokens: Codable, Sendable, ScreenControlRedacted {
     let clientID: String
     let subject: String
     let access: String
@@ -59,30 +59,30 @@ struct FreefallTokens: Codable, Sendable, FreefallRedacted {
     let expiresAt: Date
 }
 
-protocol FreefallKeychain: Sendable {
-    func load() throws -> FreefallTokens
-    func save(_ tokens: FreefallTokens) throws
+protocol ScreenControlKeychain: Sendable {
+    func load() throws -> ScreenControlTokens
+    func save(_ tokens: ScreenControlTokens) throws
     func clear() throws
 }
 
-private struct FreefallGrant: Decodable, FreefallRedacted {
+private struct ScreenControlGrant: Decodable, ScreenControlRedacted {
     let access_token: String
     let refresh_token: String?
     let expires_in: TimeInterval
     let id_token: String?
     let scope: String?
 
-    func tokens(clientID: String, subject: String, previous: FreefallTokens? = nil) throws -> FreefallTokens {
+    func tokens(clientID: String, subject: String, previous: ScreenControlTokens? = nil) throws -> ScreenControlTokens {
         guard !access_token.isEmpty, expires_in > 0,
               let refresh = refresh_token ?? previous?.refresh, !refresh.isEmpty,
               scope?.split(separator: " ").contains("chatgpt.tokens.use.direct") ?? (previous != nil)
-        else { throw FreefallError.unauthorized }
-        return FreefallTokens(clientID: clientID, subject: subject, access: access_token,
+        else { throw ScreenControlError.unauthorized }
+        return ScreenControlTokens(clientID: clientID, subject: subject, access: access_token,
                               refresh: refresh, expiresAt: Date().addingTimeInterval(expires_in))
     }
 }
 
-struct FreefallAuth: Sendable, FreefallRedacted {
+struct ScreenControlAuth: Sendable, ScreenControlRedacted {
     private static let resource = "https:" + "/" + "/api.openai.com/v1"
     private static let accounts = "https:" + "/" + "/auth.openai.com/api/accounts/"
     private static let dynamic = "dynamic_agent_client"
@@ -126,34 +126,34 @@ struct FreefallAuth: Sendable, FreefallRedacted {
         return url.url!
     }
 
-    struct Exchange: Sendable, FreefallRedacted {
+    struct Exchange: Sendable, ScreenControlRedacted {
         let clientID: String
         let request: URLRequest
         fileprivate let nonce: String
 
-        func accept(_ data: Data, verifyIDToken: (String, String) throws -> (subject: String, nonce: String)) throws -> FreefallTokens {
-            let grant = try FreefallError.decode(FreefallGrant.self, from: data)
-            guard let id = grant.id_token else { throw FreefallError.invalidIdentity }
+        func accept(_ data: Data, verifyIDToken: (String, String) throws -> (subject: String, nonce: String)) throws -> ScreenControlTokens {
+            let grant = try ScreenControlError.decode(ScreenControlGrant.self, from: data)
+            guard let id = grant.id_token else { throw ScreenControlError.invalidIdentity }
             let identity = try verifyIDToken(id, clientID)
-            guard !identity.subject.isEmpty, identity.nonce == nonce else { throw FreefallError.invalidIdentity }
+            guard !identity.subject.isEmpty, identity.nonce == nonce else { throw ScreenControlError.invalidIdentity }
             return try grant.tokens(clientID: clientID, subject: identity.subject)
         }
     }
 
     func exchange(callback: URL) throws -> Exchange {
         guard var parts = URLComponents(url: callback, resolvingAgainstBaseURL: false),
-              let items = parts.queryItems else { throw FreefallError.invalidCallback }
+              let items = parts.queryItems else { throw ScreenControlError.invalidCallback }
         parts.query = nil
         var fields = [String: String]()
         for item in items {
             guard let value = item.value, fields.updateValue(value, forKey: item.name) == nil
-            else { throw FreefallError.invalidCallback }
+            else { throw ScreenControlError.invalidCallback }
         }
-        guard parts.string == redirect, fields["state"] == state else { throw FreefallError.invalidCallback }
-        if fields["error"] == "access_denied" { throw FreefallError.accessDenied }
+        guard parts.string == redirect, fields["state"] == state else { throw ScreenControlError.invalidCallback }
+        if fields["error"] == "access_denied" { throw ScreenControlError.accessDenied }
         guard fields["error"] == nil, let code = fields["code"], !code.isEmpty,
               let issued = fields["client_id"] ?? clientID, !issued.isEmpty, issued != Self.dynamic,
-              clientID == nil || clientID == issued else { throw FreefallError.invalidCallback }
+              clientID == nil || clientID == issued else { throw ScreenControlError.invalidCallback }
         let request = Self.form(["grant_type": "authorization_code", "client_id": issued,
                                  "code": code, "code_verifier": verifier, "redirect_uri": redirect])
         return Exchange(clientID: issued, request: request, nonce: nonce)
@@ -173,54 +173,54 @@ struct FreefallAuth: Sendable, FreefallRedacted {
         return request
     }
 
-    static func revoke(_ tokens: FreefallTokens, using send: FreefallTransport) async throws {
-        let metadata = try await FreefallMetadata.discover(using: send, timeout: 3)
+    static func revoke(_ tokens: ScreenControlTokens, using send: ScreenControlTransport) async throws {
+        let metadata = try await ScreenControlMetadata.discover(using: send, timeout: 3)
         guard let endpoint = metadata.revocation_endpoint, endpoint.scheme == "https",
-              endpoint.host == "auth.openai.com" else { throw FreefallError.invalidIdentity }
+              endpoint.host == "auth.openai.com" else { throw ScreenControlError.invalidIdentity }
         var request = form(["client_id": tokens.clientID, "token": tokens.refresh,
                             "token_type_hint": "refresh_token"], endpoint: endpoint)
         request.timeoutInterval = 3
         _ = try await send(request)
     }
 
-    static func refresh(_ tokens: FreefallTokens, using send: FreefallTransport) async throws -> FreefallTokens {
+    static func refresh(_ tokens: ScreenControlTokens, using send: ScreenControlTransport) async throws -> ScreenControlTokens {
         let response = try await send(form(["grant_type": "refresh_token", "client_id": tokens.clientID,
                                             "refresh_token": tokens.refresh]))
         switch response.status {
         case 200:
-            let grant = try FreefallError.decode(FreefallGrant.self, from: response.data)
+            let grant = try ScreenControlError.decode(ScreenControlGrant.self, from: response.data)
             return try grant.tokens(clientID: tokens.clientID, subject: tokens.subject, previous: tokens)
         case 400, 401:
             let terminal = ["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
                             "refresh_token_invalidated", "refresh_token_reused"]
-            if let code = response.errorCode, terminal.contains(code) { throw FreefallError.expiredGrant }
-            throw FreefallError.unauthorized
+            if let code = response.errorCode, terminal.contains(code) { throw ScreenControlError.expiredGrant }
+            throw ScreenControlError.unauthorized
         default: throw response.failure
         }
     }
 }
 
-struct FreefallCredentials: FreefallKeychain {
+struct ScreenControlCredentials: ScreenControlKeychain {
     let box: any SkydiveKeychainBox
 
-    init(box: any SkydiveKeychainBox = SkydiveKeychain(namespace: "freefall", unlockedOnly: true)) {
+    init(box: any SkydiveKeychainBox = SkydiveKeychain(namespace: "screen-control", unlockedOnly: true)) {
         self.box = box
     }
 
-    func load() throws -> FreefallTokens {
-        guard let data = try box.read(account: "session") else { throw FreefallError.unauthorized }
-        return try JSONDecoder().decode(FreefallTokens.self, from: data)
+    func load() throws -> ScreenControlTokens {
+        guard let data = try box.read(account: "session") else { throw ScreenControlError.unauthorized }
+        return try JSONDecoder().decode(ScreenControlTokens.self, from: data)
     }
 
-    func save(_ tokens: FreefallTokens) throws {
+    func save(_ tokens: ScreenControlTokens) throws {
         try box.save(JSONEncoder().encode(tokens), account: "session")
     }
 
     func clear() throws { try box.delete(account: "session") }
 
-    static func send(_ request: URLRequest) async throws -> FreefallHTTPResponse {
+    static func send(_ request: URLRequest) async throws -> ScreenControlHTTPResponse {
         let (data, response) = try await SkydiveOAuthClient.send(request)
-        guard let http = response as? HTTPURLResponse else { throw FreefallError.invalidResponse }
+        guard let http = response as? HTTPURLResponse else { throw ScreenControlError.invalidResponse }
         return .init(status: http.statusCode, data: data,
                      retryAfter: http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init))
     }
@@ -236,35 +236,35 @@ struct FreefallCredentials: FreefallKeychain {
             try box.save(JSONEncoder().encode(host), account: "host")
         }
         let client = try box.read(account: "client").map { String(decoding: $0, as: UTF8.self) }
-        var attempt: FreefallAuth?
+        var attempt: ScreenControlAuth?
         let callback = try await CallLogin.authenticate { port in
-            let auth = FreefallAuth(host: host, port: port, clientID: client)
+            let auth = ScreenControlAuth(host: host, port: port, clientID: client)
             attempt = auth
             return (auth.authorizationURL, auth.validate)
         }
-        guard let attempt else { throw FreefallError.invalidCallback }
+        guard let attempt else { throw ScreenControlError.invalidCallback }
         let exchange = try attempt.exchange(callback: callback)
         try box.save(Data(exchange.clientID.utf8), account: "client")
         let response = try await Self.send(exchange.request)
         guard response.status == 200 else { throw response.failure }
-        let identity = try await FreefallIdentity.discover()
+        let identity = try await ScreenControlIdentity.discover()
         let tokens = try exchange.accept(response.data, verifyIDToken: identity.verify)
         try Task.checkCancellation()
         try save(tokens)
         #else
-        throw FreefallError.unauthorized
+        throw ScreenControlError.unauthorized
         #endif
     }
 }
 
-extension FreefallAuth {
+extension ScreenControlAuth {
     func validate(_ url: URL) throws {
         do { _ = try exchange(callback: url) }
-        catch FreefallError.accessDenied { throw SkydiveOAuthError.accessDenied }
+        catch ScreenControlError.accessDenied { throw SkydiveOAuthError.accessDenied }
     }
 }
 
-struct FreefallAudience: Decodable {
+struct ScreenControlAudience: Decodable {
     let values: [String]
 
     init(from decoder: Decoder) throws {
@@ -277,24 +277,24 @@ struct FreefallAudience: Decodable {
     }
 }
 
-private struct FreefallMetadata: Decodable {
+private struct ScreenControlMetadata: Decodable {
     let issuer: String
     let jwks_uri: URL?
     let revocation_endpoint: URL?
 
-    static func discover(using send: FreefallTransport, timeout: TimeInterval = 60) async throws -> Self {
+    static func discover(using send: ScreenControlTransport, timeout: TimeInterval = 60) async throws -> Self {
         let origin = "https:" + "/" + "/auth.openai.com"
         var request = URLRequest(url: URL(string: origin + "/.well-known/openid-configuration")!)
         request.timeoutInterval = timeout
         let meta = try await send(request)
         guard meta.status == 200 else { throw meta.failure }
-        let config = try FreefallError.decode(Self.self, from: meta.data)
-        guard config.issuer == origin || config.issuer == origin + "/" else { throw FreefallError.invalidIdentity }
+        let config = try ScreenControlError.decode(Self.self, from: meta.data)
+        guard config.issuer == origin || config.issuer == origin + "/" else { throw ScreenControlError.invalidIdentity }
         return config
     }
 }
 
-private struct FreefallIdentity {
+private struct ScreenControlIdentity {
     private struct Key: Decodable {
         let kty: String
         let kid: String?
@@ -306,18 +306,18 @@ private struct FreefallIdentity {
 
     static func discover() async throws -> Self {
         struct KeySet: Decodable { let keys: [Key] }
-        let config = try await FreefallMetadata.discover(using: FreefallCredentials.send)
-        guard let url = config.jwks_uri, url.scheme == "https" else { throw FreefallError.invalidIdentity }
-        let response = try await FreefallCredentials.send(URLRequest(url: url))
+        let config = try await ScreenControlMetadata.discover(using: ScreenControlCredentials.send)
+        guard let url = config.jwks_uri, url.scheme == "https" else { throw ScreenControlError.invalidIdentity }
+        let response = try await ScreenControlCredentials.send(URLRequest(url: url))
         guard response.status == 200 else { throw response.failure }
-        return Self(issuer: config.issuer, keys: try FreefallError.decode(KeySet.self, from: response.data).keys)
+        return Self(issuer: config.issuer, keys: try ScreenControlError.decode(KeySet.self, from: response.data).keys)
     }
 
     func verify(_ jwt: String, _ audience: String) throws -> (subject: String, nonce: String) {
         func decode(_ value: String) throws -> Data {
             let base = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
             guard let data = Data(base64Encoded: base + String(repeating: "=", count: (4 - base.count % 4) % 4)),
-                  !data.isEmpty else { throw FreefallError.invalidIdentity }
+                  !data.isEmpty else { throw ScreenControlError.invalidIdentity }
             return data
         }
         func der(_ tag: UInt8, _ bytes: Data) -> Data {
@@ -328,27 +328,27 @@ private struct FreefallIdentity {
         }
         func integer(_ value: String) throws -> Data {
             var bytes = try decode(value)
-            guard bytes.count <= 1024 else { throw FreefallError.invalidIdentity }
+            guard bytes.count <= 1024 else { throw ScreenControlError.invalidIdentity }
             if bytes[0] >= 128 { bytes.insert(0, at: 0) }
             return der(2, bytes)
         }
         struct Header: Decodable { let kid, alg: String }
-        struct Claims: Decodable { let iss, sub, nonce: String; let aud: FreefallAudience; let exp: Double }
+        struct Claims: Decodable { let iss, sub, nonce: String; let aud: ScreenControlAudience; let exp: Double }
         let parts = jwt.components(separatedBy: ".")
-        guard parts.count == 3 else { throw FreefallError.invalidIdentity }
-        let header = try FreefallError.decode(Header.self, from: decode(parts[0]))
+        guard parts.count == 3 else { throw ScreenControlError.invalidIdentity }
+        let header = try ScreenControlError.decode(Header.self, from: decode(parts[0]))
         guard header.alg == "RS256", let key = keys.first(where: { $0.kid == header.kid && $0.kty == "RSA" }),
               key.use ?? "sig" == "sig", key.alg ?? header.alg == header.alg,
-              let n = key.n, let e = key.e else { throw FreefallError.invalidIdentity }
+              let n = key.n, let e = key.e else { throw ScreenControlError.invalidIdentity }
         let bytes = try der(48, integer(n) + integer(e))
         let attributes = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeyClass: kSecAttrKeyClassPublic] as CFDictionary
         guard let publicKey = SecKeyCreateWithData(bytes as CFData, attributes, nil),
               SecKeyVerifySignature(publicKey, .rsaSignatureMessagePKCS1v15SHA256,
                                     Data((parts[0] + "." + parts[1]).utf8) as CFData,
-                                    try decode(parts[2]) as CFData, nil) else { throw FreefallError.invalidIdentity }
-        let claims = try FreefallError.decode(Claims.self, from: decode(parts[1]))
+                                    try decode(parts[2]) as CFData, nil) else { throw ScreenControlError.invalidIdentity }
+        let claims = try ScreenControlError.decode(Claims.self, from: decode(parts[1]))
         guard claims.iss == issuer, claims.aud.values.contains(audience), claims.exp > Date().timeIntervalSince1970 else {
-            throw FreefallError.invalidIdentity
+            throw ScreenControlError.invalidIdentity
         }
         return (claims.sub, claims.nonce)
     }

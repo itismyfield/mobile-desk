@@ -371,7 +371,7 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
 }
 
 @MainActor
-private final class FreefallVoice: DictationBackend {
+private final class ScreenControlVoice: DictationBackend {
     final class Session: DictationBackendSession {
         func finish() {}
         func cancel() {}
@@ -390,7 +390,7 @@ private final class FreefallVoice: DictationBackend {
         return Session()
     }
 
-    func respond(_ request: URLRequest) async throws -> FreefallHTTPResponse {
+    func respond(_ request: URLRequest) async throws -> ScreenControlHTTPResponse {
         if request.url?.path == "/.well-known/openid-configuration" {
             let origin = "https:" + "/" + "/auth.openai.com"
             let metadata = ["issuer": origin, "revocation_endpoint": origin + "/revoke"]
@@ -422,7 +422,7 @@ private final class FreefallVoice: DictationBackend {
         case 3:
             await withCheckedContinuation { release = $0 }
             commands = #"{"type":"key","name":"home"}"#
-        default: throw FreefallError.invalidResponse
+        default: throw ScreenControlError.invalidResponse
         }
         let part = ["type": "output_text", "text": "{\"commands\":[\(commands)]}"]
         let item: [String: Any] = ["type": "message", "content": [part]]
@@ -443,7 +443,7 @@ private enum CallRuntimeCheck {
     }
 
     static func main() async throws {
-        try await freefall()
+        try await chatGPTScreenControl()
         try await revocationTimeout()
         try await preview()
         try await authAndMedia()
@@ -467,50 +467,50 @@ private enum CallRuntimeCheck {
         print("CallRuntimeCheck passed \(count) scenarios")
     }
 
-    private static func freefall() async throws {
+    private static func chatGPTScreenControl() async throws {
         let devices = Devices()
-        let voice = FreefallVoice()
+        let voice = ScreenControlVoice()
         let capture = Capture()
         let gate = MemoryGate()
         let box = Keychain()
-        let credentials = FreefallCredentials(box: box)
+        let credentials = ScreenControlCredentials(box: box)
         let runtime = CallRuntime(authStore: devices.auth, transport: devices, keychain: devices.keychain,
                                   screenShareCapture: capture.start, isLiveCallSupported: true,
                                   tunnel: devices, controlDriver: devices, loadProfile: { CallProfile() },
                                   loadMemories: { await gate.wait() }, memoryGraceTimeout: .zero,
                                   screenShareReconnectDelays: [.milliseconds(10)], dictationBackend: voice, bridgeAudioActivator: devices,
-                                  onBridgeSpeak: { voice.spoken.append($0) }, freefallCredentials: credentials,
-                                  freefallSend: { try await voice.respond($0) })
+                                  onBridgeSpeak: { voice.spoken.append($0) }, screenControlCredentials: credentials,
+                                  screenControlSend: { try await voice.respond($0) })
         runtime.enteredForeground()
         runtime.screenUnlocked()
         box.setLocked(true)
         do {
             try await runtime.restoreAccount()
-            throw Failure(scenario: "locked Freefall Keychain", line: #line)
+            throw Failure(scenario: "locked ScreenControl Keychain", line: #line)
         } catch SkydiveAuthError.storage {}
         try check(!runtime.restoredAccount, "locked Keychain allows restore retry")
         box.setLocked(false)
         try credentials.save(.init(clientID: "fixture", subject: "mock", access: "mock",
                                    refresh: "mock", expiresAt: .distantFuture))
         try await runtime.restoreAccount()
-        try check(!runtime.isSignedIn, "Freefall tokens do not sign Skydive in")
-        runtime.updateCallAISelection(.init(chatGPTMode: .freefall))
-        try check(runtime.isSignedIn, "Freefall credentials restored")
+        try check(!runtime.isSignedIn, "ScreenControl tokens do not sign Skydive in")
+        runtime.updateCallAISelection(.init(chatGPTMode: .screenControl))
+        try check(runtime.isSignedIn, "ScreenControl credentials restored")
         try await runtime.startCall()
         capture.ready(ScreenVideoLayout(screenWidth: 1024, screenHeight: 768)!)
-        try await eventually("Freefall dictation") { voice.emit != nil }
+        try await eventually("ScreenControl dictation") { voice.emit != nil }
         try check(runtime.canControl && !runtime.isPCAgentCallActive && devices.injectedConnections == 0,
-                  "Freefall uses local control without a PC or WebRTC")
+                  "ScreenControl uses local control without a PC or WebRTC")
         await gate.waitUntilStarted()
         await gate.resolve([.init(text: "late approved", approved: true), .init(text: "unapproved note", approved: false)])
-        try await eventually("Freefall late memories") { runtime.injectedMemoryState == .loaded(1) }
+        try await eventually("ScreenControl late memories") { runtime.injectedMemoryState == .loaded(1) }
         let stale = ContinuousClock.now
         capture.timestamps = [stale, stale, stale]
         voice.emit?(.final("go home"))
-        try await eventually("Freefall response") { !voice.spoken.isEmpty }
+        try await eventually("ScreenControl response") { !voice.spoken.isEmpty }
         try check(voice.spoken == ["Done"] && runtime.liveActivityText == "Open home", "goal and TTS")
         try check(capture.snapshots == 2 && devices.actions == [.home], "capture, control, recapture")
-        try check(capture.timestamps.isEmpty, "Freefall waits past stale frames before encoding")
+        try check(capture.timestamps.isEmpty, "ScreenControl waits past stale frames before encoding")
         let cutoff = ContinuousClock.now
         capture.timestamps = [cutoff, cutoff + .seconds(1)]
         let fresh = try await capture.snapshot(after: cutoff)
@@ -532,17 +532,17 @@ private enum CallRuntimeCheck {
         let firstID = runtime.connectionID!
         voice.emit = nil
         await runtime.interrupted(connectionID: firstID, routeLost: false)
-        try check(runtime.isSignedIn, "Freefall reconnect uses active account")
-        try await eventually("Freefall dictation resumes after selector change") {
-            runtime.connectionID != firstID && runtime.activeBridgeCall?.freefall != nil && voice.emit != nil
+        try check(runtime.isSignedIn, "ScreenControl reconnect uses active account")
+        try await eventually("ScreenControl dictation resumes after selector change") {
+            runtime.connectionID != firstID && runtime.activeBridgeCall?.screenControl != nil && voice.emit != nil
         }
         guard case .completed = await runtime.execute(.home) else { throw Failure(scenario: "resumed control", line: #line) }
         await runtime.stopControl()
-        try check(!runtime.canControl && runtime.hasSession && devices.disarmed == devices.armed, "stop releases Freefall control")
+        try check(!runtime.canControl && runtime.hasSession && devices.disarmed == devices.armed, "stop releases ScreenControl control")
         try await runtime.signOut()
-        try check(capture.stops == 1 && devices.deactivated.count == 2 && !runtime.hasSession, "Freefall teardown")
-        try check(voice.revoked, "mid-call sign-out attempts Freefall revocation despite selector change")
-        try check(!runtime.isSignedIn && (try? credentials.load()) == nil, "Freefall sign-out clears credentials")
+        try check(capture.stops == 1 && devices.deactivated.count == 2 && !runtime.hasSession, "ScreenControl teardown")
+        try check(voice.revoked, "mid-call sign-out attempts ScreenControl revocation despite selector change")
+        try check(!runtime.isSignedIn && (try? credentials.load()) == nil, "ScreenControl sign-out clears credentials")
     }
 
     private static func revocationTimeout() async throws {
@@ -723,7 +723,7 @@ private enum CallRuntimeCheck {
         try await eventually("no screen") { d.replies.count == 1 }
         try check(!runtime.canControl && runtime.ownerConsent == nil && d.armed.isEmpty,
                   "audio-only call has no control")
-        runtime.updateCallAISelection(.init(chatGPTMode: .freefall))
+        runtime.updateCallAISelection(.init(chatGPTMode: .screenControl))
         try check(runtime.isSignedIn, "Skydive keeps its active account when selection changes")
         await first.disconnect()
         guard case .reconnecting(_, 0) = runtime.state else { throw Failure(scenario: "ICE failure", line: #line) }

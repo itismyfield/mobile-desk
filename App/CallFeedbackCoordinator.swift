@@ -282,7 +282,7 @@ extension CallRuntime {
         }
         guard isLiveCallSupported else { throw CallIntentError.unavailable }
         guard isSignedIn else { throw failSetup(.notSignedIn) }
-        let wantsScreenShare = callAISelection.usesFreefall || (includeScreenShare && isScreenShareSupported())
+        let wantsScreenShare = callAISelection.usesScreenControl || (includeScreenShare && isScreenShareSupported())
         if wantsScreenShare {
             guard coordinator.isUnlocked else { throw CallIntentError.deviceLocked }
             if !isDeviceEnrolled() {

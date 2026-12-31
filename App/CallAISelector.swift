@@ -74,14 +74,19 @@ enum CallPCBridgeStatus: Sendable, Equatable {
 }
 
 enum ChatGPTCallMode: String, CaseIterable, Sendable {
-    case skydive, freefall
+    case skydive, screenControl
 
-    var name: String { self == .skydive ? "Skydive" : "Freefall" }
+    func name(locale: Locale) -> String {
+        switch self {
+        case .skydive: "Skydive"
+        case .screenControl: locale.language.languageCode?.identifier == "ko" ? "화면 조작" : "Screen control"
+        }
+    }
 }
 
 struct CallAISelection: Sendable, Equatable {
     var chatGPTMode: ChatGPTCallMode
-    var usesFreefall: Bool { backend == .chatgptDirect && unknownBackendRawValue == nil && chatGPTMode == .freefall }
+    var usesScreenControl: Bool { backend == .chatgptDirect && unknownBackendRawValue == nil && chatGPTMode == .screenControl }
     var backend: CallAIBackend
     var pcAgentID: String?
     var pcModel: String
@@ -141,7 +146,7 @@ struct CallAISelection: Sendable, Equatable {
         }
         switch backend {
         case .chatgptDirect:
-            return "ChatGPT · \(chatGPTMode.name)"
+            return "ChatGPT · \(chatGPTMode.name(locale: locale))"
         case .pcAgent:
             let base = backend.title(locale: locale)
             return agentName.map { "\(base) · \($0)" } ?? base

@@ -81,17 +81,17 @@ final class CallRuntime: SkydiveCommandHost {
 
     let isLiveCallSupported: Bool
     private var skydiveSignedIn = false
-    var freefallSignedIn = false
-    let freefallCredentials: FreefallCredentials?
-    let freefallModel: OpenAIResponsesFreefallClient?
-    private var usesFreefall: Bool {
+    var screenControlSignedIn = false
+    let screenControlCredentials: ScreenControlCredentials?
+    let screenControlModel: OpenAIResponsesScreenControlClient?
+    private var usesScreenControl: Bool {
         switch state {
         case .connecting(let request): request.route == .direct
         case .live(let live), .reconnecting(let live, _): live.request.route == .direct
-        case .idle, .ended: callAISelection.usesFreefall
+        case .idle, .ended: callAISelection.usesScreenControl
         }
     }
-    var isSignedIn: Bool { usesFreefall ? freefallSignedIn : skydiveSignedIn }
+    var isSignedIn: Bool { usesScreenControl ? screenControlSignedIn : skydiveSignedIn }
     private(set) var changingAccount = false
     private(set) var state = CallSessionState.idle
     private(set) var connectionID: Int?
@@ -325,7 +325,7 @@ final class CallRuntime: SkydiveCommandHost {
             bridgeCallSessionFactory: { BridgeCallSession(client: .shared) },
             dictationBackend: AppleDictationBackend(),
             bridgeAudioActivator: SystemCallAudio(),
-            freefallCredentials: FreefallCredentials()
+            screenControlCredentials: ScreenControlCredentials()
         )
         if UIApplication.shared.isProtectedDataAvailable {
             coordinator.screenUnlocked()
@@ -391,12 +391,12 @@ final class CallRuntime: SkydiveCommandHost {
         onBridgeSpeak: (@MainActor (String) -> Void)? = nil,
         bridgeSpeechPermission: (@MainActor () async -> Bool)? = nil,
         bridgeDictationRetryDelays: [Duration] = [.milliseconds(300), .milliseconds(800)],
-        freefallCredentials: FreefallCredentials? = nil,
-        freefallSend: @escaping FreefallTransport = FreefallCredentials.send
+        screenControlCredentials: ScreenControlCredentials? = nil,
+        screenControlSend: @escaping ScreenControlTransport = ScreenControlCredentials.send
     ) {
-        self.freefallCredentials = freefallCredentials
-        self.freefallModel = freefallCredentials.map {
-            OpenAIResponsesFreefallClient(keychain: $0, send: freefallSend)
+        self.screenControlCredentials = screenControlCredentials
+        self.screenControlModel = screenControlCredentials.map {
+            OpenAIResponsesScreenControlClient(keychain: $0, send: screenControlSend)
         }
         self.screenShareReconnectDelays = screenShareReconnectDelays
         self.callAISelection = CallAISelectionStore.load(from: defaults)
@@ -660,12 +660,12 @@ final class CallRuntime: SkydiveCommandHost {
         guard let keychain, !restoredAccount, canConfigure else { return }
         changingAccount = true
         defer { changingAccount = false }
-        if let freefallCredentials {
+        if let screenControlCredentials {
             do {
-                _ = try freefallCredentials.load()
-                freefallSignedIn = true
-            } catch FreefallError.unauthorized {
-                freefallSignedIn = false
+                _ = try screenControlCredentials.load()
+                screenControlSignedIn = true
+            } catch ScreenControlError.unauthorized {
+                screenControlSignedIn = false
             }
         }
         skydiveSignedIn = try await Self.hasSession(in: keychain)
@@ -683,11 +683,11 @@ final class CallRuntime: SkydiveCommandHost {
         guard canConfigure, !isSignedIn else { throw Failure.busy }
         changingAccount = true
         defer { changingAccount = false }
-        if callAISelection.usesFreefall {
-            guard let freefallCredentials else { throw Failure.unavailable }
-            await freefallModel?.reset()
-            try await freefallCredentials.signIn()
-            freefallSignedIn = true
+        if callAISelection.usesScreenControl {
+            guard let screenControlCredentials else { throw Failure.unavailable }
+            await screenControlModel?.reset()
+            try await screenControlCredentials.signIn()
+            screenControlSignedIn = true
             return
         }
         #if MOBILE_DESK_LOCAL_TUNNEL_TEST
@@ -730,11 +730,11 @@ final class CallRuntime: SkydiveCommandHost {
         notificationReplyNotice = nil
         lastBackgroundNotice = nil
         lastBackgroundInkNotification = nil
-        let freefall = usesFreefall
+        let screenControl = usesScreenControl
         if hasSession || connecting || screenShareID != nil { await stop() }
-        if freefall {
-            try await freefallModel?.signOut()
-            freefallSignedIn = false
+        if screenControl {
+            try await screenControlModel?.signOut()
+            screenControlSignedIn = false
             return
         }
         try await authStore.signOut()
@@ -839,8 +839,8 @@ final class CallRuntime: SkydiveCommandHost {
         guard isLiveCallSupported else { throw Failure.unavailable }
         guard isSignedIn else { throw SkydiveAuthError.unauthorized }
         guard !screenSharePending, !connecting, !changingAccount, !stopping, canInteract() else { throw Failure.busy }
-        let freefall = usesFreefall
-        if freefall && !resume && computerVideoSize == nil {
+        let screenControl = usesScreenControl
+        if screenControl && !resume && computerVideoSize == nil {
             guard !hasSession else { throw Failure.busy }
             await startScreenShare(audioMode: audioMode, capture: defaultScreenShareCapture)
             return
@@ -888,12 +888,12 @@ final class CallRuntime: SkydiveCommandHost {
         defer {
             if dialID == id { dialID = nil }
             publish()
-            if freefall, let active = activeBridgeCall, active.freefall != nil, case .live = state {
+            if screenControl, let active = activeBridgeCall, active.screenControl != nil, case .live = state {
                 Task { await beginBridgeDictationIfPermitted(for: active) }
             }
         }
         func check() throws {
-            guard dialID == id, freefall ? freefallSignedIn : skydiveSignedIn, canInteract(), !Task.isCancelled else { throw CancellationError() }
+            guard dialID == id, screenControl ? screenControlSignedIn : skydiveSignedIn, canInteract(), !Task.isCancelled else { throw CancellationError() }
         }
         var prefetchedMemories: CallMemoryPrefetch?
         do {
@@ -928,7 +928,7 @@ final class CallRuntime: SkydiveCommandHost {
                 let next = try await Self.summarize((profile, initialMemories), computerVideoSize: computerVideoSize)
                 try check()
                 summary = next
-                if !freefall { _ = try await authStore.currentToken() }
+                if !screenControl { _ = try await authStore.currentToken() }
                 try check()
                 guard await microphone() else { throw Failure.microphoneDenied }
                 try check()
@@ -957,7 +957,7 @@ final class CallRuntime: SkydiveCommandHost {
                 if !hasSession { clearKnownMemories() }
                 recordKnownMemories(resolvedMemories)
                 try await coordinator.startCall(
-                    route: freefall ? .direct : .skydive, baseRules: Self.baseRules, profile: profile, memories: resolvedMemories,
+                    route: screenControl ? .direct : .skydive, baseRules: Self.baseRules, profile: profile, memories: resolvedMemories,
                     computerVideoSize: computerVideoSize
                 )
                 if let prefetched = prefetchedMemories, let activeID = coordinator.connectionID {
@@ -976,7 +976,7 @@ final class CallRuntime: SkydiveCommandHost {
                 }
                 return
             }
-            if !freefall { _ = try await authStore.currentToken() }
+            if !screenControl { _ = try await authStore.currentToken() }
             try check()
             guard await microphone() else { throw Failure.microphoneDenied }
             try check()
@@ -987,7 +987,7 @@ final class CallRuntime: SkydiveCommandHost {
                 if !hasSession { clearKnownMemories() }
                 recordKnownMemories(context.memories)
                 try await coordinator.startCall(
-                    route: freefall ? .direct : .skydive, baseRules: Self.baseRules, profile: context.profile, memories: context.memories,
+                    route: screenControl ? .direct : .skydive, baseRules: Self.baseRules, profile: context.profile, memories: context.memories,
                     computerVideoSize: computerVideoSize
                 )
                 let approved = context.memories.filter(\.approved)
@@ -1015,7 +1015,7 @@ final class CallRuntime: SkydiveCommandHost {
             #if MOBILE_DESK_LOCAL_TUNNEL_TEST
             testHarness.recordExchangeError(error)
             #endif
-            if !freefall, dialID == id, error is SkydiveAuthError || error as? SkydiveAccountError == .unauthorized {
+            if !screenControl, dialID == id, error is SkydiveAuthError || error as? SkydiveAccountError == .unauthorized {
                 skydiveSignedIn = false
                 if case .reconnecting = coordinator.state { await coordinator.scopeChanged() }
             }
@@ -1410,7 +1410,7 @@ final class CallRuntime: SkydiveCommandHost {
             guard let runtime else { throw CancellationError() }
             if request.route == .direct {
                 runtime.publish()
-                try await runtime.connectFreefall(request: request, connectionID: connectionID)
+                try await runtime.connectScreenControl(request: request, connectionID: connectionID)
                 return
             }
             if request.route == .agentDesk {

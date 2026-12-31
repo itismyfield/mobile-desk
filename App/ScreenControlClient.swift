@@ -1,6 +1,6 @@
 import Foundation
 
-struct FreefallFrame: Sendable {
+struct ScreenControlFrame: Sendable {
     enum Format: String, Sendable { case jpeg, png }
     let format: Format
     let bytes: Data
@@ -10,7 +10,7 @@ struct FreefallFrame: Sendable {
         func point(_ x: Double, _ y: Double) throws -> (x: Double, y: Double) {
             guard let result = layout.normalize(videoX: x * Double(layout.videoWidth),
                                                 videoY: y * Double(layout.videoHeight)) else {
-                throw FreefallError.invalidCommand
+                throw ScreenControlError.invalidCommand
             }
             return result
         }
@@ -33,17 +33,17 @@ struct FreefallFrame: Sendable {
     }
 }
 
-struct FreefallExchange: Sendable, Equatable {
+struct ScreenControlExchange: Sendable, Equatable {
     let request: String
     let question: String
 }
 
-struct FreefallTurn: Sendable {
+struct ScreenControlTurn: Sendable {
     let instructions: String
     let prompt: String
-    let frame: FreefallFrame
+    let frame: ScreenControlFrame
     var completed: [ControlStep] = []
-    var dialogue: [FreefallExchange] = []
+    var dialogue: [ScreenControlExchange] = []
     var failure: String? = nil
     var lateMemories: [String] = []
 
@@ -51,7 +51,7 @@ struct FreefallTurn: Sendable {
         var lines = lateMemories + dialogue.map { "User: \($0.request)\nYou asked: \($0.question)" }
         lines.append(dialogue.isEmpty ? prompt : "User now: " + prompt)
         if !completed.isEmpty {
-            lines.append("Actions already dispatched: " + completed.map(\.freefallSummary).joined(separator: ", "))
+            lines.append("Actions already dispatched: " + completed.map(\.screenControlSummary).joined(separator: ", "))
         }
         if let failure { lines.append("Previous batch stopped: " + failure) }
         return lines.joined(separator: "\n")
@@ -59,7 +59,7 @@ struct FreefallTurn: Sendable {
 }
 
 extension ControlStep {
-    var freefallSummary: String {
+    var screenControlSummary: String {
         switch self {
         case .typeText: "type"
         case .openURL: "open_url"
@@ -68,11 +68,11 @@ extension ControlStep {
     }
 }
 
-protocol FreefallModelClient: Sendable {
-    func turn(_ input: FreefallTurn) async throws -> [FreefallCommand]
+protocol ScreenControlModelClient: Sendable {
+    func turn(_ input: ScreenControlTurn) async throws -> [ScreenControlCommand]
 }
 
-enum FreefallCommand: Sendable, Equatable, Decodable {
+enum ScreenControlCommand: Sendable, Equatable, Decodable {
     case act(ControlStep)
     case ask(String), goal(String), answer(String), malformed(String)
 
@@ -97,14 +97,14 @@ enum FreefallCommand: Sendable, Equatable, Decodable {
 
     init(from decoder: Decoder) throws {
         do { try self.init(fields: decoder) }
-        catch is DecodingError { throw FreefallError.invalidCommand }
+        catch is DecodingError { throw ScreenControlError.invalidCommand }
     }
 
     private init(fields decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Field.self)
         func string(_ key: Field) throws -> String {
             let result = try values.decode(String.self, forKey: key)
-            guard result.contains(where: { !$0.isWhitespace }) else { throw FreefallError.invalidCommand }
+            guard result.contains(where: { !$0.isWhitespace }) else { throw ScreenControlError.invalidCommand }
             return result
         }
         func coordinate(_ key: Field) throws -> Double { try values.decode(Double.self, forKey: key) }
@@ -126,31 +126,31 @@ enum FreefallCommand: Sendable, Equatable, Decodable {
         case "type", "type_text": step = try .typeText(text: values.decode(String.self, forKey: .text), field: string(.field))
         case "key":
             guard let key = try SkydiveCommandAdapter.keyStep(["name": string(.name)], hotkey: true) else {
-                throw FreefallError.invalidCommand
+                throw ScreenControlError.invalidCommand
             }
             step = key
         case "open_app": step = try .openApp(name: string(.app_name), bundleID: nil)
         case "open_setting":
-            guard let screen = try ControlSettingsScreen(rawValue: string(.name)) else { throw FreefallError.invalidCommand }
+            guard let screen = try ControlSettingsScreen(rawValue: string(.name)) else { throw ScreenControlError.invalidCommand }
             step = .openSetting(screen)
         case "open_url": step = try .openURL(url: string(.url), receiverName: string(.receiver_name), receiverBundleID: nil)
         case "ask": self = try .ask(string(.text)); return
         case "goal": self = try .goal(string(.text)); return
         case "answer": self = try .answer(string(.text)); return
-        default: throw FreefallError.invalidCommand
+        default: throw ScreenControlError.invalidCommand
         }
-        guard step.isValid else { throw FreefallError.invalidCommand }
+        guard step.isValid else { throw ScreenControlError.invalidCommand }
         self = .act(step)
     }
 
     private struct Batch: Decodable {
         private enum Key: CodingKey { case commands }
-        var commands: [FreefallCommand] = []
+        var commands: [ScreenControlCommand] = []
 
         init(from decoder: Decoder) throws {
             var list = try decoder.container(keyedBy: Key.self).nestedUnkeyedContainer(forKey: .commands)
             while !list.isAtEnd {
-                do { commands.append(try list.decode(FreefallCommand.self)) }
+                do { commands.append(try list.decode(ScreenControlCommand.self)) }
                 catch {
                     commands.append(.malformed("Command \(commands.count + 1) was malformed or unsupported. It and later commands were skipped."))
                     return
@@ -167,14 +167,14 @@ enum FreefallCommand: Sendable, Equatable, Decodable {
     }
 }
 
-actor OpenAIResponsesFreefallClient: FreefallModelClient {
+actor OpenAIResponsesScreenControlClient: ScreenControlModelClient {
     private let model: String?
     private var selected: (subject: String, slug: String)?
-    private let keychain: any FreefallKeychain
-    private let send: FreefallTransport
-    private var refreshing: Task<FreefallTokens, Error>?
+    private let keychain: any ScreenControlKeychain
+    private let send: ScreenControlTransport
+    private var refreshing: Task<ScreenControlTokens, Error>?
 
-    init(model: String? = nil, keychain: any FreefallKeychain, send: @escaping FreefallTransport) {
+    init(model: String? = nil, keychain: any ScreenControlKeychain, send: @escaping ScreenControlTransport) {
         self.model = model
         self.keychain = keychain
         self.send = send
@@ -190,28 +190,28 @@ actor OpenAIResponsesFreefallClient: FreefallModelClient {
     func signOut() async throws {
         await reset()
         if let tokens = try? keychain.load() {
-            try? await FreefallAuth.revoke(tokens, using: send)
+            try? await ScreenControlAuth.revoke(tokens, using: send)
         }
         try keychain.clear()
     }
 
-    private func renew(_ rejected: FreefallTokens) async throws -> FreefallTokens {
+    private func renew(_ rejected: ScreenControlTokens) async throws -> ScreenControlTokens {
         if let refreshing { return try await refreshing.value }
         let current = try keychain.load()
         guard current.clientID == rejected.clientID, current.subject == rejected.subject else {
-            throw FreefallError.unauthorized
+            throw ScreenControlError.unauthorized
         }
         if current.access != rejected.access { return current }
         let task = Task { [send, keychain] in
             do {
-                let next = try await FreefallAuth.refresh(current, using: send)
+                let next = try await ScreenControlAuth.refresh(current, using: send)
                 try Task.checkCancellation()
                 try keychain.save(next)
                 return next
-            } catch FreefallError.expiredGrant {
+            } catch ScreenControlError.expiredGrant {
                 try Task.checkCancellation()
                 try keychain.clear()
-                throw FreefallError.unauthorized
+                throw ScreenControlError.unauthorized
             }
         }
         refreshing = task
@@ -219,8 +219,8 @@ actor OpenAIResponsesFreefallClient: FreefallModelClient {
         return try await task.value
     }
 
-    func turn(_ input: FreefallTurn) async throws -> [FreefallCommand] {
-        guard !input.frame.bytes.isEmpty else { throw FreefallError.invalidResponse }
+    func turn(_ input: ScreenControlTurn) async throws -> [ScreenControlCommand] {
+        guard !input.frame.bytes.isEmpty else { throw ScreenControlError.invalidResponse }
         let image = "data:image/\(input.frame.format.rawValue);base64," + input.frame.bytes.base64EncodedString()
         var tokens = try keychain.load()
         var payload: Data?
@@ -242,10 +242,10 @@ actor OpenAIResponsesFreefallClient: FreefallModelClient {
                     tokens = try await renew(tokens)
                     continue
                 }
-                guard reply.status == 200 else { throw reply.status == 401 ? FreefallError.unauthorized : reply.failure }
-                let catalog = try FreefallError.decode(Catalog.self, from: reply.data)
+                guard reply.status == 200 else { throw reply.status == 401 ? ScreenControlError.unauthorized : reply.failure }
+                let catalog = try ScreenControlError.decode(Catalog.self, from: reply.data)
                 guard let visible = catalog.models.first(where: { $0.visibility == "list" && !$0.slug.isEmpty })
-                else { throw FreefallError.invalidResponse }
+                else { throw ScreenControlError.invalidResponse }
                 slug = visible.slug
                 selected = (tokens.subject, slug)
             }
@@ -253,7 +253,7 @@ actor OpenAIResponsesFreefallClient: FreefallModelClient {
             if payload == nil {
                 let body: [String: Any] = [
                     "model": slug, "store": false, "stream": true,
-                    "instructions": input.instructions + "\n" + FreefallCommand.rules,
+                    "instructions": input.instructions + "\n" + ScreenControlCommand.rules,
                     "input": [["role": "user", "content": [
                         ["type": "input_text", "text": input.message],
                         ["type": "input_image", "image_url": image]
@@ -271,14 +271,14 @@ actor OpenAIResponsesFreefallClient: FreefallModelClient {
             switch response.status {
             case 200: return try Self.completed(response)
             case 401 where attempt == 0: tokens = try await renew(tokens)
-            case 401: throw FreefallError.unauthorized
+            case 401: throw ScreenControlError.unauthorized
             default: throw response.failure
             }
         }
-        throw FreefallError.unauthorized
+        throw ScreenControlError.unauthorized
     }
 
-    private static func completed(_ reply: FreefallHTTPResponse) throws -> [FreefallCommand] {
+    private static func completed(_ reply: ScreenControlHTTPResponse) throws -> [ScreenControlCommand] {
         struct Event: Decodable {
             struct Failure: Decodable { let code: String? }
             struct Response: Decodable {
@@ -297,20 +297,20 @@ actor OpenAIResponsesFreefallClient: FreefallModelClient {
             let code: String?
         }
         for line in reply.data.split(whereSeparator: { $0 == 0x0A || $0 == 0x0D }) where line.starts(with: "data:".utf8) {
-            let event = try FreefallError.decode(Event.self, from: Data(line.dropFirst(5)))
+            let event = try ScreenControlError.decode(Event.self, from: Data(line.dropFirst(5)))
             switch event.type {
             case "response.completed":
-                guard let response = event.response, response.status == "completed" else { throw FreefallError.invalidResponse }
+                guard let response = event.response, response.status == "completed" else { throw ScreenControlError.invalidResponse }
                 let parts = (response.output ?? []).filter { $0.type == "message" }.flatMap { $0.content ?? [] }
                 guard parts.count == 1, parts.first?.type == "output_text",
-                      let text = parts.first?.text else { throw FreefallError.invalidResponse }
-                return FreefallCommand.parse(text)
+                      let text = parts.first?.text else { throw ScreenControlError.invalidResponse }
+                return ScreenControlCommand.parse(text)
             case "response.failed", "response.incomplete", "error":
                 let code = event.response?.error?.code ?? event.error?.code ?? event.code
-                throw FreefallError.usage(code: code, retryAfter: reply.retryAfter) ?? .invalidResponse
+                throw ScreenControlError.usage(code: code, retryAfter: reply.retryAfter) ?? .invalidResponse
             default: continue
             }
         }
-        throw FreefallError.invalidResponse
+        throw ScreenControlError.invalidResponse
     }
 }

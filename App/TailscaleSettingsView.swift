@@ -364,7 +364,7 @@ struct TailscaleSettingsView: View {
                 Text(inbox.isAvailable
                     ? AppStrings.text(
                         "taildropAvailableFooter",
-                        defaultValue: "Received files move to Mobile Desk › Taildrop in the Files app. Tap a file here to open it, or share it to save elsewhere."
+                        defaultValue: "Received files are saved to Mobile Desk › Taildrop in the Files app. Tap a file here to open or share it."
                     )
                     : t(
                         "This build can receive and store files, but cannot open them yet.",
@@ -857,7 +857,7 @@ struct TailscaleSettingsView: View {
         } catch {
             taildropError = AppStrings.text(
                 "taildropDeleteFailed",
-                defaultValue: "Could not delete the file. Try again."
+                defaultValue: "Couldn’t delete the file. Try again."
             )
         }
     }
@@ -865,7 +865,7 @@ struct TailscaleSettingsView: View {
     private func deleteReceivedFile(_ file: TaildropFile) async {
         await updateTaildrop(failure: AppStrings.text(
             "taildropDeleteFailed",
-            defaultValue: "Could not delete the file. Try again."
+            defaultValue: "Couldn’t delete the file. Try again."
         )) { try await $0.clearReceivedFile(id: file.id) }
     }
 

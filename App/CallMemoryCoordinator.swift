@@ -393,7 +393,7 @@ extension CallRuntime {
         for batch in batches {
             guard coordinator.connectionID == expected, !Task.isCancelled else { return }
             let sent: Bool
-            if let loop = activeBridgeCall?.freefall {
+            if let loop = activeBridgeCall?.screenControl {
                 sent = await loop.appendMemory(batch.text)
             } else {
                 sent = await (transport as? SkydiveTransport)?.sendText(batch.text, connectionID: expected) ?? false
