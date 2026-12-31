@@ -25,14 +25,14 @@ Mobile Desk is **not for App Store distribution**. Build it yourself from source
 | Project | `project.yml` | `Tools/device_project.yml` |
 | Apple Developer account | Not needed | Your own account, registered device and profiles |
 | Mac agent chat and calls, Catch-Up, automations | Included | Included |
-| Share extension and agent status widgets | Included | Included; both need an App Group |
+| Share extension and agent status widgets | Included | Included; both need an App Group, and direct sharing needs Keychain Sharing |
 | Live ChatGPT calls | Off | Only if you supply a WebRTC framework |
 | Screen sharing, device control and enrollment | **Off** | **Off by default.** Needs iOS 27 and a [control-enabled build](Docs/DeviceBuild.md) |
 | Tailscale VPN with Taildrop, Live Activity | Off | Included |
 
 The app itself runs on iOS 17 or later.
 
-**Sharing:** Send text, links, photos or files to an agent from another app. Mobile Desk sends them the next time you open it. There is no limit on the number or size of files you attach. Update the app and the bridge on your Mac together.
+**Sharing:** Send text, links, photos or files to an agent from another app. When your Mac is reachable and Keychain Sharing is configured, the share sheet sends right away; otherwise it queues delivery for the next time you open Mobile Desk. There is no limit on the number or size of files you attach. Update the app and the bridge on your Mac together.
 
 **Widgets:** Home Screen and Lock Screen widgets show the last status the app saved, not live data. Decision titles can appear on the Lock Screen.
 
@@ -100,7 +100,7 @@ If you started the bridge with `--state-dir` or a different `--owner-bind`, chan
 
 ### Build for your device
 
-Use your own Apple Developer account, a registered device, and signing profiles for the app, packet tunnel, widgets and share extension. Register an App Group for the app, widgets and share extension. Install Go matching [go.mod](Route/Engine/go.mod) and run `rustup target add aarch64-apple-ios`. Supply an arm64 iOS WebRTC framework for live ChatGPT calls. Follow the [device build guide](Docs/DeviceBuild.md) for dependency preparation, private signing variables and installation. Generate the separate device project with `xcodegen --spec Tools/device_project.yml --project Tools`. Device control stays off unless you build the control engine with the option in that guide.
+Use your own Apple Developer account, a registered device, and signing profiles for the app, packet tunnel, widgets and share extension. Register an App Group for the app, widgets and share extension, and enable Keychain Sharing for the app and share extension to send directly from the share sheet. Install Go matching [go.mod](Route/Engine/go.mod) and run `rustup target add aarch64-apple-ios`. Supply an arm64 iOS WebRTC framework for live ChatGPT calls. Follow the [device build guide](Docs/DeviceBuild.md) for dependency preparation, private signing variables and installation. Generate the separate device project with `xcodegen --spec Tools/device_project.yml --project Tools`. Device control stays off unless you build the control engine with the option in that guide.
 
 ### How the screens are made
 
@@ -131,14 +131,14 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 | 프로젝트 | `project.yml` | `Tools/device_project.yml` |
 | Apple Developer 계정 | 필요 없음 | 본인 계정, 등록한 기기, 서명 프로파일 필요 |
 | Mac 에이전트 채팅과 통화, Catch-Up, 자동 작업 | 포함 | 포함 |
-| 다른 앱에서 공유하기, 에이전트 현황 위젯 | 포함 | 포함(App Group 필요) |
+| 다른 앱에서 공유하기, 에이전트 현황 위젯 | 포함 | 포함(App Group 필요, 바로 보내기는 키체인 공유 필요) |
 | ChatGPT 실시간 통화 | 꺼짐 | WebRTC를 따로 넣어야 사용 가능 |
 | 화면 공유, 기기 조작과 등록 | **꺼짐** | **기본은 꺼짐.** iOS 27과 [조작을 켠 빌드](Docs/DeviceBuild.md) 필요 |
 | Tailscale VPN과 Taildrop, 실시간 현황 | 꺼짐 | 포함 |
 
 앱은 iOS 17 이상에서 실행됩니다.
 
-**공유하기:** 다른 앱에서 글, 링크, 사진, 파일을 에이전트에게 보낼 수 있습니다. 공유한 내용은 다음에 Mobile Desk를 열 때 전송됩니다. 파일 개수와 크기에는 제한이 없습니다. 앱과 Mac의 브리지는 함께 업데이트하세요.
+**공유하기:** 다른 앱에서 글, 링크, 사진, 파일을 에이전트에게 보낼 수 있습니다. Mac에 연결돼 있고 키체인 공유가 설정돼 있으면 공유 창에서 바로 보내고, 연결되지 않으면 다음에 Mobile Desk를 열 때 전송합니다. 파일 개수와 크기에는 제한이 없습니다. 앱과 Mac의 브리지는 함께 업데이트하세요.
 
 **위젯:** 홈 화면과 잠금 화면 위젯은 앱이 마지막으로 저장한 상태를 보여 줍니다. 실시간 정보가 아닙니다. 잠금 화면에 결정할 일의 제목이 보일 수 있습니다.
 
@@ -206,7 +206,7 @@ owner_api -X DELETE "http://127.0.0.1:18447/api/mobile-owner/v1/grants/<grant_ve
 
 ### 기기용 빌드 만들기
 
-본인의 Apple Developer 계정에 기기를 등록하고 앱, 패킷 터널, 위젯, 공유 확장의 서명 프로파일을 준비합니다. 앱, 위젯, 공유 확장이 함께 쓸 App Group도 등록합니다. [go.mod](Route/Engine/go.mod)에 맞는 Go를 설치하고 `rustup target add aarch64-apple-ios`를 실행합니다. ChatGPT와 실시간으로 통화하려면 iOS arm64용 WebRTC가 필요합니다. [기기용 빌드 안내](Docs/DeviceBuild.md)에 따라 의존성과 서명 변수를 준비하고 `xcodegen --spec Tools/device_project.yml --project Tools`로 별도 프로젝트를 만든 뒤 설치하세요. 기기 조작은 같은 안내의 옵션으로 조작 엔진을 빌드해야 켜집니다.
+본인의 Apple Developer 계정에 기기를 등록하고 앱, 패킷 터널, 위젯, 공유 확장의 서명 프로파일을 준비합니다. 앱, 위젯, 공유 확장이 함께 쓸 App Group을 등록하고, 공유 창에서 바로 보내려면 앱과 공유 확장에 키체인 공유도 켭니다. [go.mod](Route/Engine/go.mod)에 맞는 Go를 설치하고 `rustup target add aarch64-apple-ios`를 실행합니다. ChatGPT와 실시간으로 통화하려면 iOS arm64용 WebRTC가 필요합니다. [기기용 빌드 안내](Docs/DeviceBuild.md)에 따라 의존성과 서명 변수를 준비하고 `xcodegen --spec Tools/device_project.yml --project Tools`로 별도 프로젝트를 만든 뒤 설치하세요. 기기 조작은 같은 안내의 옵션으로 조작 엔진을 빌드해야 켜집니다.
 
 ### 화면을 만든 방법
 

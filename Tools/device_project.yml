@@ -53,6 +53,7 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         MobileDeskCommit: "$(MOBILE_DESK_COMMIT)"
         MobileDeskAppGroup: "$(MOBILE_DESK_APP_GROUP)"
+        MobileDeskKeychainGroup: "$(AppIdentifierPrefix)$(MOBILE_DESK_APP_ID).bridge"
         NSLocalNetworkUsageDescription: Connect to the AgentDesk server you select on your private network.
         NSBonjourServices: ["_remotepairing-pairable-host._tcp.", "_remotepairing._tcp."]
         NSMicrophoneUsageDescription: Dictate a draft before sending.
@@ -75,6 +76,9 @@ targets:
       properties:
         aps-environment: "$(MOBILE_DESK_APS_ENVIRONMENT)"
         com.apple.security.application-groups: ["$(MOBILE_DESK_APP_GROUP)"]
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)$(MOBILE_DESK_APP_ID)"
+          - "$(AppIdentifierPrefix)$(MOBILE_DESK_APP_ID).bridge"
         com.apple.developer.networking.networkextension: [packet-tunnel-provider]
     dependencies:
       - package: BotAvatarsKit
@@ -154,6 +158,7 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         MobileDeskAppGroup: "$(MOBILE_DESK_APP_GROUP)"
+        MobileDeskKeychainGroup: "$(AppIdentifierPrefix)$(MOBILE_DESK_APP_ID).bridge"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
@@ -173,6 +178,8 @@ targets:
       - path: ../App
         includes: ["*.lproj/Localizable.strings"]
       - path: ../App/SharedWidgetStore.swift
+      - path: ../App/TunnelProtocol.swift
+      - path: ../App/BridgeClient.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "$(MOBILE_DESK_APP_ID).share"
@@ -185,6 +192,7 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         MobileDeskAppGroup: "$(MOBILE_DESK_APP_GROUP)"
+        MobileDeskKeychainGroup: "$(AppIdentifierPrefix)$(MOBILE_DESK_APP_ID).bridge"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"
@@ -198,8 +206,10 @@ targets:
       path: ../build/DeviceInfo/MobileDeskShare.entitlements
       properties:
         com.apple.security.application-groups: ["$(MOBILE_DESK_APP_GROUP)"]
+        keychain-access-groups: ["$(AppIdentifierPrefix)$(MOBILE_DESK_APP_ID).bridge"]
     dependencies:
       - sdk: AppIntents.framework
+      - sdk: Security.framework
 schemes:
   MobileDesk:
     build:

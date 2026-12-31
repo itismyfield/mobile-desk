@@ -584,6 +584,15 @@
 "shareNothingBody" = "You can share text, links, photos, and files.";
 "shareSaveFailedTitle" = "Couldn’t Save";
 "shareSaveFailedBody" = "Nothing has been sent. Check your device storage, then try again.";
+"shareSendNow" = "Send";
+"shareSending" = "Sending…";
+"shareDirectDeliveryHelp" = "Sends right away when your Mac is reachable, or queues to send when you open Mobile Desk.";
+"shareQueuedOfflineTitle" = "Queued to Send Later";
+"shareQueuedOfflineBody" = "Couldn’t send right now. Saved on this device, and Mobile Desk will try again automatically when you open it.";
+"shareRevokedTitle" = "Mac Access Revoked";
+"shareRevokedBody" = "This device’s Mac connection was revoked, so nothing was sent. Reconnect in Mobile Desk to share again.";
+"shareSendFailedTitle" = "Couldn’t Send";
+"shareSendFailedBody" = "Nothing has been sent yet. Try again or queue it for when you open the app.";
 
 "handoffFailedTitle" = "Couldn’t Deliver Shared Content";
 "handoffFailedBody %@" = "The content for %@ is still on this device. If you keep it, Mobile Desk tries again the next time you open the app.";

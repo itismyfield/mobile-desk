@@ -327,6 +327,116 @@ enum WidgetShareCheck {
             "share accepts >5 files and >10MB file without skipping"
         )
         manyModel.cancel()
+        try await checkDirectShareDelivery(root: root.appendingPathComponent("direct", isDirectory: true), check: check)
+    }
+
+    private final class MockShareDirectSender: ShareDirectSending, @unchecked Sendable {
+        private let lock = NSLock()
+        private var responses: [ShareDirectSendResult]
+        private(set) var sentItemIDs: [String] = []
+        private(set) var sentBridgeURLs: [String] = []
+        private(set) var sentAttachmentCounts: [Int] = []
+
+        init(_ responses: [ShareDirectSendResult]) {
+            self.responses = responses
+        }
+
+        func send(
+            item: SharedHandoffItem,
+            bridgeURL: String,
+            attachmentURLs: [String: URL]
+        ) async -> ShareDirectSendResult {
+            lock.withLock {
+                sentItemIDs.append(item.id)
+                sentBridgeURLs.append(bridgeURL)
+                sentAttachmentCounts.append(attachmentURLs.count)
+                return responses.isEmpty ? .delivered : responses.removeFirst()
+            }
+        }
+    }
+
+    @MainActor
+    private static func checkDirectShareDelivery(root: URL, check: Check) async throws {
+        let store = SharedWidgetStore(directory: root, isShared: true)
+        let snapshot = SharedAgentStatusSnapshot(
+            grantVersion: "grant-direct",
+            bridgeURL: "https://bridge.example:8446",
+            agents: [SharedAgentEntry(id: "alpha", name: "Alpha", channelID: "c1")],
+            unreadCount: 0,
+            pendingDecisionCount: 0,
+            workingCount: 0,
+            updatedAt: Date(),
+            items: []
+        )
+        try store.saveSnapshot(snapshot)
+
+        func makeItem(_ text: String) -> NSExtensionItem {
+            let item = NSExtensionItem()
+            item.attributedContentText = NSAttributedString(string: text)
+            let p = NSItemProvider()
+            p.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { cb in
+                cb(Data("img".utf8), nil)
+                return nil
+            }
+            item.attachments = [p]
+            return item
+        }
+
+        let okSender = MockShareDirectSender([.delivered])
+        let okModel = ShareModel(store: store, directSender: okSender)
+        var finished = false
+        okModel.onFinish = { finished = true }
+        await okModel.start([makeItem("hello direct")]).value
+        try check(okSender.sentItemIDs.isEmpty, "nothing sent before tapping Send")
+        await okModel.sendNow()?.value
+        try check(finished && okSender.sentItemIDs.count == 1 && okSender.sentAttachmentCounts == [1], "direct send delivers text and attachment")
+        try check(store.pendingHandoffs().isEmpty, "direct send does not queue handoff")
+
+        let offlineSender = MockShareDirectSender([.offlineFallback])
+        let offlineModel = ShareModel(store: store, directSender: offlineSender)
+        var offlineFinished = false
+        offlineModel.onFinish = { offlineFinished = true }
+        await offlineModel.start([makeItem("hello offline")]).value
+        await offlineModel.sendNow()?.value
+        try check(offlineModel.phase == .queuedOffline && !offlineFinished, "offline fallback explains queuing before closing")
+        let queued = store.pendingHandoffs()
+        try check(queued.count == 1 && queued[0].id == offlineSender.sentItemIDs.first, "offline queue reuses exact origin id")
+        offlineModel.dismissAfterQueue()
+        try check(offlineFinished, "dismissing queuedOffline calls onFinish")
+        try store.removeHandoff(id: queued[0].id)
+
+        let retrySender = MockShareDirectSender([.failed, .delivered])
+        let retryModel = ShareModel(store: store, directSender: retrySender)
+        var retryFinished = false
+        retryModel.onFinish = { retryFinished = true }
+        await retryModel.start([makeItem("hello retry")]).value
+        await retryModel.sendNow()?.value
+        try check(retryModel.sendFailed && !retryFinished, "transient failure keeps sheet open for retry")
+        await retryModel.sendNow()?.value
+        try check(retryFinished && retrySender.sentItemIDs.count == 2 && retrySender.sentItemIDs[0] == retrySender.sentItemIDs[1], "retry reuses exact same originID to avoid duplicates")
+
+        let revokedSender = MockShareDirectSender([.revoked])
+        let revokedModel = ShareModel(store: store, directSender: revokedSender)
+        var revokedFinished = false
+        revokedModel.onFinish = { revokedFinished = true }
+        await revokedModel.start([makeItem("hello revoked")]).value
+        await revokedModel.sendNow()?.value
+        try check(revokedModel.phase == .revoked && !revokedFinished, "revoked explains why and never reports success")
+        try check(store.loadSnapshot() == nil && store.pendingHandoffs().isEmpty, "revoked clears stale shared data")
+
+        let newerSnapshot = SharedAgentStatusSnapshot(
+            grantVersion: "grant-newer",
+            bridgeURL: "https://bridge.example:8446",
+            agents: [SharedAgentEntry(id: "alpha", name: "Alpha", channelID: "c1")],
+            unreadCount: 0,
+            pendingDecisionCount: 0,
+            workingCount: 0,
+            updatedAt: Date(),
+            items: []
+        )
+        try store.saveSnapshot(newerSnapshot)
+        store.clear(matchingGrantVersion: "grant-direct")
+        try check(store.loadSnapshot()?.grantVersion == "grant-newer", "revoking an older grant must not wipe a newer pairing")
     }
 
     private static func checkWidgetPrivacy(check: Check) throws {

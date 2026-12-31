@@ -67,6 +67,7 @@ private extension SharedHandoffInbox {
         }
         return SharedAgentStatusSnapshot(
             grantVersion: grantVersion,
+            bridgeURL: bridge.bridgeURL,
             agents: entries,
             unreadCount: engine.unseenCount,
             pendingDecisionCount: waiting.count,

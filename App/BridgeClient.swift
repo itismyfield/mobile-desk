@@ -244,6 +244,7 @@ struct BridgeAttachmentPayload: Sendable, Equatable, Identifiable {
         #if canImport(CryptoKit)
         var hasher = SHA256()
         while true {
+            try Task.checkCancellation()
             let chunk = try handle.read(upToCount: hashChunkSize) ?? Data()
             if chunk.isEmpty { break }
             total += chunk.count
@@ -253,6 +254,7 @@ struct BridgeAttachmentPayload: Sendable, Equatable, Identifiable {
         return (total, hex)
         #else
         while true {
+            try Task.checkCancellation()
             let chunk = try handle.read(upToCount: hashChunkSize) ?? Data()
             if chunk.isEmpty { break }
             total += chunk.count
@@ -963,49 +965,135 @@ protocol BridgeSigningKeyStore: Sendable {
 }
 
 final class KeychainBridgeKeyStore: BridgeSigningKeyStore {
-    private let service: String
-    private let account: String
+    private static let sharedService = "MobileDesk.bridge.dpop"
 
-    init(service: String = (Bundle.main.bundleIdentifier ?? "MobileDesk") + ".bridge.dpop",
-         account: String = "device-p256-v1") {
-        self.service = service
+    private let legacyService: String
+    private let account: String
+    private let accessGroup: String?
+    private let canCreate: Bool
+
+    init(
+        service: String = (Bundle.main.bundleIdentifier ?? "MobileDesk") + ".bridge.dpop",
+        account: String = "device-p256-v1",
+        accessGroup: String? = KeychainBridgeKeyStore.configuredAccessGroup(),
+        canCreate: Bool = true
+    ) {
+        self.legacyService = service
         self.account = account
+        self.accessGroup = accessGroup
+        self.canCreate = canCreate
     }
 
-    private func baseQuery() -> [String: Any] {
+    private static func configuredAccessGroup() -> String? {
+        guard let raw = Bundle.main.object(forInfoDictionaryKey: "MobileDeskKeychainGroup") as? String else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("$(") else { return nil }
+        return trimmed
+    }
+
+    private func sharedQuery() -> [String: Any]? {
+        guard let accessGroup else { return nil }
+        return [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.sharedService,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessGroup as String: accessGroup,
+            kSecAttrSynchronizable as String: false
+        ]
+    }
+
+    private func legacyQuery() -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: legacyService,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: false
         ]
     }
 
-    func loadOrCreateKey() throws -> P256.Signing.PrivateKey {
-        var readQuery = baseQuery()
-        readQuery[kSecReturnData as String] = true
-        readQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+    private func readKey(matching base: [String: Any]) -> (key: P256.Signing.PrivateKey?, status: OSStatus) {
+        var query = base
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        let status = SecItemCopyMatching(readQuery as CFDictionary, &item)
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecSuccess, let data = item as? Data,
            let key = try? P256.Signing.PrivateKey(rawRepresentation: data) {
-            return key
+            return (key, status)
         }
-        guard status == errSecItemNotFound else { throw BridgeError.storageFailed }
-        let key = P256.Signing.PrivateKey()
+        return (nil, status)
+    }
+
+    private func writeKey(_ key: P256.Signing.PrivateKey, matching base: [String: Any]) -> OSStatus {
         let attrs: [String: Any] = [
             kSecValueData as String: key.rawRepresentation,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
-        let addQuery = baseQuery().merging(attrs) { _, new in new }
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        let addQuery = base.merging(attrs) { _, new in new }
+        return SecItemAdd(addQuery as CFDictionary, nil)
+    }
+
+    func loadOrCreateKey() throws -> P256.Signing.PrivateKey {
+        if let shared = sharedQuery() {
+            let found = readKey(matching: shared)
+            if let key = found.key {
+                return key
+            }
+            if !canCreate {
+                throw BridgeError.storageFailed
+            }
+            if found.status == errSecItemNotFound {
+                let legacy = readKey(matching: legacyQuery())
+                if let legacyKey = legacy.key {
+                    _ = writeKey(legacyKey, matching: shared)
+                    return legacyKey
+                }
+                guard legacy.status == errSecItemNotFound else {
+                    throw BridgeError.storageFailed
+                }
+                let created = P256.Signing.PrivateKey()
+                let addStatus = writeKey(created, matching: shared)
+                if addStatus == errSecSuccess {
+                    return created
+                }
+                if addStatus != errSecMissingEntitlement {
+                    throw BridgeError.storageFailed
+                }
+            } else if found.status != errSecMissingEntitlement {
+                throw BridgeError.storageFailed
+            }
+        } else if !canCreate {
+            throw BridgeError.storageFailed
+        }
+
+        let legacy = readKey(matching: legacyQuery())
+        if let key = legacy.key {
+            return key
+        }
+        guard legacy.status == errSecItemNotFound, canCreate else {
+            throw BridgeError.storageFailed
+        }
+        let created = P256.Signing.PrivateKey()
+        let addStatus = writeKey(created, matching: legacyQuery())
         guard addStatus == errSecSuccess else { throw BridgeError.storageFailed }
-        return key
+        return created
     }
 
     func resetKey() throws {
-        let status = SecItemDelete(baseQuery() as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
+        var failure: OSStatus?
+        if let shared = sharedQuery() {
+            let status = SecItemDelete(shared as CFDictionary)
+            if status != errSecSuccess && status != errSecItemNotFound && status != errSecMissingEntitlement {
+                failure = status
+            }
+        }
+        let legacyStatus = SecItemDelete(legacyQuery() as CFDictionary)
+        if legacyStatus != errSecSuccess && legacyStatus != errSecItemNotFound {
+            failure = legacyStatus
+        }
+        if failure != nil {
             throw BridgeError.storageFailed
         }
     }
@@ -1851,7 +1939,8 @@ final class BridgeClient: Sendable {
         agentID: String,
         originID: String,
         index: Int,
-        item: BridgeAttachmentPayload
+        item: BridgeAttachmentPayload,
+        verifyStoreGrant: Bool = true
     ) async throws -> UploadedAttachmentReceipt {
         let safeFilename = try BridgeAttachmentPayload.sanitizedFilename(item.filename)
         let encodedName = BridgeAttachmentPayload.percentEncodedHeaderFilename(safeFilename)
@@ -1910,7 +1999,7 @@ final class BridgeClient: Sendable {
             if http.statusCode == 503 {
                 guard attempt < retries else { throw BridgeError.serviceUnavailable }
                 try await Task.sleep(for: retryDelay)
-                if await store.current().grantVersion != grantVersion {
+                if verifyStoreGrant, await store.current().grantVersion != grantVersion {
                     throw BridgeError.notPaired
                 }
                 continue
@@ -1924,6 +2013,35 @@ final class BridgeClient: Sendable {
             return receipt
         }
         throw BridgeError.serviceUnavailable
+    }
+
+    func sendSharedMessage(
+        bridgeURL: String,
+        grantVersion: String,
+        agentID: String,
+        text: String,
+        originID: String,
+        channelID: String? = nil,
+        attachments: [BridgeAttachmentPayload] = []
+    ) async throws -> BridgeSendReceipt {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.validPathSegment(agentID),
+              !grantVersion.isEmpty,
+              !text.contains("\0"),
+              (!trimmed.isEmpty || !attachments.isEmpty) else {
+            throw BridgeError.invalidInput
+        }
+        let base = try Self.normalizedBaseURL(bridgeURL)
+        return try await deliverMessage(
+            base: base,
+            grantVersion: grantVersion,
+            agentID: agentID,
+            text: text,
+            originID: originID,
+            channelID: channelID,
+            attachments: attachments,
+            persistOptimistic: false
+        )
     }
 
     func sendMessage(
@@ -1940,6 +2058,28 @@ final class BridgeClient: Sendable {
             throw BridgeError.invalidInput
         }
         let (base, grantVersion) = try await requireGrant()
+        return try await deliverMessage(
+            base: base,
+            grantVersion: grantVersion,
+            agentID: agentID,
+            text: text,
+            originID: originID,
+            channelID: channelID,
+            attachments: attachments,
+            persistOptimistic: true
+        )
+    }
+
+    private func deliverMessage(
+        base: URL,
+        grantVersion: String,
+        agentID: String,
+        text: String,
+        originID: String,
+        channelID: String?,
+        attachments: [BridgeAttachmentPayload],
+        persistOptimistic: Bool
+    ) async throws -> BridgeSendReceipt {
         var payload: [String: Any] = ["text": text, "origin_id": originID]
         if let channelID, !channelID.isEmpty {
             payload["channel_id"] = channelID
@@ -1954,7 +2094,8 @@ final class BridgeClient: Sendable {
                     agentID: agentID,
                     originID: originID,
                     index: index,
-                    item: item
+                    item: item,
+                    verifyStoreGrant: persistOptimistic
                 )
                 uploadedRefs.append([
                     "attachment_id": uploaded.attachmentID,
@@ -1972,7 +2113,8 @@ final class BridgeClient: Sendable {
             path: "/api/mobile/v1/agents/\(agentID)/messages",
             grantVersion: grantVersion,
             jsonBody: body,
-            timeoutInterval: attachments.isEmpty ? 20 : 120
+            timeoutInterval: attachments.isEmpty ? 20 : 120,
+            verifyStoreGrant: persistOptimistic
         )
         guard status == 200 || status == 202 else {
             throw await handleFailure(status: status, data: data)
@@ -1980,34 +2122,36 @@ final class BridgeClient: Sendable {
         guard let receipt = try? JSONDecoder().decode(BridgeSendReceipt.self, from: data),
               receipt.ok, receipt.delivery != "unconfirmed", receipt.originID == originID,
               receipt.agentID == agentID else { throw BridgeError.deliveryUnknown }
-        let turnKey = receipt.turnID.flatMap { $0.isEmpty ? nil : $0 } ?? receipt.originID
-        let createdAt = ISO8601DateFormatter().string(from: Date())
-        let displayAttachments = attachments.map { item in
-            BridgeMessageAttachment(
-                id: item.id,
-                filename: item.filename,
-                mimeType: item.mimeType,
-                sizeBytes: item.sizeBytes,
-                url: nil,
-                thumbnailBase64: item.thumbnailBase64
+        if persistOptimistic {
+            let turnKey = receipt.turnID.flatMap { $0.isEmpty ? nil : $0 } ?? receipt.originID
+            let createdAt = ISO8601DateFormatter().string(from: Date())
+            let displayAttachments = attachments.map { item in
+                BridgeMessageAttachment(
+                    id: item.id,
+                    filename: item.filename,
+                    mimeType: item.mimeType,
+                    sizeBytes: item.sizeBytes,
+                    url: nil,
+                    thumbnailBase64: item.thumbnailBase64
+                )
+            }
+            let optimistic = BridgeMessage(
+                id: "\(turnKey):user",
+                turnID: turnKey,
+                role: "user",
+                text: text,
+                createdAt: createdAt,
+                channelID: channelID,
+                model: nil,
+                attachments: displayAttachments
             )
-        }
-        let optimistic = BridgeMessage(
-            id: "\(turnKey):user",
-            turnID: turnKey,
-            role: "user",
-            text: text,
-            createdAt: createdAt,
-            channelID: channelID,
-            model: nil,
-            attachments: displayAttachments
-        )
-        let key = Self.conversationKey(agentID: agentID, channelID: channelID)
-        try? await store.update { state in
-            var existing = state.messagesByAgent[key] ?? []
-            if !existing.contains(where: { $0.id == optimistic.id }) {
-                existing.append(optimistic)
-                state.messagesByAgent[key] = existing
+            let key = Self.conversationKey(agentID: agentID, channelID: channelID)
+            try? await store.update { state in
+                var existing = state.messagesByAgent[key] ?? []
+                if !existing.contains(where: { $0.id == optimistic.id }) {
+                    existing.append(optimistic)
+                    state.messagesByAgent[key] = existing
+                }
             }
         }
         return receipt
@@ -2256,7 +2400,8 @@ final class BridgeClient: Sendable {
         grantVersion: String?,
         jsonBody: Data?,
         timeoutInterval: TimeInterval = 20,
-        retryOnServiceUnavailable: Bool = true
+        retryOnServiceUnavailable: Bool = true,
+        verifyStoreGrant: Bool = true
     ) async throws -> (Data, Int) {
         let retries = retryOnServiceUnavailable ? 3 : 0
         for attempt in 0...retries {
@@ -2288,7 +2433,7 @@ final class BridgeClient: Sendable {
             guard http.statusCode == 503 else { return (data, http.statusCode) }
             guard attempt < retries else { break }
             try await Task.sleep(for: retryDelay)
-            if let grantVersion, await store.current().grantVersion != grantVersion {
+            if verifyStoreGrant, let grantVersion, await store.current().grantVersion != grantVersion {
                 throw BridgeError.notPaired
             }
         }

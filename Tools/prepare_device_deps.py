@@ -63,7 +63,7 @@ def validate_spec(path=SPEC):
         "com.apple.security.application-groups",
         "MobileDesk.plist", "MobileDeskRoute.plist", "MobileDeskWidgets.plist",
         "MobileDeskShare.plist", "MobileDeskWidgets.entitlements", "MobileDeskShare.entitlements",
-        "SharedWidgetStore.swift", "Localizable.strings",
+        "SharedWidgetStore.swift", "BridgeClient.swift", "Localizable.strings",
         "MobileDesk.entitlements", "MobileDeskRoute.entitlements",
         "NetworkExtension.framework", "Security.framework", "CoreFoundation.framework",
         "SystemConfiguration.framework", "BackgroundTasks.framework",

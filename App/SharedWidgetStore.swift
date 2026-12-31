@@ -38,6 +38,7 @@ struct SharedAgentStatusSnapshot: Codable, Sendable, Equatable {
     static let staleInterval: TimeInterval = 3 * 60 * 60
 
     let grantVersion: String
+    let bridgeURL: String?
     let agents: [SharedAgentEntry]
     let unreadCount: Int
     let pendingDecisionCount: Int
@@ -47,6 +48,7 @@ struct SharedAgentStatusSnapshot: Codable, Sendable, Equatable {
 
     init(
         grantVersion: String,
+        bridgeURL: String? = nil,
         agents: [SharedAgentEntry],
         unreadCount: Int,
         pendingDecisionCount: Int,
@@ -55,6 +57,7 @@ struct SharedAgentStatusSnapshot: Codable, Sendable, Equatable {
         items: [SharedStatusItem]
     ) {
         self.grantVersion = grantVersion
+        self.bridgeURL = bridgeURL
         self.agents = agents
         self.unreadCount = unreadCount
         self.pendingDecisionCount = pendingDecisionCount
@@ -224,6 +227,15 @@ struct SharedWidgetStore: Sendable {
         try FileManager.default.removeItem(at: directory)
     }
 
+    func clear(matchingGrantVersion grantVersion: String) {
+        if let snapshot = loadSnapshot(), snapshot.grantVersion == grantVersion {
+            try? FileManager.default.removeItem(at: snapshotURL)
+        }
+        for item in pendingHandoffs() where item.grantVersion == grantVersion {
+            try? removeHandoff(id: item.id)
+        }
+    }
+
     func makeStagingDirectory(id: String) throws -> URL {
         let url = stagingRootURL.appendingPathComponent(id, isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -266,6 +278,10 @@ struct SharedWidgetStore: Sendable {
 
     func attachmentURL(_ attachment: SharedAttachment, in item: SharedHandoffItem) -> URL {
         queueURL.appendingPathComponent(item.id, isDirectory: true).appendingPathComponent(attachment.storedName)
+    }
+
+    func stagingAttachmentURL(_ attachment: SharedAttachment, id: String) -> URL {
+        stagingRootURL.appendingPathComponent(id, isDirectory: true).appendingPathComponent(attachment.storedName)
     }
 
     func removeHandoff(id: String) throws {

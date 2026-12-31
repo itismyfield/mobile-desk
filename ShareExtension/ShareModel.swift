@@ -2,6 +2,86 @@ import Foundation
 import Observation
 import UniformTypeIdentifiers
 
+enum ShareDirectSendResult: Equatable, Sendable {
+    case delivered
+    case offlineFallback
+    case revoked
+    case failed
+    case cancelled
+}
+
+protocol ShareDirectSending: Sendable {
+    func send(
+        item: SharedHandoffItem,
+        bridgeURL: String,
+        attachmentURLs: [String: URL]
+    ) async -> ShareDirectSendResult
+}
+
+struct BridgeShareDirectSender: ShareDirectSending {
+    private let client: BridgeClient
+
+    init(client: BridgeClient = BridgeClient(keyStore: KeychainBridgeKeyStore(canCreate: false))) {
+        self.client = client
+    }
+
+    func send(
+        item: SharedHandoffItem,
+        bridgeURL: String,
+        attachmentURLs: [String: URL]
+    ) async -> ShareDirectSendResult {
+        do {
+            try Task.checkCancellation()
+            let specs = item.attachments.compactMap { attachment -> (String, String, URL)? in
+                guard let url = attachmentURLs[attachment.storedName] else { return nil }
+                return (attachment.filename, attachment.mimeType, url)
+            }
+            guard specs.count == item.attachments.count else {
+                return .failed
+            }
+            let hashTask = Task.detached(priority: .userInitiated) {
+                try specs.map { filename, mimeType, fileURL in
+                    try BridgeAttachmentPayload(filename: filename, mimeType: mimeType, fileURL: fileURL)
+                }
+            }
+            let payloads = try await withTaskCancellationHandler {
+                try await hashTask.value
+            } onCancel: {
+                hashTask.cancel()
+            }
+            try Task.checkCancellation()
+            _ = try await client.sendSharedMessage(
+                bridgeURL: bridgeURL,
+                grantVersion: item.grantVersion,
+                agentID: item.agentID,
+                text: item.messageText,
+                originID: item.id,
+                channelID: item.channelID,
+                attachments: payloads
+            )
+            return .delivered
+        } catch is CancellationError {
+            return .cancelled
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            return .cancelled
+        } catch let error as BridgeError {
+            switch error {
+            case .unauthorized:
+                return .revoked
+            case .unreachable, .timedOut, .deliveryUnknown, .rateLimited, .unavailable,
+                 .serviceUnavailable, .storageFailed, .notPaired:
+                return .offlineFallback
+            default:
+                return .failed
+            }
+        } catch is URLError {
+            return .offlineFallback
+        } catch {
+            return .failed
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class ShareModel {
@@ -11,6 +91,8 @@ final class ShareModel {
         case storageUnavailable
         case noAgents
         case nothingToShare
+        case queuedOffline
+        case revoked
     }
 
     private(set) var phase = Phase.loading
@@ -19,23 +101,33 @@ final class ShareModel {
     private(set) var url: String?
     private(set) var attachments: [SharedAttachment] = []
     private(set) var skippedCount = 0
+    private(set) var isSending = false
     var selectedAgentID = ""
     var note = ""
     var saveFailed = false
+    var sendFailed = false
 
     @ObservationIgnored var onFinish: () -> Void = {}
     @ObservationIgnored var onCancel: () -> Void = {}
     @ObservationIgnored private let store: SharedWidgetStore
+    @ObservationIgnored private let directSender: any ShareDirectSending
     @ObservationIgnored private let itemID = UUID().uuidString
     @ObservationIgnored private var grantVersion = ""
+    @ObservationIgnored private var bridgeURL: String?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var sendTask: Task<Void, Never>?
     @ObservationIgnored private var providerProgress: Progress?
 
-    init(store: SharedWidgetStore = .live()) {
+    init(
+        store: SharedWidgetStore = .live(),
+        directSender: any ShareDirectSending = BridgeShareDirectSender()
+    ) {
         self.store = store
+        self.directSender = directSender
     }
 
     var canSaveDraft: Bool { attachments.isEmpty }
+    var canAttemptDirectSend: Bool { bridgeURL?.nonBlank != nil }
 
     @discardableResult
     func start(_ items: [NSExtensionItem]) -> Task<Void, Never> {
@@ -59,6 +151,7 @@ final class ShareModel {
             return
         }
         grantVersion = snapshot.grantVersion
+        bridgeURL = snapshot.bridgeURL?.nonBlank
         selectedAgentID = first.id
 
         for item in items {
@@ -80,14 +173,78 @@ final class ShareModel {
 
     func cancel() {
         loadTask?.cancel()
+        sendTask?.cancel()
         providerProgress?.cancel()
+        isSending = false
         store.discardStaging(id: itemID)
         onCancel()
     }
 
+    func dismissAfterQueue() {
+        onFinish()
+    }
+
+    @discardableResult
+    func sendNow() -> Task<Void, Never>? {
+        guard !isSending, hasContent, let item = makeHandoffItem(.sendOnOpen) else { return nil }
+        guard let bridgeURL else {
+            queueForOpen(item)
+            return nil
+        }
+        sendFailed = false
+        isSending = true
+        let attachmentURLs = Dictionary(
+            uniqueKeysWithValues: item.attachments.map {
+                ($0.storedName, store.stagingAttachmentURL($0, id: item.id))
+            }
+        )
+        let sender = directSender
+        let task = Task { @MainActor in
+            let result = await sender.send(item: item, bridgeURL: bridgeURL, attachmentURLs: attachmentURLs)
+            isSending = false
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .delivered:
+                store.discardStaging(id: item.id)
+                onFinish()
+            case .offlineFallback:
+                queueForOpen(item)
+            case .revoked:
+                store.discardStaging(id: item.id)
+                store.clear(matchingGrantVersion: item.grantVersion)
+                phase = .revoked
+            case .failed:
+                sendFailed = true
+            case .cancelled:
+                break
+            }
+        }
+        sendTask = task
+        return task
+    }
+
     func save(_ delivery: SharedHandoffItem.Delivery) {
-        guard let agent = agents.first(where: { $0.id == selectedAgentID }) else { return }
-        let item = SharedHandoffItem(
+        guard !isSending, let item = makeHandoffItem(delivery) else { return }
+        do {
+            try store.enqueue(item)
+            onFinish()
+        } catch {
+            saveFailed = true
+        }
+    }
+
+    private func queueForOpen(_ item: SharedHandoffItem) {
+        do {
+            try store.enqueue(item)
+            phase = .queuedOffline
+        } catch {
+            saveFailed = true
+        }
+    }
+
+    private func makeHandoffItem(_ delivery: SharedHandoffItem.Delivery) -> SharedHandoffItem? {
+        guard let agent = agents.first(where: { $0.id == selectedAgentID }) else { return nil }
+        return SharedHandoffItem(
             id: itemID,
             grantVersion: grantVersion,
             createdAt: Date(),
@@ -100,12 +257,6 @@ final class ShareModel {
             attachments: attachments,
             delivery: delivery
         )
-        do {
-            try store.enqueue(item)
-            onFinish()
-        } catch {
-            saveFailed = true
-        }
     }
 
     private func load(_ provider: NSItemProvider) async {

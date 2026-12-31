@@ -584,6 +584,15 @@
 "shareNothingBody" = "글, 링크, 사진, 파일을 공유할 수 있습니다.";
 "shareSaveFailedTitle" = "저장하지 못했습니다";
 "shareSaveFailedBody" = "아직 아무것도 보내지 않았습니다. 기기 저장 공간을 확인한 뒤 다시 누르세요.";
+"shareSendNow" = "보내기";
+"shareSending" = "보내는 중…";
+"shareDirectDeliveryHelp" = "맥에 연결돼 있으면 바로 보냅니다. 연결되지 않으면 앱을 열 때 보냅니다.";
+"shareQueuedOfflineTitle" = "앱을 열 때 보냅니다";
+"shareQueuedOfflineBody" = "지금 바로 보내지 못해 기기에 저장했습니다. Mobile Desk를 열면 자동으로 다시 시도합니다.";
+"shareRevokedTitle" = "연결이 해제되었습니다";
+"shareRevokedBody" = "이 기기의 맥 연결이 해제되어 보낼 수 없습니다. Mobile Desk에서 다시 연결해 주세요.";
+"shareSendFailedTitle" = "보내지 못했습니다";
+"shareSendFailedBody" = "아직 전송되지 않았습니다. 다시 시도하거나 앱을 열 때 보내기로 남길 수 있습니다.";
 
 "handoffFailedTitle" = "공유한 내용을 전달하지 못했습니다";
 "handoffFailedBody %@" = "%@에게 전달할 내용은 이 기기에 남아 있습니다. 남겨 두면 다음에 앱을 열 때 다시 시도합니다.";

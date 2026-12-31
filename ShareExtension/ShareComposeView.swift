@@ -29,6 +29,24 @@ struct ShareComposeView: View {
                         systemImage: "doc.questionmark",
                         description: Text("shareNothingBody")
                     )
+                case .queuedOffline:
+                    ContentUnavailableView {
+                        Label("shareQueuedOfflineTitle", systemImage: "tray.and.arrow.down")
+                    } description: {
+                        Text("shareQueuedOfflineBody")
+                    } actions: {
+                        Button("done") { model.dismissAfterQueue() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                case .revoked:
+                    ContentUnavailableView {
+                        Label("shareRevokedTitle", systemImage: "lock.slash")
+                    } description: {
+                        Text("shareRevokedBody")
+                    } actions: {
+                        Button("done") { model.cancel() }
+                            .buttonStyle(.borderedProminent)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -36,13 +54,24 @@ struct ShareComposeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("cancel", role: .cancel) { model.cancel() }
+                    if model.phase == .queuedOffline {
+                        Button("done") { model.dismissAfterQueue() }
+                    } else {
+                        Button("cancel", role: .cancel) { model.cancel() }
+                    }
                 }
             }
             .alert("shareSaveFailedTitle", isPresented: $model.saveFailed) {
                 Button("done", role: .cancel) {}
             } message: {
                 Text("shareSaveFailedBody")
+            }
+            .alert("shareSendFailedTitle", isPresented: $model.sendFailed) {
+                Button("retry") { model.sendNow() }
+                Button("shareSendOnOpen") { model.save(.sendOnOpen) }
+                Button("cancel", role: .cancel) {}
+            } message: {
+                Text("shareSendFailedBody")
             }
         }
     }
@@ -78,11 +107,22 @@ struct ShareComposeView: View {
                 TextField("shareNote", text: $model.note, axis: .vertical)
                     .lineLimit(1...5)
             }
+            .disabled(model.isSending)
             Section {
                 Button {
-                    model.save(.sendOnOpen)
+                    model.sendNow()
                 } label: {
-                    Label("shareSendOnOpen", systemImage: "paperplane.fill")
+                    if model.isSending {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("shareSending")
+                        }
+                    } else {
+                        Label(
+                            model.canAttemptDirectSend ? "shareSendNow" : "shareSendOnOpen",
+                            systemImage: "paperplane.fill"
+                        )
+                    }
                 }
                 if model.canSaveDraft {
                     Button {
@@ -92,9 +132,13 @@ struct ShareComposeView: View {
                     }
                 }
             } footer: {
-                Text(model.canSaveDraft ? "shareDeliveryHelp" : "shareAttachmentHelp")
+                if model.canAttemptDirectSend {
+                    Text("shareDirectDeliveryHelp")
+                } else {
+                    Text(model.canSaveDraft ? "shareDeliveryHelp" : "shareAttachmentHelp")
+                }
             }
-            .disabled(!model.hasContent)
+            .disabled(!model.hasContent || model.isSending)
         }
     }
 }
