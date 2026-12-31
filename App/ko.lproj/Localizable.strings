@@ -476,6 +476,10 @@
 "handoffChannelMissingBody %@" = "%@의 채널이 없어져 전달을 멈췄습니다. 내용은 이 기기에 남아 있습니다. 전달할 채널을 고르세요.";
 "handoffDeliverTo %@" = "%@ 채널로 전달";
 "callChatGPTMode" = "ChatGPT 통화 방식";
+"callModeSkydive" = "실시간 음성 (Skydive)";
+"callModeHintSkydive" = "말을 주고받으며 바로 답합니다";
+"callModeFreefall" = "화면 보고 조작 (Freefall)";
+"callModeHintFreefall" = "화면을 보며 한 단계씩 조작합니다";
 "callFreefallStart" = "화면 공유하고 통화 시작";
 "callRevocationTimeout" = "Mac 연결을 확인하지 못해 통화를 끝냈습니다";
 "bridgePartialRevoke" = "Mac 브리지 연결만 끊었습니다. AgentDesk 대시보드에서도 해제하세요.";

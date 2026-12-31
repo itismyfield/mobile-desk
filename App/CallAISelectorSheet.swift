@@ -52,18 +52,30 @@ struct CallAISelectorSheet: View {
                         ForEach(ChatGPTCallMode.allCases, id: \.self) { mode in
                             Button {
                                 draft.chatGPTMode = mode
+                                AppHaptics.shared.selectionChanged()
                             } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(LocalizedStringKey("callMode" + mode.name))
-                                        Text(LocalizedStringKey("callModeHint" + mode.name))
-                                            .font(.subheadline)
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(mode == .skydive ? LocalizedStringKey("callModeSkydive") : LocalizedStringKey("callModeFreefall"))
+                                            .font(.body.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                        Text(mode == .skydive ? LocalizedStringKey("callModeHintSkydive") : LocalizedStringKey("callModeHintFreefall"))
+                                            .font(.footnote)
                                             .foregroundStyle(.secondary)
                                     }
-                                    Spacer()
-                                    if draft.chatGPTMode == mode { Image(systemName: "checkmark") }
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    if draft.chatGPTMode == mode {
+                                        Image(systemName: "checkmark")
+                                            .font(.body.weight(.semibold))
+                                            .foregroundStyle(Color.accentColor)
+                                            .accessibilityHidden(true)
+                                    }
                                 }
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                             .accessibilityAddTraits(draft.chatGPTMode == mode ? .isSelected : [])
                         }
                     }
@@ -138,7 +150,8 @@ struct CallAISelectorSheet: View {
                     Text(verbatim: backend.title(locale: locale))
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
                     Text(verbatim: backend.summary(locale: locale))
                         .font(.footnote)
                         .foregroundStyle(.secondary)

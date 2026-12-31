@@ -180,6 +180,7 @@ def localization_check():
         re.compile(r'AppStrings\.(?:text|format)\(\s*"([^"]+)"'),
         re.compile(r'String\(\s*localized:\s*"([^"]+)"'),
         re.compile(r'LocalizedStringResource\(\s*"([^"]+)"'),
+        re.compile(r'\b(?:LocalizedStringKey|Text|Label|Button|Toggle|Picker|Section|LabeledContent|TextField|NavigationLink|navigationTitle|accessibilityLabel)\(\s*"([a-z]+[A-Z][A-Za-z0-9]*)"'),
     )
     swift_files = sorted(
         list(Path("App").glob("*.swift"))
@@ -188,6 +189,8 @@ def localization_check():
     )
     for swift_file in swift_files:
         content = swift_file.read_text(encoding="utf-8")
+        if re.search(r'LocalizedString(?:Key|Resource)\(\s*"[^"]*"\s*\+', content):
+            errors.append(f"{swift_file}: write localization keys in full so missing keys are found")
         for pat in key_ref_patterns:
             for match in pat.finditer(content):
                 key = match.group(1)

@@ -476,6 +476,10 @@
 "handoffChannelMissingBody %@" = "The channel for %@ no longer exists, so delivery is on hold. The content is still on this device. Choose a channel to receive it.";
 "handoffDeliverTo %@" = "Deliver to %@";
 "callChatGPTMode" = "ChatGPT call mode";
+"callModeSkydive" = "Real-time voice (Skydive)";
+"callModeHintSkydive" = "Talk back and forth in real time";
+"callModeFreefall" = "Screen control (Freefall)";
+"callModeHintFreefall" = "Work through your screen one step at a time";
 "callFreefallStart" = "Share screen and start call";
 "callRevocationTimeout" = "The call ended because your Mac’s connection couldn’t be confirmed";
 "bridgePartialRevoke" = "Disconnected from Mac Bridge only. Revoke access in the AgentDesk dashboard too.";
