@@ -176,7 +176,7 @@ struct CallAISelectorSheet: View {
                 .accessibilityAddTraits(.isHeader)
 
                 Text(verbatim: text(
-                    "위 목록에서 ChatGPT나 PC 에이전트를 다시 골라 주세요.",
+                    "위 목록에서 ChatGPT나 PC 에이전트를 다시 고르세요.",
                     "Choose ChatGPT or PC Agent from the list above."
                 ))
                 .font(.footnote)
@@ -196,7 +196,7 @@ struct CallAISelectorSheet: View {
                 HStack(spacing: 12) {
                     ProgressView()
                     Text(verbatim: text(
-                        "맥북 연결을 확인하고 있습니다",
+                        "Mac 연결을 확인하고 있습니다",
                         "Checking Mac connection"
                     ))
                     .font(.subheadline)
@@ -216,7 +216,7 @@ struct CallAISelectorSheet: View {
         Section {
             VStack(alignment: .leading, spacing: 12) {
                 Label(
-                    text("맥북에 연결되지 않습니다", "Cannot reach your Mac"),
+                    text("Mac에 연결되지 않습니다", "Cannot reach your Mac"),
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .font(.subheadline.weight(.semibold))
@@ -225,8 +225,8 @@ struct CallAISelectorSheet: View {
                 .accessibilityIdentifier("pcUnreachableTitle")
 
                 Text(verbatim: text(
-                    "맥북에 연결되지 않습니다. ChatGPT로 통화하거나 맥북이 켜져 있는지 확인해 주세요.",
-                    "Cannot reach your Mac. Call with ChatGPT or check that your Mac is awake."
+                    "Mac에 연결하지 못했습니다. Mac이 켜져 있는지 확인하거나 ChatGPT로 통화하세요.",
+                    "Couldn’t reach your Mac. Check that it’s awake, or call with ChatGPT."
                 ))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -285,7 +285,7 @@ struct CallAISelectorSheet: View {
             if agents.isEmpty {
                 Label(
                     text(
-                        "허용된 에이전트가 없습니다. 대화 탭에서 맥북 연결을 먼저 확인해 주세요.",
+                        "허용된 에이전트가 없습니다. 대화 탭에서 Mac 연결을 먼저 확인하세요.",
                         "No granted agents found. Check your Mac connection in the Chat tab first."
                     ),
                     systemImage: "desktopcomputer"
@@ -312,7 +312,7 @@ struct CallAISelectorSheet: View {
                 .fill(Color.green)
                 .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
-            Text(verbatim: text("맥북 연결됨", "Mac connected"))
+            Text(verbatim: text("Mac 연결됨", "Mac connected"))
                 .foregroundStyle(.green)
         }
 

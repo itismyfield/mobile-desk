@@ -22,6 +22,7 @@ enum ControlActivitySource: String, Codable, Hashable, Sendable {
 enum ControlLiveActivityFormatting {
     static let maxGoalBytes = 2048
     static var defaultGoalText: String { String(localized: "goalDefault", defaultValue: "화면 조작 중") }
+    static var completedGoalText: String { String(localized: "done", defaultValue: "완료") }
 
     static func flatten(_ raw: String) -> String {
         raw.components(separatedBy: .whitespacesAndNewlines)
@@ -110,7 +111,14 @@ struct ControlLiveActivitySnapshot: Codable, Hashable, Sendable {
         source: ControlActivitySource = .voiceCall
     ) {
         let normalized = ControlLiveActivityFormatting.normalizeGoal(goalText)
-        let finalGoal = normalized.isEmpty ? ControlLiveActivityFormatting.defaultGoalText : normalized
+        let finalGoal: String
+        if normalized.isEmpty {
+            finalGoal = active
+                ? ControlLiveActivityFormatting.defaultGoalText
+                : ControlLiveActivityFormatting.completedGoalText
+        } else {
+            finalGoal = normalized
+        }
         self.active = active
         self.goalText = finalGoal
         if let compactGoal {

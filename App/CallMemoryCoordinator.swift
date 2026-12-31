@@ -147,7 +147,7 @@ extension CallRuntime {
 
     func showMemoryNotice(topic: String) {
         memoryNoticeTask?.cancel()
-        let notice = AppStrings.format("memorySavedNoticeFormat", defaultValue: "기억했어요 · %@", topic)
+        let notice = AppStrings.format("memorySavedNoticeFormat", defaultValue: "기억했습니다 · %@", topic)
         memoryNotice = notice
         showTransientLiveActivityNotice(notice)
         let duration = memoryNoticeDuration

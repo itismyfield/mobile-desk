@@ -399,6 +399,8 @@ pub fn sign_apns_jwt(
     Ok(format!("{signing_input}.{encoded_sig}"))
 }
 
+pub const APNS_AGENT_TITLE_LOC_KEY: &str = "goalAgentTitle";
+
 pub fn build_live_activity_payload(
     event: LiveActivityEventKind,
     goal: &str,
@@ -406,28 +408,38 @@ pub fn build_live_activity_payload(
     timestamp: u64,
 ) -> Value {
     match event {
-        LiveActivityEventKind::Start => json!({
-            "aps": {
-                "timestamp": timestamp,
-                "event": "start",
-                "input-push-token": 1,
-                "stale-date": timestamp.saturating_add(APNS_STALE_AFTER_SECS),
-                "attributes-type": "ControlActivityAttributes",
-                "attributes": {
-                    "title": title,
-                },
-                "content-state": {
-                    "active": true,
-                    "goalText": goal,
-                    "compactGoal": goal,
-                    "source": "homeAgent",
-                },
-                "alert": {
+        LiveActivityEventKind::Start => {
+            let alert = if title == APNS_AGENT_TITLE_LOC_KEY {
+                json!({
+                    "title": {"loc-key": title},
+                    "body": goal,
+                })
+            } else {
+                json!({
                     "title": title,
                     "body": goal,
+                })
+            };
+            json!({
+                "aps": {
+                    "timestamp": timestamp,
+                    "event": "start",
+                    "input-push-token": 1,
+                    "stale-date": timestamp.saturating_add(APNS_STALE_AFTER_SECS),
+                    "attributes-type": "ControlActivityAttributes",
+                    "attributes": {
+                        "title": title,
+                    },
+                    "content-state": {
+                        "active": true,
+                        "goalText": goal,
+                        "compactGoal": goal,
+                        "source": "homeAgent",
+                    },
+                    "alert": alert
                 }
-            }
-        }),
+            })
+        }
         LiveActivityEventKind::Update => json!({
             "aps": {
                 "timestamp": timestamp,
@@ -884,5 +896,24 @@ mod tests {
         );
         assert_eq!(seen[2].2["aps"]["event"], "end");
         assert_eq!(seen[2].2["aps"]["content-state"]["active"], false);
+
+        let localized_start = build_live_activity_payload(
+            LiveActivityEventKind::Start,
+            "Check weather",
+            APNS_AGENT_TITLE_LOC_KEY,
+            1_700_000_000,
+        );
+        assert_eq!(
+            localized_start["aps"]["alert"],
+            json!({"title": {"loc-key": APNS_AGENT_TITLE_LOC_KEY}, "body": "Check weather"})
+        );
+        let localized_end = build_live_activity_payload(
+            LiveActivityEventKind::End,
+            "",
+            APNS_AGENT_TITLE_LOC_KEY,
+            1_700_000_001,
+        );
+        assert_eq!(localized_end["aps"]["content-state"]["active"], false);
+        assert_eq!(localized_end["aps"]["content-state"]["goalText"], "");
     }
 }

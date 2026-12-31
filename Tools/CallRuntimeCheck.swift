@@ -548,7 +548,7 @@ private enum CallRuntimeCheck {
     private static func revocationTimeout() async throws {
         let english = "Ended the call because Mac connection couldn't be verified."
         for (language, notice, reconnect) in [
-            ("ko", "맥과 연결을 확인하지 못해 통화를 마칩니다", false),
+            ("ko", "Mac 연결을 확인하지 못해 통화를 끝냈습니다", false),
             ("en", english, false),
             ("en", english, true)
         ] {
@@ -1201,7 +1201,7 @@ private enum CallRuntimeCheck {
         try check(captured.count == 1 && captured[0].note.topic == "선호" &&
                   captured[0].note.content == "차는 보리차 선호" &&
                   captured[0].origin == "user_stated" &&
-                  runtime.memoryNotice == "기억했어요 · 선호",
+                  runtime.memoryNotice == "기억했습니다 · 선호",
                   "only non-sensitive note reached Memento with user_stated origin")
         await runtime.stop()
 
@@ -1399,7 +1399,7 @@ private enum CallRuntimeCheck {
                   records1[1].origin == "agent_inferred" && records1[1].note.topic == "앱" &&
                   records1[1].note.content == "메신저는 카카오톡 사용",
                   "explicit uses user_stated and auto uses agent_inferred")
-        try check(runtime.memoryNotice == "기억했어요 · 앱" && runtime.inkText == nil,
+        try check(runtime.memoryNotice == "기억했습니다 · 앱" && runtime.inkText == nil,
                   "auto remember sets one-line notice without showInk or TTS")
 
         let dedupBatch: [String: Any] = [
@@ -1505,7 +1505,7 @@ private enum CallRuntimeCheck {
         try check(await stallGate.calls == 1, "in-flight duplicate skipped before network call")
         await stallGate.succeed()
         try await eventually("slow auto-save shows notice on completion") {
-            runtime.memoryNotice == "기억했어요 · 절차"
+            runtime.memoryNotice == "기억했습니다 · 절차"
         }
         try check(savedLock.withLock { savedRecords.value.count } == 5 && runtime.inkText == nil,
                   "slow auto-save updates notice after network success without speech")
@@ -1526,7 +1526,7 @@ private enum CallRuntimeCheck {
         await peer.receive(try JSONSerialization.data(withJSONObject: postStopBatch))
         try await eventually("post-stop auto-save") {
             commandStatus("click-post-stop", in: d.replies) != nil &&
-            runtime.memoryNotice == "기억했어요 · 연락처"
+            runtime.memoryNotice == "기억했습니다 · 연락처"
         }
         try check(commandStatus("auto-post-stop", in: d.replies) == "succeeded" &&
                   commandStatus("click-post-stop", in: d.replies) == "failed" &&
@@ -1649,7 +1649,7 @@ private enum CallRuntimeCheck {
             commandStatus("inflight-exp-1", in: dInflight.replies) == "succeeded"
         }
         try check(savedLock.withLock { inflightWrites.value.count } == 1 &&
-                  inflightRuntime.memoryNotice == "기억했어요 · 습관",
+                  inflightRuntime.memoryNotice == "기억했습니다 · 습관",
                   "coalesced auto-save + explicit remember performs exactly one write")
 
         await inflightPeer.receive(try JSONSerialization.data(withJSONObject: [
@@ -1672,7 +1672,7 @@ private enum CallRuntimeCheck {
         try check(fallbackWrites.count == 2 &&
                   fallbackWrites[1].origin == "user_stated" &&
                   fallbackWrites[1].note.content == "저녁에 독서함" &&
-                  inflightRuntime.memoryNotice == "기억했어요 · 독서",
+                  inflightRuntime.memoryNotice == "기억했습니다 · 독서",
                   "explicit remember saves with user_stated when awaited auto-save fails")
         await inflightRuntime.stop()
 
@@ -1707,7 +1707,7 @@ private enum CallRuntimeCheck {
             ]]]
         ]))
         try await eventually("save succeeds after failed initial fetch") {
-            fetchFailRuntime.memoryNotice == "기억했어요 · 신규"
+            fetchFailRuntime.memoryNotice == "기억했습니다 · 신규"
         }
         await fetchFailRuntime.stop()
         try await fetchFailRuntime.startCall()
@@ -1758,7 +1758,7 @@ private enum CallRuntimeCheck {
         ]
         await latePeer.receive(try JSONSerialization.data(withJSONObject: lateDedup))
         try await eventually("late audio-only auto-save") {
-            lateRuntime.memoryNotice == "기억했어요 · 취미"
+            lateRuntime.memoryNotice == "기억했습니다 · 취미"
         }
         try check(commandStatus("late-dup", in: dLate.replies) == "succeeded" &&
                   commandStatus("late-new", in: dLate.replies) == "succeeded" &&
@@ -2754,7 +2754,7 @@ private enum CallRuntimeCheck {
         memRuntime.updateGoal("메시지 찾는 중")
         await memRuntime.showInk("메시지를 읽었어요")
         _ = memRuntime.rememberMemoryAuto(topic: "일정", content: "오전 9시 회의")
-        try await eventually("memoryNotice shown") { memRuntime.memoryNotice == "기억했어요 · 일정" }
+        try await eventually("memoryNotice shown") { memRuntime.memoryNotice == "기억했습니다 · 일정" }
         try await eventually("memoryNotice cleared") { memRuntime.memoryNotice == nil }
         try check(memRuntime.liveActivityText == "메시지를 읽었어요",
                   "memory notice keeps newer ink reply instead of reverting to older goal")

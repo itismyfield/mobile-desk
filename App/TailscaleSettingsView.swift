@@ -155,7 +155,7 @@ struct TailscaleSettingsView: View {
 
                 if shouldShowAirplaneModeHint {
                     Label(
-                        t("Turn Airplane Mode on briefly, then off.", "비행기 모드를 잠깐 켰다 꺼 주세요"),
+                        t("Turn Airplane Mode on briefly, then off.", "비행기 모드를 잠깐 켰다 끄세요"),
                         systemImage: "airplane"
                     )
                     .font(.footnote)
@@ -189,12 +189,12 @@ struct TailscaleSettingsView: View {
                 }
 
                 if !isConnected {
-                    Text(t("Turn on VPN to pick a Mac.", "VPN을 켜면 허용할 맥을 고를 수 있습니다."))
+                    Text(t("Turn on VPN to pick a Mac.", "VPN을 켜면 허용할 Mac을 고를 수 있습니다."))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("proxyMacPeersVPNHint")
                 } else if peerPartition.primary.isEmpty && peerPartition.others.isEmpty {
-                    Text(t("No Macs found on this Tailscale network.", "이 Tailscale 네트워크에서 맥을 찾지 못했습니다."))
+                    Text(t("No Macs found on this Tailscale network.", "이 Tailscale 네트워크에서 Mac을 찾지 못했습니다."))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("proxyMacPeersEmpty")
@@ -203,13 +203,13 @@ struct TailscaleSettingsView: View {
                         if probingBridgePeers {
                             HStack(spacing: 10) {
                                 ProgressView()
-                                Text(t("Checking Macs running Mobile Desk…", "Mobile Desk 브릿지 응답 확인 중…"))
+                                Text(t("Checking Macs running Mobile Desk…", "Mobile Desk 브리지 응답 확인 중…"))
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                             }
                             .accessibilityIdentifier("proxyMacPeersProbing")
                         } else {
-                            Text(t("No Macs are responding on Mobile Desk Bridge right now.", "지금 응답하는 Mobile Desk 맥이 없습니다."))
+                            Text(t("No Macs are responding on Mobile Desk Bridge right now.", "지금 응답하는 Mobile Desk Mac이 없습니다."))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .accessibilityIdentifier("proxyMacPeersNoResponder")
@@ -266,11 +266,11 @@ struct TailscaleSettingsView: View {
             } footer: {
                 Text(t(
                     "Tap a Mac to open a 10-minute key claim window. Tap again to revoke access right away.",
-                    "맥을 누르면 10분 동안 이 기기에 연결할 수 있게 열립니다. 다시 누르면 허용이 바로 해제됩니다."
+                    "Mac을 누르면 10분 동안 이 기기에 연결할 수 있게 열립니다. 다시 누르면 허용이 바로 해제됩니다."
                 ))
             }
         }
-        .navigationTitle(Text(verbatim: "Tailscale VPN"))
+        .navigationTitle(Text(verbatim: "Mobile Desk VPN"))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             startNetworkPathMonitor()
@@ -318,7 +318,7 @@ struct TailscaleSettingsView: View {
             } else {
                 Text(t(
                     "Could not load file receiving. Stop the VPN, then start it again.",
-                    "파일 받기를 불러오지 못했습니다. VPN을 중지한 뒤 다시 시작해 주세요."
+                    "파일 받기를 불러오지 못했습니다. VPN을 중지한 뒤 다시 시작하세요."
                 ))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -668,15 +668,15 @@ struct TailscaleSettingsView: View {
             switch vpnError.code {
             case .configurationReadWriteFailed:
                 if saving {
-                    return t("VPN permission was not allowed. Try again and tap Allow.", "VPN 구성이 허용되지 않았습니다. 다시 눌러 허용해 주세요.")
+                    return t("VPN permission was not allowed. Try again and tap Allow.", "VPN 구성이 허용되지 않았습니다. 다시 눌러 허용하세요.")
                 }
-                return t("Could not load the VPN configuration. Refresh and try again.", "VPN 구성을 불러오지 못했습니다. 새로고침한 뒤 다시 시도해 주세요.")
+                return t("Could not load the VPN configuration. Refresh and try again.", "VPN 구성을 불러오지 못했습니다. 새로고침한 뒤 다시 시도하세요.")
             case .configurationDisabled:
                 return t("Mobile Desk VPN is turned off in iOS Settings › VPN.", "iOS 설정 › VPN에서 Mobile Desk VPN 구성이 꺼져 있습니다.")
             case .configurationInvalid, .configurationStale, .configurationUnknown:
-                return t("Could not load the VPN configuration. Refresh and try again.", "VPN 구성을 불러오지 못했습니다. 새로고침한 뒤 다시 시도해 주세요.")
+                return t("Could not load the VPN configuration. Refresh and try again.", "VPN 구성을 불러오지 못했습니다. 새로고침한 뒤 다시 시도하세요.")
             case .connectionFailed:
-                return t("Could not start the VPN connection. Check your network and try again.", "VPN 연결을 시작하지 못했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.")
+                return t("Could not start the VPN connection. Check your network and try again.", "VPN 연결을 시작하지 못했습니다. 네트워크를 확인한 뒤 다시 시도하세요.")
             @unknown default:
                 return t("VPN operation failed.", "VPN 작업에 실패했습니다.")
             }
@@ -744,14 +744,14 @@ struct TailscaleSettingsView: View {
     private func setTaildropEnabled(_ enabled: Bool) async {
         await updateTaildrop(failure: t(
             "Could not change file receiving. Try again.",
-            "파일 받기 설정을 바꾸지 못했습니다. 다시 시도해 주세요."
+            "파일 받기 설정을 바꾸지 못했습니다. 다시 시도하세요."
         )) { try await $0.setTaildropEnabled(enabled) }
     }
 
     private func deleteReceivedFile(_ file: TaildropFile) async {
         await updateTaildrop(failure: t(
             "Could not delete the file. Try again.",
-            "파일을 삭제하지 못했습니다. 다시 시도해 주세요."
+            "파일을 삭제하지 못했습니다. 다시 시도하세요."
         )) { try await $0.clearReceivedFile(id: file.id) }
     }
 
@@ -783,12 +783,12 @@ struct TailscaleSettingsView: View {
             if networkPath == .cellularOnly {
                 proxyError = t(
                     "Could not open the inner link. Turn Airplane Mode on briefly, then off.",
-                    "안쪽 연결을 열지 못했습니다. 비행기 모드를 잠깐 켰다 꺼 주세요."
+                    "기기 제어 연결을 열지 못했습니다. 비행기 모드를 잠깐 켰다 끄세요."
                 )
             } else {
                 proxyError = t(
                     "Could not open the inner link. Check Wi-Fi and try again.",
-                    "안쪽 연결을 열지 못했습니다. Wi-Fi 연결을 확인한 뒤 다시 눌러 주세요."
+                    "기기 제어 연결을 열지 못했습니다. Wi-Fi 연결을 확인한 뒤 다시 누르세요."
                 )
             }
         }
@@ -813,13 +813,13 @@ struct TailscaleSettingsView: View {
                 onMacPeerAuthorized?(peer)
                 proxyNotice = t(
                     "\(peer.name): ready to claim within 10 minutes.",
-                    "\(peer.name) · 10분 안에 맥에서 연결을 받을 수 있습니다."
+                    "\(peer.name) · 10분 안에 Mac에서 연결을 받을 수 있습니다."
                 )
             }
         } catch {
             proxyError = t(
                 "Could not update Mac access. Check VPN status and try again.",
-                "맥 허용 상태를 바꾸지 못했습니다. VPN 연결을 확인한 뒤 다시 눌러 주세요."
+                "Mac 허용 상태를 바꾸지 못했습니다. VPN 연결을 확인한 뒤 다시 누르세요."
             )
         }
     }

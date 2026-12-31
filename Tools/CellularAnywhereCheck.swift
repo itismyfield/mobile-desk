@@ -358,7 +358,7 @@ struct CellularAnywhereCheck {
         machine.beginPreparation(currentPath: .cellularOnly)
         try expect(machine.phase == .awaitingAirplaneMode, "cellular-only enters awaitingAirplaneMode")
         try expect(notifications == [.askAirplaneMode], "emits askAirplaneMode")
-        try expect(notifications[0].message == "비행기 모드를 잠깐 켜 주세요", "exact Korean ask message")
+        try expect(notifications[0].message == "비행기 모드를 잠깐 켜세요", "exact Korean ask message")
         try expect(opened == 0, "does not open link while cellular-only")
 
         machine.updatePath(.offline)
@@ -416,7 +416,7 @@ struct CellularAnywhereCheck {
         let capture = MockCapture()
         await runtime.startScreenShare(capture: { try await capture.start($0) })
         try expect(runtime.cellularControlPhase == .awaitingAirplaneMode, "cellular screen share waits for airplane mode")
-        try expect(runtime.cellularControlNotice == "비행기 모드를 잠깐 켜 주세요", "runtime exposes ask notice")
+        try expect(runtime.cellularControlNotice == "비행기 모드를 잠깐 켜세요", "runtime exposes ask notice")
         try expect(capture.startCount == 0 && transport.connectCount == 0, "does not present picker or dial while waiting")
 
         monitor.set(.offline)
@@ -768,7 +768,7 @@ struct CellularAnywhereCheck {
         try expect(CallIntentDialog.text(for: .ended) == "통화를 끝냈습니다.", "ended dialog is honest")
         try expect(CallIntentDialog.text(for: .cancelledPrep) == "통화 준비를 취소했습니다.", "cancelledPrep dialog is honest")
         try expect(CallIntentDialog.text(for: .alreadyIdle) == "진행 중인 통화가 없습니다.", "alreadyIdle dialog is honest")
-        try expect(CallIntentDialog.text(for: .waitingAirplaneMode) == "비행기 모드를 잠깐 켜 주세요.",
+        try expect(CallIntentDialog.text(for: .waitingAirplaneMode) == "비행기 모드를 잠깐 켜세요.",
                    "waitingAirplaneMode dialog is honest")
         try expect(CallIntentDialog.text(for: .preparingControlLink) == "기기 제어 연결을 준비하고 있습니다.",
                    "preparingControlLink dialog is honest")

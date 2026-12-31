@@ -438,7 +438,7 @@ struct CallView: View {
                             case .cancelled, .stopped: EmptyView()
                             case .microphoneDenied: Text("microphoneBlocked").foregroundStyle(.red)
                             case .microphoneRequired, .fullScreenRequired:
-                                Text(verbatim: profileText("전체 화면을 선택하고 마이크를 켜 주세요.", "Select full screen and turn on the microphone.", locale: locale)).foregroundStyle(.red)
+                                Text(verbatim: profileText("전체 화면을 선택하고 마이크를 켜세요.", "Select full screen and turn on the microphone.", locale: locale)).foregroundStyle(.red)
                             default: Text(verbatim: profileText("화면 공유 연결에 실패했습니다.", "Screen share connection failed.", locale: locale)).foregroundStyle(.red)
                             }
                         }
@@ -565,13 +565,13 @@ struct CallView: View {
                     .font(.footnote)
                     .foregroundStyle(.orange)
                     .accessibilityHidden(true)
-                Text(verbatim: isKorean ? "맥북에 연결되지 않습니다" : "Cannot reach your Mac")
+                Text(verbatim: isKorean ? "Mac에 연결되지 않습니다" : "Cannot reach your Mac")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.primary)
             }
             Text(verbatim: isKorean
-                 ? "맥북에 연결되지 않습니다. ChatGPT로 통화하거나 맥북이 켜져 있는지 확인해 주세요."
-                 : "Cannot reach your Mac. Call with ChatGPT or check that your Mac is awake.")
+                 ? "Mac에 연결하지 못했습니다. Mac이 켜져 있는지 확인하거나 ChatGPT로 통화하세요."
+                 : "Couldn’t reach your Mac. Check that it’s awake, or call with ChatGPT.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

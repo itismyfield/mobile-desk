@@ -626,7 +626,7 @@ final class CallRuntime: SkydiveCommandHost {
 
     var revocationTimeoutNotice: String {
         let korean = CallLocalization.isKorean(defaults: defaults)
-        let fallback = korean ? "맥과 연결을 확인하지 못해 통화를 마칩니다" : "Ended the call because Mac connection couldn't be verified."
+        let fallback = korean ? "Mac 연결을 확인하지 못해 통화를 끝냈습니다" : "Ended the call because Mac connection couldn't be verified."
         guard let url = Bundle.main.url(forResource: korean ? "ko" : "en", withExtension: "lproj"),
               let bundle = Bundle(url: url) else { return fallback }
         return bundle.localizedString(forKey: "callRevocationTimeout", value: fallback, table: nil)

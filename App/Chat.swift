@@ -26,6 +26,7 @@ private struct StagedPhotoFile: Transferable {
 
 struct Chat: View {
     private static let bottomSentinelID = "chat-bottom-sentinel"
+    private static let workingStatusID = "chat-working-status"
     nonisolated private static let scrollSpaceName = "chatScroll"
     private static let nearBottomTolerance: CGFloat = 48
 
@@ -57,6 +58,7 @@ struct Chat: View {
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage("speechLocale") private var speechLocale = ""
     @AppStorage("finishOnPause") private var finishOnPause = false
@@ -95,6 +97,7 @@ struct Chat: View {
     @State private var scrollViewportHeight: CGFloat = 0
     @State private var bottomSentinelMaxY: CGFloat?
     @State private var visibleMessageMidY: [String: CGFloat] = [:]
+    @State private var scrollSettleTask: Task<Void, Never>?
     @State private var pendingScrollTarget: String?
     @State private var pendingScrollAnchor: UnitPoint = .bottom
     @State private var pendingScrollAnimated = true
@@ -238,6 +241,7 @@ struct Chat: View {
             }
             .opacity(phase == .active ? 1 : 0)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(colorScheme, for: .navigationBar)
             .toolbar {
                 headerToolbar
             }
@@ -367,10 +371,10 @@ struct Chat: View {
                                    let channel = selectedChannel {
                                     Text(verbatim: channel.shortBadge)
                                         .font(.caption2.monospaced().weight(.semibold))
-                                        .foregroundStyle(.tint)
+                                        .foregroundStyle(Color(uiColor: .systemBlue))
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                        .background(Color(uiColor: .systemBlue).opacity(0.14), in: Capsule())
                                 }
 
                                 Image(systemName: "chevron.down")
@@ -448,31 +452,35 @@ struct Chat: View {
         ZStack(alignment: .bottomTrailing) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 0) {
-                        if dynamicTypeSize.isAccessibilitySize {
-                            VStack(alignment: .leading, spacing: 14) {
-                                conversationRows(proxy: proxy)
-                            }
-                        } else {
-                            LazyVStack(alignment: .leading, spacing: 14) {
-                                conversationRows(proxy: proxy)
-                            }
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 14) {
+                            conversationRows(proxy: proxy)
                         }
-
-                        Color.clear
-                            .frame(height: 1)
-                            .id(Self.bottomSentinelID)
-                            .onGeometryChange(for: CGFloat.self) { geo in
-                                geo.frame(in: .named(Self.scrollSpaceName)).maxY
-                            } action: { maxY in
-                                bottomSentinelMaxY = maxY
-                                updateNearBottomFromGeometry()
-                            }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: ReadableColumn.maxWidth)
+                        .frame(maxWidth: .infinity)
+                        .onGeometryChange(for: CGFloat.self) { geo in
+                            geo.frame(in: .named(Self.scrollSpaceName)).maxY
+                        } action: { maxY in
+                            bottomSentinelMaxY = maxY
+                            updateNearBottomFromGeometry()
+                        }
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            conversationRows(proxy: proxy)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: ReadableColumn.maxWidth)
+                        .frame(maxWidth: .infinity)
+                        .onGeometryChange(for: CGFloat.self) { geo in
+                            geo.frame(in: .named(Self.scrollSpaceName)).maxY
+                        } action: { maxY in
+                            bottomSentinelMaxY = maxY
+                            updateNearBottomFromGeometry()
+                        }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: ReadableColumn.maxWidth)
-                    .frame(maxWidth: .infinity)
                 }
                 .coordinateSpace(name: Self.scrollSpaceName)
                 .onGeometryChange(for: CGFloat.self) { geo in
@@ -484,39 +492,14 @@ struct Chat: View {
                 .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
                 .onAppear {
-                    guard let target = pendingScrollTarget else { return }
-                    pendingScrollTarget = nil
-                    if target != Self.bottomSentinelID {
-                        proxy.scrollTo(target, anchor: pendingScrollAnchor)
-                    }
+                    performPendingScroll(using: proxy)
                 }
                 .onChange(of: scrollRequestToken) { _, _ in
-                    guard let target = pendingScrollTarget else { return }
-                    let anchor = pendingScrollAnchor
-                    let animated = pendingScrollAnimated
-                    pendingScrollTarget = nil
-                    if target == Self.bottomSentinelID {
-                        if let lastID = messages.last?.id {
-                            proxy.scrollTo(lastID, anchor: .bottom)
-                        }
-                        proxy.scrollTo(Self.bottomSentinelID, anchor: .bottom)
-                        Task { @MainActor in
-                            for _ in 0..<3 {
-                                try? await Task.sleep(for: .milliseconds(150))
-                                guard !isNearBottom else { break }
-                                if let lastID = messages.last?.id {
-                                    proxy.scrollTo(lastID, anchor: .bottom)
-                                }
-                                proxy.scrollTo(Self.bottomSentinelID, anchor: .bottom)
-                            }
-                        }
-                    } else if animated {
-                        withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-                            proxy.scrollTo(target, anchor: anchor)
-                        }
-                    } else {
-                        proxy.scrollTo(target, anchor: anchor)
-                    }
+                    performPendingScroll(using: proxy)
+                }
+                .onDisappear {
+                    scrollSettleTask?.cancel()
+                    scrollSettleTask = nil
                 }
             }
 
@@ -607,7 +590,58 @@ struct Chat: View {
 
         if isSelectedAgentWorking {
             workingStatusRow
+                .id(Self.workingStatusID)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private func performPendingScroll(using proxy: ScrollViewProxy) {
+        guard let target = pendingScrollTarget else { return }
+        let anchor = pendingScrollAnchor
+        let animated = pendingScrollAnimated
+        let requestToken = scrollRequestToken
+        let conversationKey = currentConversationKey
+        pendingScrollTarget = nil
+        scrollSettleTask?.cancel()
+        scrollSettleTask = nil
+
+        if target == Self.bottomSentinelID {
+            let resolvedID = isSelectedAgentWorking
+                ? Self.workingStatusID
+                : messages.last?.id
+            guard let resolvedID else { return }
+            if animated {
+                withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
+                    proxy.scrollTo(resolvedID, anchor: .bottom)
+                }
+            } else {
+                proxy.scrollTo(resolvedID, anchor: .bottom)
+            }
+            scrollSettleTask = Task { @MainActor in
+                for _ in 0..<3 {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled,
+                          scrollRequestToken == requestToken,
+                          currentConversationKey == conversationKey else {
+                        return
+                    }
+                    let latestID = isSelectedAgentWorking
+                        ? Self.workingStatusID
+                        : messages.last?.id
+                    guard let latestID else { return }
+                    if !isNearBottom || visibleMessageMidY[latestID] == nil {
+                        proxy.scrollTo(latestID, anchor: .bottom)
+                    } else {
+                        return
+                    }
+                }
+            }
+        } else if animated {
+            withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
+                proxy.scrollTo(target, anchor: anchor)
+            }
+        } else {
+            proxy.scrollTo(target, anchor: anchor)
         }
     }
 
@@ -1304,6 +1338,8 @@ struct Chat: View {
     private func cancelWaiting() {
         pollTask?.cancel()
         pollTask = nil
+        scrollSettleTask?.cancel()
+        scrollSettleTask = nil
         visibleMessageMidY = [:]
         bottomSentinelMaxY = nil
         waitingForReply = false
@@ -1646,6 +1682,8 @@ struct Chat: View {
         catchUpStore.bridgeDisconnected()
         pollTask?.cancel()
         pollTask = nil
+        scrollSettleTask?.cancel()
+        scrollSettleTask = nil
         grantVersion = nil
         agents = []
         selectedAgentID = nil
@@ -2189,6 +2227,8 @@ struct Chat: View {
         work?.cancel()
         pollTask?.cancel()
         pollTask = nil
+        scrollSettleTask?.cancel()
+        scrollSettleTask = nil
         olderWork?.cancel()
         work = Task {
             defer { busy = false }

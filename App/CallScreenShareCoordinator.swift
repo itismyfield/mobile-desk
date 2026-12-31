@@ -37,7 +37,7 @@ extension CallRuntime {
                 guard let self else { return }
                 if self.screenSharePending || (self.isScreenSharing && !self.hasSession) {
                     let message = CallLocalization.text(
-                        ko: "백그라운드 대기 시간이 지났습니다. Mobile Desk에서 다시 시도해 주세요.",
+                        ko: "백그라운드 대기 시간이 지났습니다. Mobile Desk에서 다시 시도하세요.",
                         en: "Background wait time expired. Please try again in Mobile Desk.",
                         defaults: self.defaults
                     )
@@ -66,7 +66,7 @@ extension CallRuntime {
                 guard let self else { return }
                 if self.cellularControlPhase.isActive || self.pendingScreenShare != nil {
                     let message = CallLocalization.text(
-                        ko: "비행기 모드 전환 대기 시간이 지났습니다. Mobile Desk에서 다시 시도해 주세요.",
+                        ko: "비행기 모드 전환 대기 시간이 지났습니다. Mobile Desk에서 다시 시도하세요.",
                         en: "Waiting for Airplane Mode timed out. Try again in Mobile Desk.",
                         defaults: self.defaults
                     )
@@ -417,7 +417,7 @@ extension CallRuntime {
             switch CallAISelectionStore.evaluateStart(selection: callAISelection, bridgeStatus: pcBridgeStatus) {
             case .blockedUnsupportedBackend(let raw):
                 setupNotice = CallLocalization.text(
-                    ko: "저장된 AI 설정(\(raw))은 이 버전에서 지원하지 않습니다. 통화할 AI를 다시 골라 주세요.",
+                    ko: "저장된 AI 설정(\(raw))은 이 버전에서 지원하지 않습니다. 통화할 AI를 다시 고르세요.",
                     en: "The saved AI setting (\(raw)) is not supported in this version. Choose another call AI.",
                     defaults: defaults
                 )
@@ -445,13 +445,13 @@ extension CallRuntime {
                     setupNotice = CallIntentError.microphoneDenied.message
                 } catch CallInstructionError.tooLong, CallProfileError.tooLong {
                     setupNotice = CallLocalization.text(
-                        ko: "개인 지침이나 스킬이 너무 길어 통화를 시작할 수 없습니다. 스킬 탭에서 줄여 주세요.",
+                        ko: "개인 지침이나 스킬이 너무 길어 통화를 시작할 수 없습니다. 스킬 탭에서 줄이세요.",
                         en: "Your instructions or skills exceed the size limit. Shorten them in the Skills tab.",
                         defaults: defaults
                     )
                 } catch is CallProfileError {
                     setupNotice = CallLocalization.text(
-                        ko: "프로필 설정을 읽지 못했습니다. 기기 잠금을 풀고 다시 시도해 주세요.",
+                        ko: "프로필 설정을 읽지 못했습니다. 기기 잠금을 풀고 다시 시도하세요.",
                         en: "Could not read your profile settings. Unlock your device and try again.",
                         defaults: defaults
                     )

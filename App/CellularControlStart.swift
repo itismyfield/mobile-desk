@@ -218,7 +218,7 @@ enum CellularControlNotification: Sendable, Equatable {
     var message: String {
         switch self {
         case .askAirplaneMode:
-            AppStrings.text("cellularAskAirplaneMode", defaultValue: "비행기 모드를 잠깐 켜 주세요")
+            AppStrings.text("cellularAskAirplaneMode", defaultValue: "비행기 모드를 잠깐 켜세요")
         case .controlLinkReadyTurnOffAirplaneMode:
             AppStrings.text("cellularTurnOffAirplaneMode", defaultValue: "연결됐습니다. 비행기 모드를 꺼도 됩니다")
         case .controlLinkReadyCanContinue:
@@ -226,13 +226,13 @@ enum CellularControlNotification: Sendable, Equatable {
         case .internetReturnedContinueCall:
             AppStrings.text("cellularInternetReturnedContinueCall", defaultValue: "인터넷이 돌아와 화면 공유 통화를 이어서 시작합니다.")
         case .failed(.notEnrolled):
-            AppStrings.text("cellularErrorNotEnrolled", defaultValue: "기기 등록이 필요합니다. 비행기 모드를 끄고 설정에서 기기를 등록해 주세요.")
+            AppStrings.text("cellularErrorNotEnrolled", defaultValue: "기기 등록이 필요합니다. 비행기 모드를 끄고 설정에서 기기를 등록하세요.")
         case .failed(.tunnelUnavailable):
-            AppStrings.text("cellularErrorTunnelUnavailable", defaultValue: "VPN 터널이 준비되지 않았습니다. 비행기 모드를 끄고 Tailscale VPN을 확인해 주세요.")
+            AppStrings.text("cellularErrorTunnelUnavailable", defaultValue: "Mobile Desk VPN이 준비되지 않았습니다. 비행기 모드를 끄고 설정에서 VPN을 확인하세요.")
         case .failed(.timedOut):
-            AppStrings.text("cellularErrorTimedOut", defaultValue: "시간이 초과됐습니다. 비행기 모드를 끄고 다시 시도해 주세요.")
+            AppStrings.text("cellularErrorTimedOut", defaultValue: "연결 시간이 지났습니다. 비행기 모드를 끄고 다시 시도하세요.")
         case .failed(.cancelled), .failed(.failed):
-            AppStrings.text("cellularErrorFailed", defaultValue: "기기 제어 연결을 열지 못했습니다. 비행기 모드를 끄고 기기 등록과 VPN 상태를 확인해 주세요.")
+            AppStrings.text("cellularErrorFailed", defaultValue: "기기 제어를 연결하지 못했습니다. 비행기 모드를 끄고 기기 등록과 VPN을 확인하세요.")
         }
     }
 }

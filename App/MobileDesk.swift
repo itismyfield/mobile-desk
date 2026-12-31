@@ -678,7 +678,7 @@ struct VoicePreview: View {
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.secondary)
                         } label: {
-                            Text(verbatim: "Tailscale VPN")
+                            Text(verbatim: "Mobile Desk VPN")
                         }
                         .padding(16)
                         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))

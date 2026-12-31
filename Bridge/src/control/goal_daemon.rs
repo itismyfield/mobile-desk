@@ -1,6 +1,7 @@
 use crate::control::apns::{
-    APNS_MIN_UPDATE_INTERVAL_MS, APNS_STALE_AFTER_SECS, APNS_START_COOLDOWN_MS, ApnsClient,
-    ApnsError, ApnsSendOutcome, LiveActivityEventKind, token_hash_hex,
+    APNS_AGENT_TITLE_LOC_KEY, APNS_MIN_UPDATE_INTERVAL_MS, APNS_STALE_AFTER_SECS,
+    APNS_START_COOLDOWN_MS, ApnsClient, ApnsError, ApnsSendOutcome, LiveActivityEventKind,
+    token_hash_hex,
 };
 use crate::control::goal::{
     ProxyActivityTokensResponse, ProxyGoalPayload, ProxyGoalResponse, fetch_proxy_activity_tokens,
@@ -24,8 +25,8 @@ const DEFAULT_HEALTH_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const DEFAULT_DISCONNECT_GRACE: Duration = Duration::from_secs(15);
 const DEFAULT_TOKEN_FALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
 const TOKEN_WAIT_POLL_INTERVAL: Duration = Duration::from_secs(2);
-const APNS_AGENT_TITLE: &str = "집 에이전트";
-const APNS_END_GOAL: &str = "완료";
+const APNS_AGENT_TITLE: &str = APNS_AGENT_TITLE_LOC_KEY;
+const APNS_END_GOAL: &str = "";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]

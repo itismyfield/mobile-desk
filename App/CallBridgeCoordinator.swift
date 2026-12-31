@@ -457,7 +457,7 @@ extension CallRuntime {
             #endif
             if !suppressDeleteNotice {
                 setupNotice = CallLocalization.text(
-                    ko: "통화는 끝났지만 맥북 쪽 정리를 확인하지 못했습니다.",
+                    ko: "통화는 끝났지만 Mac 쪽 정리를 확인하지 못했습니다.",
                     en: "The call ended, but cleanup on your Mac could not be confirmed.",
                     defaults: defaults
                 )
@@ -473,7 +473,7 @@ extension CallRuntime {
             if !granted {
                 active.dictationStoppedByError = true
                 let notice = CallLocalization.text(
-                    ko: "음성 인식 권한이 필요합니다. 설정에서 음성 인식을 허용하거나 아래 입력창에 글로 보내 주세요.",
+                    ko: "음성 인식 권한이 필요합니다. 설정에서 음성 인식을 허용하거나 아래 입력창에 글로 보내세요.",
                     en: "Speech recognition permission is required. Allow Speech Recognition in Settings or type a message below.",
                     defaults: defaults
                 )
@@ -569,7 +569,7 @@ extension CallRuntime {
             failedBridgeUtterance = trimmed
             failedBridgeUtteranceOriginID = originID
             let notice = CallLocalization.text(
-                ko: "요청을 보내지 못했습니다. 다시 말하거나 다시 보내기를 눌러 주세요.",
+                ko: "요청을 보내지 못했습니다. 다시 말하거나 다시 보내기를 누르세요.",
                 en: "Could not send your request. Say it again or tap Retry.",
                 defaults: defaults
             )
@@ -615,7 +615,7 @@ extension CallRuntime {
         }
         guard activeBridgeCall === active else { return false }
         let notice = CallLocalization.text(
-            ko: "중지 요청을 보내지 못했습니다. 다시 시도해 주세요.",
+            ko: "중지 요청을 보내지 못했습니다. 다시 시도하세요.",
             en: "Could not send the stop request. Please try again.",
             defaults: defaults
         )
@@ -634,7 +634,7 @@ extension CallRuntime {
             notice = revocationTimeoutNotice
         case "server_shutdown":
             notice = CallLocalization.text(
-                ko: "맥북 브리지가 꺼져 통화가 끝났습니다.",
+                ko: "Mac 브리지가 꺼져 통화가 끝났습니다.",
                 en: "The call ended because the Mac bridge stopped.",
                 defaults: defaults
             )
@@ -646,7 +646,7 @@ extension CallRuntime {
             )
         default:
             notice = CallLocalization.text(
-                ko: "맥북과의 통화 연결이 끊겨 통화를 끝냈습니다.",
+                ko: "Mac과의 통화 연결이 끊겨 통화를 끝냈습니다.",
                 en: "The call ended because the connection to your Mac closed.",
                 defaults: defaults
             )
@@ -914,7 +914,7 @@ extension CallRuntime {
             } else {
                 active.dictationStoppedByError = true
                 let notice = CallLocalization.text(
-                    ko: "음성 인식이 멈췄습니다. 마이크와 음성 인식 권한을 확인하거나 아래 입력창에 글로 보내 주세요.",
+                    ko: "음성 인식이 멈췄습니다. 마이크와 음성 인식 권한을 확인하거나 아래 입력창에 글로 보내세요.",
                     en: "Speech recognition stopped. Check microphone and speech permissions, or type a message below.",
                     defaults: defaults
                 )

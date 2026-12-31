@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import UniformTypeIdentifiers
 
 enum ShareDirectSendResult: Equatable, Sendable {
@@ -290,7 +291,13 @@ final class ShareModel {
         let storedName = "file-\(attachments.count)"
         let destination = staging.appendingPathComponent(storedName)
         let filename: String? = await withCheckedContinuation { continuation in
+            let finished = OSAllocatedUnfairLock(initialState: false)
             providerProgress = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { source, _ in
+                let isFirst = finished.withLock { done in
+                    defer { done = true }
+                    return !done
+                }
+                guard isFirst else { return }
                 continuation.resume(returning: Self.copy(source, to: destination, suggestedName: suggestedName, type: type))
             }
         }

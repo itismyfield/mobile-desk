@@ -113,13 +113,13 @@ extension CallRuntime {
             )
         case .microphoneDenied:
             message = CallLocalization.text(
-                ko: "마이크 권한이 필요합니다. Mobile Desk에서 마이크 권한을 허용해 주세요.",
+                ko: "마이크 권한이 필요합니다. Mobile Desk에서 마이크 권한을 허용하세요.",
                 en: "Microphone permission is required. Allow microphone access in Mobile Desk.",
                 defaults: defaults
             )
         case .outputTimeout:
             message = CallLocalization.text(
-                ko: "화면 공유 시작 시간이 지났습니다. 다시 시도해 주세요.",
+                ko: "화면 공유 시작 시간이 지났습니다. 다시 시도하세요.",
                 en: "Screen share timed out before starting. Please try again.",
                 defaults: defaults
             )
@@ -131,7 +131,7 @@ extension CallRuntime {
             )
         case .captureFailed, .stopped, .cancelled:
             message = CallLocalization.text(
-                ko: "화면 공유 통화를 시작하지 못했습니다. Mobile Desk에서 상태를 확인해 주세요.",
+                ko: "화면 공유 통화를 시작하지 못했습니다. Mobile Desk에서 상태를 확인하세요.",
                 en: "Could not start the screen-share call. Check Mobile Desk.",
                 defaults: defaults
             )
@@ -249,14 +249,14 @@ extension CallRuntime {
                     throw failSetup(.microphoneDenied)
                 } catch CallInstructionError.tooLong, CallProfileError.tooLong {
                     setupNotice = CallLocalization.text(
-                        ko: "개인 지침이나 스킬이 너무 길어 통화를 시작할 수 없습니다. 스킬 탭에서 줄여 주세요.",
+                        ko: "개인 지침이나 스킬이 너무 길어 통화를 시작할 수 없습니다. 스킬 탭에서 줄이세요.",
                         en: "Your instructions or skills exceed the size limit. Shorten them in the Skills tab.",
                         defaults: defaults
                     )
                     throw CallIntentError.failed
                 } catch is CallProfileError {
                     setupNotice = CallLocalization.text(
-                        ko: "프로필 설정을 읽지 못했습니다. 기기 잠금을 풀고 다시 시도해 주세요.",
+                        ko: "프로필 설정을 읽지 못했습니다. 기기 잠금을 풀고 다시 시도하세요.",
                         en: "Could not read your profile settings. Unlock your device and try again.",
                         defaults: defaults
                     )

@@ -25,7 +25,7 @@ enum CallAIBackend: String, CaseIterable, Identifiable, Sendable, Hashable {
                 : "Fast replies · phone only · ChatGPT plan"
         case .pcAgent:
             return isKorean
-                ? "긴 작업·에이전트 도구 연동 · 맥북 켜짐 필요 · Claude 구독"
+                ? "긴 작업·에이전트 도구 연동 · Mac 켜짐 필요 · Claude 구독"
                 : "Runs agent tasks on your Mac · Mac awake · Claude plan"
         }
     }

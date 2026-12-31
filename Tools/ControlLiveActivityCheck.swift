@@ -49,6 +49,13 @@ enum ControlLiveActivityCheck {
         try check(defaultSnapshot.compactGoal == "화면 조작 중", "default compact goal")
         try check(defaultSnapshot.source == .voiceCall, "default source voiceCall")
 
+        let endedPushJSON = Data(#"{"active":false,"goalText":"","compactGoal":"","source":"homeAgent"}"#.utf8)
+        let decodedEnded = try JSONDecoder().decode(ControlLiveActivitySnapshot.self, from: endedPushJSON)
+        try check(!decodedEnded.active, "ended push active false")
+        try check(decodedEnded.goalText == ControlLiveActivityFormatting.completedGoalText, "ended blank goal resolves localized done")
+        try check(decodedEnded.compactGoal == ControlLiveActivityFormatting.completedGoalText, "ended blank compactGoal resolves localized done")
+        try check(decodedEnded.source == .homeAgent, "ended push source homeAgent")
+
         let homeSnapshot = ControlLiveActivitySnapshot(
             active: true,
             goalText: "디스코드 채널 찾는 중",

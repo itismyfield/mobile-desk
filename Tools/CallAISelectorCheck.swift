@@ -468,7 +468,7 @@ enum CallAISelectorCheck {
         try expect(CallAIBackend.pcAgent.title(locale: ko) == "PC 에이전트", "Korean title for pcAgent")
         try expect(!CallIntentError.pcBridgeUnreachable.message.contains("직결"), "no 직결 in unreachable message")
         try expect(
-            CallIntentError.pcBridgeUnreachable.message == "맥북에 연결되지 않습니다. ChatGPT로 통화하거나 맥북이 켜져 있는지 확인해 주세요.",
+            CallIntentError.pcBridgeUnreachable.message == "Mac에 연결하지 못했습니다. Mac이 켜져 있는지 확인하거나 ChatGPT로 통화하세요.",
             "exact Korean unreachable message"
         )
     }

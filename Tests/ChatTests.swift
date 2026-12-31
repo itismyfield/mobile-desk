@@ -84,4 +84,73 @@ final class ChatTests: XCTestCase {
             "newReplyPill should disappear after reaching bottom"
         )
     }
+
+    @MainActor
+    func testChatOpensWithLatestMessageVisibleWithoutScrolling() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR", "-chat-demo"]
+        app.launch()
+
+        let selectAgent = app.buttons["selectAgent"]
+        XCTAssertTrue(selectAgent.waitForExistence(timeout: 8))
+
+        let scrollView = app.scrollViews.firstMatch
+        XCTAssertTrue(scrollView.waitForExistence(timeout: 2))
+
+        func waitUntilVisible(_ element: XCUIElement, timeout: TimeInterval = 2.0) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if element.exists && element.frame.intersects(scrollView.frame) {
+                    return true
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            }
+            return element.exists && element.frame.intersects(scrollView.frame)
+        }
+
+        func pickAgent(id: String) {
+            selectAgent.tap()
+            let button = app.buttons["agent.\(id)"].firstMatch
+            if !button.waitForExistence(timeout: 2) || !button.isHittable {
+                let list = app.tables.firstMatch.exists ? app.tables.firstMatch : app.collectionViews.firstMatch
+                for _ in 0..<4 where !(button.exists && button.isHittable) {
+                    list.swipeUp()
+                }
+                for _ in 0..<4 where !(button.exists && button.isHittable) {
+                    list.swipeDown()
+                }
+            }
+            XCTAssertTrue(button.waitForExistence(timeout: 5), "agent.\(id) must exist in picker")
+            button.tap()
+        }
+
+        let latestAlphaText = app.staticTexts["먼저 할 일을 골라 주시면 이어서 진행하겠습니다."]
+        XCTAssertTrue(
+            waitUntilVisible(latestAlphaText, timeout: 2.0),
+            "latest message must be visible within 2 seconds of opening Chat without scrolling"
+        )
+
+        pickAgent(id: "beta")
+
+        let latestBetaText = app.staticTexts["어제 요청한 회의록 요약을 문서 폴더에 정리해 두었습니다."]
+        XCTAssertTrue(
+            waitUntilVisible(latestBetaText, timeout: 2.0),
+            "switching agents must show the latest message without scrolling"
+        )
+
+        pickAgent(id: "alpha")
+        XCTAssertTrue(
+            waitUntilVisible(latestAlphaText, timeout: 2.0),
+            "switching back to a long conversation must show the latest message without scrolling"
+        )
+
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 0.6)
+        app.activate()
+        XCTAssertTrue(selectAgent.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            waitUntilVisible(latestAlphaText, timeout: 2.0),
+            "returning to the app must keep the latest message visible without scrolling"
+        )
+    }
 }

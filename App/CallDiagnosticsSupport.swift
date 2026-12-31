@@ -183,7 +183,7 @@ enum DiagnosticErrorCode: String, Sendable, Equatable, CaseIterable {
             ]
         case .pcBridgeUnreachable:
             return ko ? [
-                "맥북이 켜져 있고 모바일 브리지가 실행 중인지 확인하세요.",
+                "Mac이 켜져 있고 모바일 브리지가 실행 중인지 확인하세요.",
                 "바로 통화하려면 통화할 AI에서 ChatGPT로 전환하세요."
             ] : [
                 "Check that your Mac is awake and the mobile call bridge is running.",

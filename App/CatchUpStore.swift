@@ -31,10 +31,10 @@ final class CatchUpStore {
         AppStrings.text("catchUpErrorUncertainDelivery", defaultValue: "전달됐는지 확인하지 못했습니다.")
     }
     static var ownerSessionRequiredMessage: String {
-        AppStrings.text("catchUpErrorOwnerSessionRequired", defaultValue: "답을 보내려면 맥에서 Discord 연결이 필요합니다.")
+        AppStrings.text("catchUpErrorOwnerSessionRequired", defaultValue: "답을 보내려면 Mac에서 Discord 연결이 필요합니다.")
     }
     static var pairingRequiredMessage: String {
-        AppStrings.text("catchUpErrorPairingRequired", defaultValue: "맥 연결이 필요합니다.")
+        AppStrings.text("catchUpErrorPairingRequired", defaultValue: "Mac 연결이 필요합니다.")
     }
     static var decisionClosedElsewhereMessage: String {
         CatchUpCard.decisionClosedElsewhereMessage
@@ -411,7 +411,7 @@ final class CatchUpStore {
         shakeTrigger += 1
         blockedSwipeNotice = AppStrings.text(
             "catchUpBlockedSwipeNotice",
-            defaultValue: "추천이 없는 질문은 카드 안 버튼으로 골라 주세요."
+            defaultValue: "추천이 없는 질문은 카드 안 버튼으로 고르세요."
         )
         noticeTask?.cancel()
         noticeTask = Task {
