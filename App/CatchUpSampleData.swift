@@ -31,7 +31,27 @@ enum CatchUpSampleData {
     }
 
     static func doneCard() -> CatchUpCard {
-        CatchUpCard(
+        if AppStrings.isEnglish() {
+            return CatchUpCard(
+                id: "card-done-tests",
+                sourceLabel: "Nightly check",
+                agentID: "agent-qa",
+                title: "All 42 nightly tests passed",
+                summary: "Fixed the 3 voice path tests that failed overnight and re-ran the full suite.",
+                status: .completed,
+                headlineMetric: "42 / 42",
+                headlineBadge: "All passed",
+                headlineBadgeStatus: .done,
+                evidence: [
+                    .init(id: "ev-voice", title: "Voice input recovery", subtitle: "Fixed 3 failures and re-verified", metric: "Passed", status: .done),
+                    .init(id: "ev-policy", title: "Offline policy checks", subtitle: "Permission and revoke boundaries", metric: "19 passed", status: .done),
+                    .init(id: "ev-leak", title: "Memory and session cleanup", subtitle: "No warnings or leaks", metric: "Healthy", status: .done)
+                ],
+                createdAtLabel: "Today 06:40",
+                simulatedReplySummary: "Attached the 3 voice input fix logs and verification results."
+            )
+        }
+        return CatchUpCard(
             id: "card-done-tests",
             sourceLabel: "백그라운드 점검",
             agentID: "agent-qa",
@@ -52,7 +72,28 @@ enum CatchUpSampleData {
     }
 
     static func skippedCard() -> CatchUpCard {
-        CatchUpCard(
+        if AppStrings.isEnglish() {
+            return CatchUpCard(
+                id: "card-skipped-cache",
+                sourceLabel: "Auto cleanup",
+                agentID: "agent-ops",
+                title: "Skipped build cache cleanup",
+                summary: "Skipped freeing disk space because another build was still running.",
+                status: .skipped,
+                headlineMetric: "4.2 GB",
+                headlineBadge: "Skipped",
+                headlineBadgeStatus: .warning,
+                evidence: [
+                    .init(id: "ev-dir", title: "Target cache", subtitle: "Temporary DerivedData artifacts", metric: "4.2 GB", status: .warning),
+                    .init(id: "ev-lock", title: "Reason", subtitle: "Local build process active", metric: "Avoided conflict", status: .warning)
+                ],
+                skipReason: "Skipped to avoid file conflicts while a local build was running.",
+                createdAtLabel: "Today 07:15",
+                simulatedReplySummary: "Confirmed the build finished and cleared 4.2 GB of cache.",
+                simulatedReplyBadge: "Cleaned"
+            )
+        }
+        return CatchUpCard(
             id: "card-skipped-cache",
             sourceLabel: "자동 정리",
             agentID: "agent-ops",
@@ -74,7 +115,36 @@ enum CatchUpSampleData {
     }
 
     static func twoOptionReplyCard() -> CatchUpCard {
-        CatchUpCard(
+        if AppStrings.isEnglish() {
+            return CatchUpCard(
+                id: "card-reply-release",
+                sourceLabel: "Release helper",
+                agentID: "agent-release",
+                title: "Upload the test build now?",
+                summary: "6 changes passed verification. Choose when to upload to TestFlight.",
+                status: .needsReply,
+                headlineMetric: "6 verified",
+                headlineBadge: "Ready to upload",
+                headlineBadgeStatus: .pending,
+                evidence: [
+                    .init(id: "ev-sign", title: "Signing & bundle check", subtitle: "Waiting for pre-upload confirmation", metric: "Pending", status: .pending),
+                    .init(id: "ev-notes", title: "Release notes draft", subtitle: "6 changes summarized", metric: "Review needed", status: .warning),
+                    .init(id: "ev-testers", title: "Testers", subtitle: "Internal testing group", metric: "2 people", status: .neutral)
+                ],
+                question: CatchUpQuestion(
+                    prompt: "Upload right now, or schedule for tomorrow morning?",
+                    options: [
+                        .init(id: "opt-now", ordinal: 1, label: "Upload now", detail: "Send the verified build to TestFlight right away.", recommended: true, recommendationPercent: 86),
+                        .init(id: "opt-tomorrow", ordinal: 2, label: "Tomorrow at 9:00", detail: "Schedule the upload for tomorrow morning.", recommended: false, recommendationPercent: 14)
+                    ],
+                    multiple: false
+                ),
+                createdAtLabel: "Today 08:20",
+                simulatedReplySummary: "Started uploading to TestFlight. I’ll let you know once it’s done.",
+                simulatedReplyBadge: "Uploading"
+            )
+        }
+        return CatchUpCard(
             id: "card-reply-release",
             sourceLabel: "배포 도우미",
             agentID: "agent-release",
@@ -104,7 +174,36 @@ enum CatchUpSampleData {
     }
 
     static func threeOptionReplyCard() -> CatchUpCard {
-        CatchUpCard(
+        if AppStrings.isEnglish() {
+            return CatchUpCard(
+                id: "card-reply-shopping",
+                sourceLabel: "Schedule assistant",
+                agentID: "agent-family",
+                title: "Where should I save the weekend packing list?",
+                summary: "Organized 8 items for the trip. Choose where to share the list.",
+                status: .needsReply,
+                headlineMetric: "8 items",
+                headlineBadge: "Needs reply",
+                headlineBadgeStatus: .pending,
+                evidence: [
+                    .init(id: "ev-food", title: "Food & drinks", subtitle: "Groceries, produce, bottled water", metric: "5 items", status: .pending),
+                    .init(id: "ev-gear", title: "Camp supplies", subtitle: "Firewood, fuel canisters, paper cups", metric: "3 items", status: .pending)
+                ],
+                question: CatchUpQuestion(
+                    prompt: "Where should I save this list?",
+                    options: [
+                        .init(id: "opt-note", ordinal: 1, label: "Add to shared note", detail: "Add as a checklist in the shared note.", recommended: true, recommendationPercent: 74),
+                        .init(id: "opt-reminder", ordinal: 2, label: "Save to Reminders", detail: "Save with a Friday afternoon reminder.", recommended: false, recommendationPercent: 19),
+                        .init(id: "opt-chat", ordinal: 3, label: "Keep in chat only", detail: "Leave it in chat without writing to another app.", recommended: false, recommendationPercent: 7)
+                    ],
+                    multiple: false
+                ),
+                createdAtLabel: "Today 08:55",
+                simulatedReplySummary: "Added all 8 items to the shared note.",
+                simulatedReplyBadge: "Saved"
+            )
+        }
+        return CatchUpCard(
             id: "card-reply-shopping",
             sourceLabel: "일정 비서",
             agentID: "agent-family",
@@ -134,7 +233,32 @@ enum CatchUpSampleData {
     }
 
     static func multiSelectReplyCard() -> CatchUpCard {
-        CatchUpCard(
+        if AppStrings.isEnglish() {
+            return CatchUpCard(
+                id: "card-reply-multi",
+                sourceLabel: "Cleanup helper",
+                agentID: "agent-multi",
+                title: "Choose items to clean up automatically",
+                summary: "Found 3 old temporary groups. Pick the ones you want to remove.",
+                status: .needsReply,
+                headlineMetric: "3 groups",
+                headlineBadge: "Multiple choice",
+                headlineBadgeStatus: .pending,
+                question: CatchUpQuestion(
+                    prompt: "Select every item you want to clean up.",
+                    options: [
+                        .init(id: "m1", ordinal: 1, label: "Old logs", recommended: true),
+                        .init(id: "m2", ordinal: 2, label: "Temp screenshots", recommended: true),
+                        .init(id: "m3", ordinal: 3, label: "Downloaded archives", recommended: false)
+                    ],
+                    multiple: true
+                ),
+                createdAtLabel: "Today 09:05",
+                simulatedReplySummary: "Cleaned up the selected items.",
+                simulatedReplyBadge: "Cleaned"
+            )
+        }
+        return CatchUpCard(
             id: "card-reply-multi",
             sourceLabel: "정리 도우미",
             agentID: "agent-multi",
@@ -160,7 +284,31 @@ enum CatchUpSampleData {
     }
 
     static func percentOnlyRecommendedReplyCard() -> CatchUpCard {
-        CatchUpCard(
+        if AppStrings.isEnglish() {
+            return CatchUpCard(
+                id: "card-reply-pct-only",
+                sourceLabel: "Performance",
+                agentID: "agent-perf",
+                title: "Adjust the background sync interval?",
+                summary: "The option with better battery savings has the higher score.",
+                status: .needsReply,
+                headlineMetric: "2 options",
+                headlineBadge: "Needs review",
+                headlineBadgeStatus: .pending,
+                question: CatchUpQuestion(
+                    prompt: "Choose a sync interval.",
+                    options: [
+                        .init(id: "p1", ordinal: 1, label: "Every 15 min", recommended: false, recommendationPercent: 78),
+                        .init(id: "p2", ordinal: 2, label: "Every 5 min", recommended: false, recommendationPercent: 22)
+                    ],
+                    multiple: false
+                ),
+                createdAtLabel: "Today 09:08",
+                simulatedReplySummary: "Updated the sync interval.",
+                simulatedReplyBadge: "Applied"
+            )
+        }
+        return CatchUpCard(
             id: "card-reply-pct-only",
             sourceLabel: "성능 분석",
             agentID: "agent-perf",
@@ -185,7 +333,29 @@ enum CatchUpSampleData {
     }
 
     static func tiedPercentReplyCard() -> CatchUpCard {
-        CatchUpCard(
+        if AppStrings.isEnglish() {
+            return CatchUpCard(
+                id: "card-reply-tied",
+                sourceLabel: "Schedule assistant",
+                agentID: "agent-tie",
+                title: "Which meeting time works better?",
+                summary: "Both time slots have the same score.",
+                status: .needsReply,
+                headlineMetric: "Tied",
+                headlineBadge: "Choose manually",
+                headlineBadgeStatus: .neutral,
+                question: CatchUpQuestion(
+                    prompt: "Choose a time slot.",
+                    options: [
+                        .init(id: "t1", ordinal: 1, label: "2:00 PM", recommended: false, recommendationPercent: 50),
+                        .init(id: "t2", ordinal: 2, label: "4:00 PM", recommended: false, recommendationPercent: 50)
+                    ],
+                    multiple: false
+                ),
+                createdAtLabel: "Today 09:09"
+            )
+        }
+        return CatchUpCard(
             id: "card-reply-tied",
             sourceLabel: "일정 비서",
             agentID: "agent-tie",
@@ -208,7 +378,31 @@ enum CatchUpSampleData {
     }
 
     static func unrecommendedReplyCard() -> CatchUpCard {
-        CatchUpCard(
+        if AppStrings.isEnglish() {
+            return CatchUpCard(
+                id: "card-reply-norec",
+                sourceLabel: "Schedule assistant",
+                agentID: "agent-neutral",
+                title: "Where should I book lunch?",
+                summary: "Both spots are open. Pick the one you prefer.",
+                status: .needsReply,
+                headlineMetric: "2 available",
+                headlineBadge: "Choose manually",
+                headlineBadgeStatus: .neutral,
+                question: CatchUpQuestion(
+                    prompt: "Which restaurant should I book?",
+                    options: [
+                        .init(id: "u1", ordinal: 1, label: "Bistro A", recommended: false),
+                        .init(id: "u2", ordinal: 2, label: "Pasta B", recommended: false)
+                    ],
+                    multiple: false
+                ),
+                createdAtLabel: "Today 09:10",
+                simulatedReplySummary: "Requested a reservation at the restaurant you chose.",
+                simulatedReplyBadge: "Requested"
+            )
+        }
+        return CatchUpCard(
             id: "card-reply-norec",
             sourceLabel: "일정 비서",
             agentID: "agent-neutral",
@@ -250,21 +444,25 @@ enum CatchUpSampleData {
     }
 
     static func afterReplyDemoEngine() -> CatchUpDeckEngine {
+        let english = AppStrings.isEnglish()
         var card = twoOptionReplyCard()
-        let summary = "TestFlight 업로드를 시작했습니다. 완료되면 다시 알려 드립니다."
-        card.replyPhase = .delivered(replyText: "지금 올리기", resultSummary: summary, keepsDecisionOpen: false)
+        let replyChoice = english ? "Upload now" : "지금 올리기"
+        let summary = card.simulatedReplySummary ?? (english
+            ? "Started uploading to TestFlight. I’ll let you know once it’s done."
+            : "TestFlight 업로드를 시작했습니다. 완료되면 다시 알려 드립니다.")
+        card.replyPhase = .delivered(replyText: replyChoice, resultSummary: summary, keepsDecisionOpen: false)
         card.exchanges = [
-            CatchUpExchange(id: "demo-ex-1", userText: "지금 올리기", agentReply: summary, isSending: false, failureReason: nil, keepsDecisionOpen: false)
+            CatchUpExchange(id: "demo-ex-1", userText: replyChoice, agentReply: summary, isSending: false, failureReason: nil, keepsDecisionOpen: false)
         ]
         card.status = .completed
         card.triage = .answered
-        card.headlineBadge = "전송 시작"
+        card.headlineBadge = card.simulatedReplyBadge ?? (english ? "Uploading" : "전송 시작")
         card.headlineBadgeStatus = .done
         card.evidence = card.evidence.map { item in
             var copy = item
             if copy.status == .pending || copy.status == .warning {
                 copy.status = .done
-                copy.metric = "완료"
+                copy.metric = AppStrings.text("catchUpEvidenceDone", defaultValue: "완료")
             }
             return copy
         }
@@ -272,6 +470,44 @@ enum CatchUpSampleData {
         engine.activeOrder = [card.id, threeOptionReplyCard().id]
         engine.passTotal = 2
         return engine
+    }
+
+    static func demoOpinionReplySummary(for card: CatchUpCard?, text: String) -> String {
+        guard let card else {
+            return AppStrings.text(
+                "catchUpDemoOpinionFallback",
+                defaultValue: "의견을 확인했습니다. 반영해서 이어서 정리하겠습니다."
+            )
+        }
+        if card.status == .needsReply {
+            let lower = text.lowercased()
+            if text.contains("노트") || text.contains("정리") || lower.contains("notes") || lower.contains("summary") {
+                return AppStrings.text(
+                    "catchUpDemoReleaseNotesReply",
+                    defaultValue: "릴리스 노트를 6건 요약으로 정리했습니다."
+                )
+            }
+            return AppStrings.text("catchUpDemoOpinionApplied", defaultValue: "남겨 주신 의견을 반영했습니다.")
+        }
+        return card.simulatedReplySummary
+            ?? AppStrings.text("catchUpDemoRequestPrepared", defaultValue: "요청한 내용을 정리해 두었습니다.")
+    }
+
+    static func demoVoicePartials() -> [String] {
+        if AppStrings.isEnglish() {
+            return [
+                "Summarize",
+                "Summarize the release",
+                "Summarize the release notes",
+                "Summarize the release notes first"
+            ]
+        }
+        return [
+            "릴리스",
+            "릴리스 노트",
+            "릴리스 노트 먼저",
+            "릴리스 노트 먼저 정리해 줘"
+        ]
     }
 }
 #endif

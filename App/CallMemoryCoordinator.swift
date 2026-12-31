@@ -147,7 +147,7 @@ extension CallRuntime {
 
     func showMemoryNotice(topic: String) {
         memoryNoticeTask?.cancel()
-        let notice = "기억했어요 · \(topic)"
+        let notice = AppStrings.format("memorySavedNoticeFormat", defaultValue: "기억했어요 · %@", topic)
         memoryNotice = notice
         showTransientLiveActivityNotice(notice)
         let duration = memoryNoticeDuration
@@ -170,15 +170,23 @@ extension CallRuntime {
     func rememberMemory(topic: String, content: String) async -> String? {
         let cleanTopic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalTopic = cleanTopic.isEmpty ? "통화 기억" : cleanTopic
-        guard !cleanContent.isEmpty else { return "기억할 내용이 비어 있습니다." }
+        let finalTopic = cleanTopic.isEmpty
+            ? AppStrings.text("memoryDefaultTopic", defaultValue: "통화 기억")
+            : cleanTopic
+        guard !cleanContent.isEmpty else {
+            return AppStrings.text("memoryErrorEmpty", defaultValue: "기억할 내용이 비어 있습니다.")
+        }
         guard !MementoClient.containsSensitiveData(finalTopic + "\n" + cleanContent) else {
-            return "민감 정보는 저장할 수 없습니다."
+            return AppStrings.text("memoryErrorSensitive", defaultValue: "민감 정보는 저장할 수 없습니다.")
         }
         let contentKey = Self.normalizedMemoryText(cleanContent)
-        guard !contentKey.isEmpty else { return "기억할 내용이 비어 있습니다." }
+        guard !contentKey.isEmpty else {
+            return AppStrings.text("memoryErrorEmpty", defaultValue: "기억할 내용이 비어 있습니다.")
+        }
         let note = MementoNote(type: .fact, topic: finalTopic, content: cleanContent)
-        guard !note.tooLong else { return "기억 내용이 너무 깁니다." }
+        guard !note.tooLong else {
+            return AppStrings.text("memoryErrorTooLong", defaultValue: "기억 내용이 너무 깁니다.")
+        }
         let dedupKey = Self.normalizedMemoryKey(topic: finalTopic, content: cleanContent)
         let expectedConnectionID = connectionID
         if let inFlight = inFlightAutoRemember[dedupKey] {
@@ -199,16 +207,18 @@ extension CallRuntime {
             }
             return nil
         } catch MementoError.sensitiveContent {
-            return "민감 정보는 저장할 수 없습니다."
+            return AppStrings.text("memoryErrorSensitive", defaultValue: "민감 정보는 저장할 수 없습니다.")
         } catch {
-            return "기억을 저장하지 못했습니다."
+            return AppStrings.text("memoryErrorSaveFailed", defaultValue: "기억을 저장하지 못했습니다.")
         }
     }
 
     func rememberMemoryAuto(topic: String, content: String) -> Bool {
         let cleanTopic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalTopic = cleanTopic.isEmpty ? "통화 기억" : cleanTopic
+        let finalTopic = cleanTopic.isEmpty
+            ? AppStrings.text("memoryDefaultTopic", defaultValue: "통화 기억")
+            : cleanTopic
         guard !cleanContent.isEmpty else { return false }
         guard !MementoClient.containsSensitiveData(finalTopic + "\n" + cleanContent) else {
             return false

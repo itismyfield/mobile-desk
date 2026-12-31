@@ -17,11 +17,11 @@ enum CatchUpCardCheck {
 
         let allStatuses = AgentTaskStatus.allCases
         try check(allStatuses == [.inProgress, .needsReply, .stalled, .completed, .failed, .skipped], "unified task statuses")
-        try check(AgentTaskStatus.inProgress.koreanLabel == "진행 중", "inProgress label")
-        try check(AgentTaskStatus.needsReply.koreanLabel == "답이 필요함", "needsReply label")
-        try check(AgentTaskStatus.completed.koreanLabel == "끝남", "completed label")
-        try check(AgentTaskStatus.failed.koreanLabel == "실패", "failed label")
-        try check(AgentTaskStatus.skipped.koreanLabel == "건너뜀", "skipped label")
+        try check(AgentTaskStatus.inProgress.localizedLabel == "진행 중", "inProgress label")
+        try check(AgentTaskStatus.needsReply.localizedLabel == "답이 필요함", "needsReply label")
+        try check(AgentTaskStatus.completed.localizedLabel == "끝남", "completed label")
+        try check(AgentTaskStatus.failed.localizedLabel == "실패", "failed label")
+        try check(AgentTaskStatus.skipped.localizedLabel == "건너뜀", "skipped label")
         let stalled = CatchUpItem(
             id: "routine:stalled", kind: .stalled, agentID: "alpha", title: "Sync", summary: "",
             createdAt: "", evidence: [], options: [], multiple: false, decisionRequestID: nil,
@@ -1042,6 +1042,61 @@ enum CatchUpCardCheck {
         try check(delayedStore.engine.cards.isEmpty && !delayedStore.isDeckPresented, "disconnect closes the deck even during refresh")
         try check(!delayedStore.showsBundleBanner && !delayedStore.isRefreshingFromBridge, "disconnect clears the feed and warnings")
         try check(await delayedClient.cachedSnapshot().catchUp == nil, "late response cannot restore a disconnected feed")
+
+        let prevLang = UserDefaults.standard.object(forKey: "language")
+        defer {
+            if let prevLang {
+                UserDefaults.standard.set(prevLang, forKey: "language")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "language")
+            }
+        }
+        UserDefaults.standard.set("en", forKey: "language")
+        let englishDeck = CatchUpSampleData.defaultDeck()
+        try check(englishDeck.count == 4, "english sample deck has 4 cards")
+        try check(englishDeck.allSatisfy { card in
+            card.title.unicodeScalars.allSatisfy { !(0xAC00...0xD7A3).contains($0.value) }
+                && card.summary.unicodeScalars.allSatisfy { !(0xAC00...0xD7A3).contains($0.value) }
+        }, "english sample cards contain no Hangul")
+        UserDefaults.standard.set("ko", forKey: "language")
+        let koreanDeck = CatchUpSampleData.defaultDeck()
+        try check(koreanDeck[0].title.contains("테스트 빌드"), "korean sample cards stay Korean")
+
+        let lprojBundleDir = fixTempDir.appendingPathComponent("TestL10n.bundle", isDirectory: true)
+        let enDir = lprojBundleDir.appendingPathComponent("en.lproj", isDirectory: true)
+        let koDir = lprojBundleDir.appendingPathComponent("ko.lproj", isDirectory: true)
+        try FileManager.default.createDirectory(at: enDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: koDir, withIntermediateDirectories: true)
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        try FileManager.default.copyItem(
+            at: cwd.appendingPathComponent("App/en.lproj/Localizable.strings"),
+            to: enDir.appendingPathComponent("Localizable.strings")
+        )
+        try FileManager.default.copyItem(
+            at: cwd.appendingPathComponent("App/ko.lproj/Localizable.strings"),
+            to: koDir.appendingPathComponent("Localizable.strings")
+        )
+        guard let testBundle = Bundle(url: lprojBundleDir) else {
+            throw Failure("failed to create test lproj bundle")
+        }
+        UserDefaults.standard.set("en", forKey: "language")
+        try check(
+            AppStrings.text("catchUpStatusNeedsReply", defaultValue: "답이 필요함", bundle: testBundle) == "Needs reply",
+            "AppStrings resolves English translation from en.lproj"
+        )
+        try check(
+            AppStrings.format("catchUpTimeMonthDayFormat", defaultValue: "%1$lld월 %2$lld일 %3$@:%4$@", bundle: testBundle, Int64(12), Int64(31), "09", "30") == "12/31 09:30",
+            "AppStrings formats positional English specifiers"
+        )
+        try check(
+            AppStrings.format("catchUpRecommendedPercentFormat", defaultValue: "추천 %lld%%", bundle: testBundle, Int64(86)) == "Recommended 86%",
+            "AppStrings formats escaped percent sign"
+        )
+        UserDefaults.standard.set("ko", forKey: "language")
+        try check(
+            AppStrings.format("catchUpTimeMonthDayFormat", defaultValue: "%1$lld월 %2$lld일 %3$@:%4$@", bundle: testBundle, Int64(12), Int64(31), "09", "30") == "12월 31일 09:30",
+            "AppStrings resolves Korean translation from ko.lproj"
+        )
 
         return checks
     }

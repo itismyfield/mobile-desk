@@ -71,7 +71,7 @@ def validate_spec(path=SPEC):
         "control.enroll",
         "_remotepairing-pairable-host._tcp", "_remotepairing._tcp",
         "TunnelProtocol.swift", "ControlLiveActivity.swift",
-        "CellularControlStart.swift", "CallAppIntents.swift",
+        "AppStrings.swift", "CellularControlStart.swift", "CallAppIntents.swift",
         "RouteLab.a", "RouteLab.h", WEBRTC, "Linkage.yml",
         CONTROL_LIB, CONTROL_HEADER,
     }

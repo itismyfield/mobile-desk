@@ -1,8 +1,298 @@
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 from subprocess import DEVNULL, PIPE, STDOUT, CalledProcessError, run
+
+
+def parse_strings_file(path):
+    text = path.read_text(encoding="utf-8")
+    entries = {}
+    duplicates = []
+    pos = 0
+    n = len(text)
+    string_re = re.compile(r'"((?:[^"\\]|\\.)*)"')
+    while pos < n:
+        while pos < n and text[pos].isspace():
+            pos += 1
+        if pos >= n:
+            break
+        if text.startswith("/*", pos):
+            end = text.find("*/", pos + 2)
+            if end == -1:
+                raise ValueError(f"{path}: unterminated block comment")
+            pos = end + 2
+            continue
+        if text.startswith("//", pos):
+            end = text.find("\n", pos + 2)
+            pos = n if end == -1 else end + 1
+            continue
+        key_match = string_re.match(text, pos)
+        if not key_match:
+            line = text.count("\n", 0, pos) + 1
+            raise ValueError(f"{path}:{line}: expected string key")
+        key = key_match.group(1)
+        pos = key_match.end()
+        while pos < n and text[pos].isspace():
+            pos += 1
+        if pos >= n or text[pos] != "=":
+            line = text.count("\n", 0, pos) + 1
+            raise ValueError(f"{path}:{line}: expected '=' after key {key!r}")
+        pos += 1
+        while pos < n and text[pos].isspace():
+            pos += 1
+        val_match = string_re.match(text, pos)
+        if not val_match:
+            line = text.count("\n", 0, pos) + 1
+            raise ValueError(f"{path}:{line}: expected string value for key {key!r}")
+        val = val_match.group(1)
+        pos = val_match.end()
+        while pos < n and text[pos].isspace():
+            pos += 1
+        if pos >= n or text[pos] != ";":
+            line = text.count("\n", 0, pos) + 1
+            raise ValueError(f"{path}:{line}: expected ';' after value for key {key!r}")
+        pos += 1
+        if key in entries:
+            duplicates.append(key)
+        entries[key] = val
+    return entries, duplicates
+
+
+def extract_format_specifiers(value):
+    spec_re = re.compile(r'%(?:%|(\d+)\$)?([+\-#0 ]*\d*(?:\.\d+)?(?:ll|l|hh|h|z|t|j)?[@dDuUxXoOfeEgGcCsSpaf])')
+    positional = {}
+    sequential = []
+    pos = 0
+    while pos < len(value):
+        if value[pos] != "%":
+            pos += 1
+            continue
+        if pos + 1 < len(value) and value[pos + 1] == "%":
+            pos += 2
+            continue
+        match = spec_re.match(value, pos)
+        if not match:
+            pos += 1
+            continue
+        idx_str, spec = match.groups()
+        if idx_str is not None:
+            positional[int(idx_str)] = spec
+        else:
+            sequential.append(spec)
+        pos = match.end()
+    if positional:
+        return [positional[k] for k in sorted(positional)]
+    return sequential
+
+
+def strip_pure_debug_blocks(text):
+    kept = []
+    stack = []
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if stripped.startswith("#if "):
+            cond = stripped[4:].split("//", 1)[0].strip()
+            stack.append(cond == "DEBUG")
+            continue
+        if stripped.startswith("#else") or stripped.startswith("#elseif "):
+            if stack:
+                stack[-1] = False
+            continue
+        if stripped.startswith("#endif"):
+            if stack:
+                stack.pop()
+            continue
+        if not any(stack):
+            kept.append((line_no, line))
+    return kept
+
+
+def strip_default_value_blocks(text, file_rel):
+    cleaned = re.sub(r'defaultValue:\s*"(?:[^"\\]|\\.)*"', 'defaultValue: ""', text, flags=re.DOTALL)
+    if file_rel != "App/CallAppIntents.swift":
+        return cleaned
+    out_lines = []
+    in_default_helper = False
+    depth = 0
+    for line in cleaned.splitlines():
+        if not in_default_helper and (
+            "private static func defaultText(" in line or "private var defaultMessage: String {" in line
+        ):
+            in_default_helper = True
+            depth = line.count("{") - line.count("}")
+            out_lines.append("")
+            if depth <= 0:
+                in_default_helper = False
+            continue
+        if in_default_helper:
+            depth += line.count("{") - line.count("}")
+            out_lines.append("")
+            if depth <= 0:
+                in_default_helper = False
+            continue
+        out_lines.append(line)
+    return "\n".join(out_lines)
+
+
+def localization_check():
+    ko_path = Path("App/ko.lproj/Localizable.strings")
+    en_path = Path("App/en.lproj/Localizable.strings")
+    if sys.platform == "darwin":
+        for path in (ko_path, en_path, Path("App/ko.lproj/InfoPlist.strings"), Path("App/en.lproj/InfoPlist.strings")):
+            if path.is_file():
+                check("plutil", "-lint", str(path), output=PIPE)
+
+    ko_entries, ko_dups = parse_strings_file(ko_path)
+    en_entries, en_dups = parse_strings_file(en_path)
+    errors = []
+    if ko_dups:
+        errors.append(f"{ko_path}: duplicate keys: {sorted(set(ko_dups))[:10]}")
+    if en_dups:
+        errors.append(f"{en_path}: duplicate keys: {sorted(set(en_dups))[:10]}")
+
+    ko_keys = set(ko_entries)
+    en_keys = set(en_entries)
+    only_ko = sorted(ko_keys - en_keys)
+    only_en = sorted(en_keys - ko_keys)
+    if only_ko:
+        errors.append(f"Keys only in {ko_path}: {only_ko[:10]}")
+    if only_en:
+        errors.append(f"Keys only in {en_path}: {only_en[:10]}")
+
+    hangul_re = re.compile(r"[가-힣]")
+    for key, val in en_entries.items():
+        if not val.strip():
+            errors.append(f"{en_path}: empty value for key {key!r}")
+        if hangul_re.search(val):
+            errors.append(f"{en_path}: Hangul found in English value for key {key!r}")
+    for key, val in ko_entries.items():
+        if not val.strip():
+            errors.append(f"{ko_path}: empty value for key {key!r}")
+    for key in sorted(ko_keys & en_keys):
+        ko_specs = extract_format_specifiers(ko_entries[key])
+        en_specs = extract_format_specifiers(en_entries[key])
+        if ko_specs != en_specs:
+            errors.append(f"Format specifier mismatch for {key!r}: ko={ko_specs} en={en_specs}")
+
+    key_ref_patterns = (
+        re.compile(r'AppStrings\.(?:text|format)\(\s*"([^"]+)"'),
+        re.compile(r'String\(\s*localized:\s*"([^"]+)"'),
+        re.compile(r'LocalizedStringResource\(\s*"([^"]+)"'),
+    )
+    swift_files = sorted(
+        list(Path("App").glob("*.swift"))
+        + list(Path("Widgets").glob("*.swift"))
+        + list(Path("ShareExtension").glob("*.swift"))
+    )
+    for swift_file in swift_files:
+        content = swift_file.read_text(encoding="utf-8")
+        for pat in key_ref_patterns:
+            for match in pat.finditer(content):
+                key = match.group(1)
+                if r"\(" in key:
+                    continue
+                if key not in ko_keys or key not in en_keys:
+                    errors.append(f"{swift_file}: localization key {key!r} missing from Localizable.strings")
+
+    strict_localized_files = {
+        "App/CatchUpCard.swift",
+        "App/CatchUpStore.swift",
+        "App/CatchUpDeckView.swift",
+        "App/CatchUpCardContentView.swift",
+        "App/CallAppIntents.swift",
+        "App/CellularControlStart.swift",
+        "App/CallMemoryCoordinator.swift",
+        "App/ControlLiveActivity.swift",
+        "Widgets/AgentStatusWidget.swift",
+        "Widgets/ControlLiveActivityWidget.swift",
+    }
+    strict_key_patterns = (
+        re.compile(r'\b(?:Text|Label|Button|ProgressView|TextField|accessibilityLabel)\(\s*"((?:catchUp|intent|goal|callControl|widget)[A-Za-z0-9_ ]*(?:\\\([^)]*\))?)"'),
+        re.compile(r'\?\s*"((?:catchUp|intent|goal|callControl|widget)[A-Za-z0-9_]+)"\s*:\s*"((?:catchUp|intent|goal|callControl|widget)[A-Za-z0-9_]+)"'),
+        re.compile(r'labelKey:\s*"((?:catchUp|intent|goal|callControl|widget)[A-Za-z0-9_]+)"'),
+        re.compile(r'case \.[^:]+:\s*"((?:intent)[A-Za-z0-9_]+)"'),
+        re.compile(r'LocalizedStringResource\s*=\s*"((?:intent|goal|callControl)[A-Za-z0-9_]+)"'),
+        re.compile(r'IntentDescription\(\s*"((?:intent|goal|callControl)[A-Za-z0-9_]+)"'),
+        re.compile(r'@Parameter\(\s*title:\s*"((?:intent)[A-Za-z0-9_]+)"'),
+    )
+    for rel in sorted(strict_localized_files):
+        path = Path(rel)
+        if not path.is_file():
+            continue
+        content = path.read_text(encoding="utf-8")
+        for pat in strict_key_patterns:
+            for match in pat.finditer(content):
+                for raw_key in match.groups():
+                    if not raw_key:
+                        continue
+                    normalized = re.sub(r'\\\([^)]*\)', '%lld', raw_key)
+                    if normalized not in ko_keys and re.sub(r'\\\([^)]*\)', '%@', raw_key) not in ko_keys:
+                        errors.append(f"{rel}: localization key {normalized!r} missing from Localizable.strings")
+
+    strict_line_allowlist = {
+        "App/CallMemoryCoordinator.swift": (
+            "recallResultPrefix =",
+            "recallEmptyResult =",
+            "lateMemoryPrefix =",
+            'let label = topic.isEmpty ? "기억" : topic',
+        ),
+    }
+    legacy_or_non_ui_hangul_files = {
+        "App/AgentCardGallery.swift",
+        "App/AutomationsView.swift",
+        "App/AutomationTriggerSheet.swift",
+        "App/BridgeCallSession.swift",
+        "App/CallAISelector.swift",
+        "App/CallAISelectorSheet.swift",
+        "App/CallAppShortcuts.swift",
+        "App/CallBridgeCoordinator.swift",
+        "App/CallContextLoader.swift",
+        "App/CallDiagnosticsSupport.swift",
+        "App/CallFeedbackCoordinator.swift",
+        "App/CallInstructionAssembler.swift",
+        "App/CallProfileView.swift",
+        "App/CallRuntime.swift",
+        "App/CallRuntimeTestHarness.swift",
+        "App/CallScreenShareCoordinator.swift",
+        "App/CallTestSyntheticVideo.swift",
+        "App/CallView.swift",
+        "App/CatchUpSampleData.swift",
+        "App/Chat.swift",
+        "App/ChatTimeline.swift",
+        "App/ControlConsentGuard.swift",
+        "App/ControlDeviceHarness.swift",
+        "App/ControlDeviceLabView.swift",
+        "App/ControlTargetTestView.swift",
+        "App/DictationEndpoint.swift",
+        "App/EchoBargeInFilter.swift",
+        "App/FreefallLoop.swift",
+        "App/InstalledAppResolver.swift",
+        "App/MementoView.swift",
+        "App/MobileDesk.swift",
+        "App/SkydiveCommandAdapter.swift",
+        "App/SpeechVoice.swift",
+        "App/TailscaleSettingsView.swift",
+        "App/TunnelProtocol.swift",
+    }
+
+    for swift_file in swift_files:
+        rel = swift_file.as_posix()
+        if rel in legacy_or_non_ui_hangul_files:
+            continue
+        raw_text = swift_file.read_text(encoding="utf-8")
+        cleaned_text = strip_default_value_blocks(raw_text, rel)
+        allowed_markers = strict_line_allowlist.get(rel, ())
+        for line_no, line in strip_pure_debug_blocks(cleaned_text):
+            if any(marker in line for marker in allowed_markers):
+                continue
+            if hangul_re.search(line):
+                errors.append(f"{rel}:{line_no}: hardcoded single-language Hangul text")
+
+    if errors:
+        raise SystemExit("localization check failed:\n" + "\n".join(errors[:25]))
+    print(f"localization check passed ({len(ko_keys)} keys)")
 
 
 def check(*command, output=DEVNULL):
@@ -28,7 +318,7 @@ def call_runtime_check():
         "App/LiveControlDriver.swift", "App/CallTestDiagnostics.swift", "App/CallTestSyntheticVideo.swift",
         "App/ControlEnrollment.swift", "App/ControlEnrollmentView.swift", "App/ControlDeviceHarness.swift",
         "App/LocalControlSocket.swift", "App/PinnedControlDriver.swift", "App/ControlLiveActivity.swift",
-        "App/CellularControlStart.swift", "App/CallAppIntents.swift", "App/CallIdleMonitor.swift",
+        "App/AppStrings.swift", "App/CellularControlStart.swift", "App/CallAppIntents.swift", "App/CallIdleMonitor.swift",
         "App/BridgeClient.swift", "App/BridgeCallSession.swift",
         "App/DictationEvent.swift", "App/DictationEndpoint.swift", "App/DictationBackend.swift",
         "App/CallAISelector.swift", "App/CallDiagnosticsSupport.swift", "App/CallRuntime.swift",
@@ -43,7 +333,7 @@ def call_runtime_check():
         if sys.platform == "darwin":
             check("swiftc", "-typecheck", *sdk_flags, "-target", "arm64-apple-ios17.0",
                   "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-                  "App/ControlLiveActivity.swift", "App/CellularControlStart.swift",
+                  "App/AppStrings.swift", "App/ControlLiveActivity.swift", "App/CellularControlStart.swift",
                   "App/CallAppIntents.swift", "App/SharedWidgetStore.swift",
                   "Widgets/AgentStatusWidget.swift", "Widgets/ControlLiveActivityWidget.swift", output=None)
         binary = "build/call-runtime-check" + suffix
@@ -104,6 +394,7 @@ def swift_check(debug=False):
 
 
 def portable_swift_checks():
+    localization_check()
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/AgentCardSurface.swift", "Tools/AgentCardCheck.swift", "-o", "build/agent-card-check", output=None)
     check("build/agent-card-check", output=None)
@@ -305,7 +596,7 @@ def portable_swift_checks():
     check("build/device-image-cache-check", output=PIPE)
     print("build/device-image-cache-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors", "-D", "CATCHUP_CARD_CHECK",
-          "App/BridgeClient.swift", "App/CatchUpCard.swift", "App/CatchUpSampleData.swift", "App/CatchUpStore.swift", "App/AppHaptics.swift", "App/AppMotion.swift", "Tools/CatchUpCardCheck.swift",
+          "App/AppStrings.swift", "App/BridgeClient.swift", "App/CatchUpCard.swift", "App/CatchUpSampleData.swift", "App/CatchUpStore.swift", "App/AppHaptics.swift", "App/AppMotion.swift", "Tools/CatchUpCardCheck.swift",
           "-o", "build/catchup-card-check", output=None)
     check("build/catchup-card-check", output=PIPE)
     print("build/catchup-card-check passed")

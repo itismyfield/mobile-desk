@@ -259,11 +259,10 @@ final class SkydiveCommandAdapter {
         let topic: String
         let content: String
         if parts.count == 2 {
-            let rawTopic = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
-            topic = rawTopic.isEmpty ? "통화 기억" : rawTopic
+            topic = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
             content = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
         } else {
-            topic = "통화 기억"
+            topic = ""
             content = payload.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard !content.isEmpty,

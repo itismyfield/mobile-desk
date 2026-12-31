@@ -8,14 +8,14 @@ enum AgentTaskStatus: String, Sendable, Codable, Equatable, CaseIterable {
     case failed
     case skipped
 
-    var koreanLabel: String {
+    var localizedLabel: String {
         switch self {
-        case .inProgress: "진행 중"
-        case .needsReply: "답이 필요함"
-        case .stalled: "멈춤"
-        case .completed: "끝남"
-        case .failed: "실패"
-        case .skipped: "건너뜀"
+        case .inProgress: AppStrings.text("catchUpStatusInProgress", defaultValue: "진행 중")
+        case .needsReply: AppStrings.text("catchUpStatusNeedsReply", defaultValue: "답이 필요함")
+        case .stalled: AppStrings.text("catchUpStatusStalled", defaultValue: "멈춤")
+        case .completed: AppStrings.text("catchUpStatusCompleted", defaultValue: "끝남")
+        case .failed: AppStrings.text("catchUpStatusFailed", defaultValue: "실패")
+        case .skipped: AppStrings.text("catchUpStatusSkipped", defaultValue: "건너뜀")
         }
     }
 
@@ -100,7 +100,10 @@ struct CatchUpChoiceOption: Identifiable, Sendable, Codable, Equatable {
     }
 
     var recommendationBadgeText: String {
-        recommendationPercent.map { "추천 \($0)%" } ?? "추천"
+        if let pct = recommendationPercent {
+            return AppStrings.format("catchUpRecommendedPercentFormat", defaultValue: "추천 %lld%%", Int64(pct))
+        }
+        return AppStrings.text("catchUpRecommended", defaultValue: "추천")
     }
 }
 
@@ -219,6 +222,7 @@ struct CatchUpExchange: Identifiable, Sendable, Codable, Equatable {
     var isSending: Bool
     var failureReason: String?
     var uncertainDelivery: Bool
+    var decisionClosedElsewhere: Bool
     let keepsDecisionOpen: Bool
     let submission: CatchUpSubmissionKind?
 
@@ -230,6 +234,7 @@ struct CatchUpExchange: Identifiable, Sendable, Codable, Equatable {
         isSending: Bool = false,
         failureReason: String? = nil,
         uncertainDelivery: Bool = false,
+        decisionClosedElsewhere: Bool = false,
         keepsDecisionOpen: Bool = false,
         submission: CatchUpSubmissionKind? = nil
     ) {
@@ -240,8 +245,28 @@ struct CatchUpExchange: Identifiable, Sendable, Codable, Equatable {
         self.isSending = isSending
         self.failureReason = failureReason
         self.uncertainDelivery = uncertainDelivery
+        self.decisionClosedElsewhere = decisionClosedElsewhere
         self.keepsDecisionOpen = keepsDecisionOpen
         self.submission = submission
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, idempotencyKey, userText, agentReply, isSending, failureReason,
+             uncertainDelivery, decisionClosedElsewhere, keepsDecisionOpen, submission
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        idempotencyKey = try container.decode(String.self, forKey: .idempotencyKey)
+        userText = try container.decode(String.self, forKey: .userText)
+        agentReply = try container.decodeIfPresent(String.self, forKey: .agentReply)
+        isSending = try container.decode(Bool.self, forKey: .isSending)
+        failureReason = try container.decodeIfPresent(String.self, forKey: .failureReason)
+        uncertainDelivery = try container.decode(Bool.self, forKey: .uncertainDelivery)
+        decisionClosedElsewhere = try container.decodeIfPresent(Bool.self, forKey: .decisionClosedElsewhere) ?? false
+        keepsDecisionOpen = try container.decode(Bool.self, forKey: .keepsDecisionOpen)
+        submission = try container.decodeIfPresent(CatchUpSubmissionKind.self, forKey: .submission)
     }
 }
 
@@ -344,8 +369,13 @@ enum CatchUpReplyPhase: Sendable, Codable, Equatable {
 }
 
 struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
-    static let rejectAllDeliveredSummary = "거절했다고 전했습니다. 에이전트가 다시 정리합니다"
-    static let decisionClosedElsewhereMessage = "이미 마감된 결정입니다"
+    static var rejectAllDeliveredSummary: String {
+        AppStrings.text("catchUpRejectAllDelivered", defaultValue: "거절했다고 전했습니다. 에이전트가 다시 정리합니다")
+    }
+
+    static var decisionClosedElsewhereMessage: String {
+        AppStrings.text("catchUpDecisionClosedElsewhere", defaultValue: "이미 마감된 결정입니다")
+    }
 
     let id: String
     var sourceLabel: String
@@ -451,22 +481,24 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
         switch item.kind {
         case .needsReply:
             status = .needsReply
-            badge = item.multiple ? "복수 선택" : "답변 대기"
+            badge = item.multiple
+                ? AppStrings.text("catchUpBadgeMultiSelect", defaultValue: "복수 선택")
+                : AppStrings.text("catchUpBadgeAwaitingReply", defaultValue: "답변 대기")
             badgeStatus = .pending
             evidenceStatus = .neutral
         case .completed:
             status = .completed
-            badge = "끝남"
+            badge = AppStrings.text("catchUpStatusCompleted", defaultValue: "끝남")
             badgeStatus = .done
             evidenceStatus = .done
         case .failed:
             status = .failed
-            badge = "실패"
+            badge = AppStrings.text("catchUpStatusFailed", defaultValue: "실패")
             badgeStatus = .failed
             evidenceStatus = .failed
         case .stalled, .skipped:
             status = item.kind == .stalled ? .stalled : .skipped
-            badge = status.koreanLabel
+            badge = status.localizedLabel
             badgeStatus = .warning
             evidenceStatus = .warning
         }
@@ -505,7 +537,9 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
         let trimmedSummary = item.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         let skipReason = item.kind == .skipped ? (trimmedSummary.isEmpty ? item.evidence.first : trimmedSummary) : nil
         let failureReason = item.kind == .failed ? (trimmedSummary.isEmpty ? item.evidence.first : trimmedSummary) : nil
-        let metric = (item.kind == .needsReply && !item.options.isEmpty) ? "\(item.options.count)개 선택지" : nil
+        let metric = (item.kind == .needsReply && !item.options.isEmpty)
+            ? AppStrings.format("catchUpOptionCountFormat", defaultValue: "%lld개 선택지", Int64(item.options.count))
+            : nil
 
         return CatchUpCard(
             id: item.id,
@@ -553,15 +587,22 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
         let hh = String(format: "%02d", comps.hour ?? 0)
         let mm = String(format: "%02d", comps.minute ?? 0)
         if cal.isDate(date, inSameDayAs: now) {
-            return "오늘 \(hh):\(mm)"
+            return AppStrings.format("catchUpTimeTodayFormat", defaultValue: "오늘 %@:%@", hh, mm)
         }
         if let yesterday = cal.date(byAdding: .day, value: -1, to: now),
            cal.isDate(date, inSameDayAs: yesterday) {
-            return "어제 \(hh):\(mm)"
+            return AppStrings.format("catchUpTimeYesterdayFormat", defaultValue: "어제 %@:%@", hh, mm)
         }
         let month = comps.month ?? 1
         let day = comps.day ?? 1
-        return "\(month)월 \(day)일 \(hh):\(mm)"
+        return AppStrings.format(
+            "catchUpTimeMonthDayFormat",
+            defaultValue: "%1$lld월 %2$lld일 %3$@:%4$@",
+            Int64(month),
+            Int64(day),
+            hh,
+            mm
+        )
     }
 
     var hasConversationContent: Bool {
@@ -580,6 +621,10 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
             return nil
         }
         if last.submission == submission {
+            return last
+        }
+        if case .rejectAllOpinion = last.submission,
+           case .rejectAllOpinion = submission {
             return last
         }
         if last.submission == nil,
@@ -645,9 +690,9 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
             case .up:
                 return CatchUpSwipeAction(
                     direction: .up,
-                    badgeTitle: "나중에 보기",
-                    badgeDetail: "답하지 않고 보류",
-                    hintLabel: "나중에",
+                    badgeTitle: AppStrings.text("catchUpActionDeferTitle", defaultValue: "나중에 보기"),
+                    badgeDetail: AppStrings.text("catchUpActionDeferDetail", defaultValue: "답하지 않고 보류"),
+                    hintLabel: AppStrings.text("catchUpActionDeferHint", defaultValue: "나중에"),
                     submission: nil,
                     triageResult: .snoozed,
                     tint: .deferNeutral
@@ -657,10 +702,12 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
                 if question.multiple {
                     let recs = question.effectiveRecommendedOptions
                     let title = recs.count == 1
-                        ? "추천대로 · \(recs[0].label)"
-                        : "추천 \(recs.count)개 선택"
+                        ? AppStrings.format("catchUpActionRecommendedSingleFormat", defaultValue: "추천대로 · %@", recs[0].label)
+                        : AppStrings.format("catchUpActionRecommendedMultiFormat", defaultValue: "추천 %lld개 선택", Int64(recs.count))
                     let detail = recs.count > 1 ? recs.map(\.label).joined(separator: ", ") : nil
-                    let hint = recs.count == 1 ? recs[0].label : "추천대로"
+                    let hint = recs.count == 1
+                        ? recs[0].label
+                        : AppStrings.text("catchUpActionRecommendedHint", defaultValue: "추천대로")
                     return CatchUpSwipeAction(
                         direction: .right,
                         badgeTitle: title,
@@ -672,10 +719,12 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
                     )
                 }
                 guard let rec = question.primaryRecommendedOption else { return nil }
-                let detail = rec.recommendationPercent.map { "추천 \($0)%" }
+                let detail = rec.recommendationPercent.map {
+                    AppStrings.format("catchUpRecommendedPercentFormat", defaultValue: "추천 %lld%%", Int64($0))
+                }
                 return CatchUpSwipeAction(
                     direction: .right,
-                    badgeTitle: "추천대로 · \(rec.label)",
+                    badgeTitle: AppStrings.format("catchUpActionRecommendedSingleFormat", defaultValue: "추천대로 · %@", rec.label),
                     badgeDetail: detail,
                     hintLabel: rec.label,
                     submission: .selection(ordinals: [rec.ordinal], labels: [rec.label]),
@@ -685,11 +734,12 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
             case .left:
                 guard question.allowsDecisionSwipe else { return nil }
                 if question.multiple {
+                    let noneLabel = AppStrings.text("catchUpActionSelectNone", defaultValue: "모두 선택 안 함")
                     return CatchUpSwipeAction(
                         direction: .left,
-                        badgeTitle: "모두 선택 안 함",
+                        badgeTitle: noneLabel,
                         badgeDetail: nil,
-                        hintLabel: "모두 선택 안 함",
+                        hintLabel: noneLabel,
                         submission: .selection(ordinals: [], labels: []),
                         triageResult: .pendingSend,
                         tint: .caution
@@ -701,7 +751,7 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
                     return CatchUpSwipeAction(
                         direction: .left,
                         badgeTitle: other.label,
-                        badgeDetail: "다른 선택지",
+                        badgeDetail: AppStrings.text("catchUpActionOtherOption", defaultValue: "다른 선택지"),
                         hintLabel: other.label,
                         submission: .selection(ordinals: [other.ordinal], labels: [other.label]),
                         triageResult: .pendingSend,
@@ -709,12 +759,13 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
                     )
                 }
                 if question.options.count >= 3 {
+                    let rejectLabel = AppStrings.text("catchUpActionRejectAll", defaultValue: "모두 거절")
                     return CatchUpSwipeAction(
                         direction: .left,
-                        badgeTitle: "모두 거절",
-                        badgeDetail: "의견만 보내고 결정은 남겨 둠",
-                        hintLabel: "모두 거절",
-                        submission: .rejectAllOpinion(text: "모두 거절"),
+                        badgeTitle: rejectLabel,
+                        badgeDetail: AppStrings.text("catchUpActionRejectAllDetail", defaultValue: "의견만 보내고 결정은 남겨 둠"),
+                        hintLabel: rejectLabel,
+                        submission: .rejectAllOpinion(text: rejectLabel),
                         triageResult: .pendingSend,
                         tint: .caution
                     )
@@ -725,21 +776,23 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
 
         switch direction {
         case .right:
+            let ackLabel = AppStrings.text("catchUpActionAcknowledge", defaultValue: "확인함")
             return CatchUpSwipeAction(
                 direction: .right,
-                badgeTitle: "확인함",
+                badgeTitle: ackLabel,
                 badgeDetail: nil,
-                hintLabel: "확인함",
+                hintLabel: ackLabel,
                 submission: nil,
                 triageResult: .acknowledged,
                 tint: .positive
             )
         case .left:
+            let deferLabel = AppStrings.text("catchUpActionDeferTitle", defaultValue: "나중에 보기")
             return CatchUpSwipeAction(
                 direction: .left,
-                badgeTitle: "나중에 보기",
+                badgeTitle: deferLabel,
                 badgeDetail: nil,
-                hintLabel: "나중에 보기",
+                hintLabel: deferLabel,
                 submission: nil,
                 triageResult: .snoozed,
                 tint: .caution
@@ -784,23 +837,23 @@ struct CatchUpDeckSummary: Sendable, Equatable {
 
     var headlineText: String {
         if isAllClear {
-            return "모두 확인했습니다"
+            return AppStrings.text("catchUpSummaryAllClear", defaultValue: "모두 확인했습니다")
         }
         var parts: [String] = []
         if arrivedAgentReplyCount > 0 {
-            parts.append("새 답 \(arrivedAgentReplyCount)개")
+            parts.append(AppStrings.format("catchUpCountNewReplyFormat", defaultValue: "새 답 %lld개", Int64(arrivedAgentReplyCount)))
         }
         if awaitingAgentReplyCount > 0 {
-            parts.append("답 기다리는 중 \(awaitingAgentReplyCount)개")
+            parts.append(AppStrings.format("catchUpCountAwaitingFormat", defaultValue: "답 기다리는 중 %lld개", Int64(awaitingAgentReplyCount)))
         }
         if snoozedCount > 0 {
-            parts.append("나중에 볼 것 \(snoozedCount)개")
+            parts.append(AppStrings.format("catchUpCountSnoozedFormat", defaultValue: "나중에 볼 것 %lld개", Int64(snoozedCount)))
         }
         if unansweredReplyCount > 0 {
-            parts.append("답할 것 \(unansweredReplyCount)개")
+            parts.append(AppStrings.format("catchUpCountUnansweredFormat", defaultValue: "답할 것 %lld개", Int64(unansweredReplyCount)))
         }
         if parts.isEmpty {
-            return "남은 소식 \(totalRemainingCount)개"
+            return AppStrings.format("catchUpCountRemainingFormat", defaultValue: "남은 소식 %lld개", Int64(totalRemainingCount))
         }
         return parts.joined(separator: " · ")
     }
@@ -940,7 +993,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         }
         let untouched = cards.filter { $0.triage == .unread && !$0.suppressedDecisionLocally }.count
         if untouched > 0 {
-            return "자리를 비운 동안 · 소식 \(unseenCount)개"
+            return AppStrings.format("catchUpBundleHeadlineFormat", defaultValue: "자리를 비운 동안 · 소식 %lld개", Int64(unseenCount))
         }
         return summary.headlineText
     }
@@ -954,12 +1007,24 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         let stalledCount = remainingCards.filter { $0.status == .stalled && $0.triage != .agentReplyArrived }.count
         let skippedCount = remainingCards.filter { $0.status == .skipped && $0.triage != .agentReplyArrived }.count
         var parts: [String] = []
-        if arrivedCount > 0 { parts.append("새 답 \(arrivedCount)개") }
-        if awaitingCount > 0 { parts.append("답 기다리는 중 \(awaitingCount)개") }
-        if replyCount > 0 { parts.append("답할 것 \(replyCount)개") }
-        if doneCount > 0 { parts.append("끝낸 것 \(doneCount)개") }
-        if stalledCount > 0 { parts.append("멈춤 \(stalledCount)개") }
-        if skippedCount > 0 { parts.append("건너뛴 것 \(skippedCount)개") }
+        if arrivedCount > 0 {
+            parts.append(AppStrings.format("catchUpCountNewReplyFormat", defaultValue: "새 답 %lld개", Int64(arrivedCount)))
+        }
+        if awaitingCount > 0 {
+            parts.append(AppStrings.format("catchUpCountAwaitingFormat", defaultValue: "답 기다리는 중 %lld개", Int64(awaitingCount)))
+        }
+        if replyCount > 0 {
+            parts.append(AppStrings.format("catchUpCountUnansweredFormat", defaultValue: "답할 것 %lld개", Int64(replyCount)))
+        }
+        if doneCount > 0 {
+            parts.append(AppStrings.format("catchUpCountDoneFormat", defaultValue: "끝낸 것 %lld개", Int64(doneCount)))
+        }
+        if stalledCount > 0 {
+            parts.append(AppStrings.format("catchUpCountStalledFormat", defaultValue: "멈춤 %lld개", Int64(stalledCount)))
+        }
+        if skippedCount > 0 {
+            parts.append(AppStrings.format("catchUpCountSkippedFormat", defaultValue: "건너뛴 것 %lld개", Int64(skippedCount)))
+        }
         if parts.isEmpty {
             return remainingCards.first?.title ?? ""
         }
@@ -1188,7 +1253,9 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         let keepsOpen: Bool
         switch submission {
         case .selection(_, let labels):
-            userText = labels.isEmpty ? "모두 선택 안 함" : labels.joined(separator: ", ")
+            userText = labels.isEmpty
+                ? AppStrings.text("catchUpActionSelectNone", defaultValue: "모두 선택 안 함")
+                : labels.joined(separator: ", ")
             keepsOpen = false
         case .rejectAllOpinion(let text):
             userText = text
@@ -1197,7 +1264,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
             userText = text
             keepsOpen = true
         case .retrySkipped, .retryFailed:
-            userText = "다시 해 줘"
+            userText = AppStrings.text("catchUpRetryRequestText", defaultValue: "다시 해 줘")
             keepsOpen = false
         }
         if let uncertain = cards[cardIndex].matchingUncertainExchange(for: submission),
@@ -1264,8 +1331,12 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         }
         switch submission {
         case .selection(_, let labels):
-            let text = labels.isEmpty ? "모두 선택 안 함" : labels.joined(separator: ", ")
-            let summaryText = resultSummary ?? card.simulatedReplySummary ?? "선택을 반영했습니다."
+            let text = labels.isEmpty
+                ? AppStrings.text("catchUpActionSelectNone", defaultValue: "모두 선택 안 함")
+                : labels.joined(separator: ", ")
+            let summaryText = resultSummary
+                ?? card.simulatedReplySummary
+                ?? AppStrings.text("catchUpSelectionApplied", defaultValue: "선택을 반영했습니다.")
             card.triage = .answered
             card.status = .completed
             card.replyPhase = .delivered(replyText: text, resultSummary: summaryText, keepsDecisionOpen: false)
@@ -1329,7 +1400,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
             acknowledgedIDs.remove(card.id)
             pendingOpinions.removeValue(forKey: card.id)
         case .freeformReply(let text):
-            let summaryText = resultSummary ?? "의견을 전달했습니다."
+            let summaryText = resultSummary ?? AppStrings.text("catchUpOpinionSent", defaultValue: "의견을 전달했습니다.")
             card.replyPhase = .delivered(replyText: text, resultSummary: summaryText, keepsDecisionOpen: true)
             if let idx = resolvedExIndex {
                 card.exchanges[idx].agentReply = summaryText
@@ -1341,7 +1412,8 @@ struct CatchUpDeckEngine: Sendable, Equatable {
             card.triage = .answered
             card.status = .completed
             if let idx = resolvedExIndex {
-                card.exchanges[idx].agentReply = resultSummary ?? "다시 실행을 요청했습니다."
+                card.exchanges[idx].agentReply = resultSummary
+                    ?? AppStrings.text("catchUpRetryRequested", defaultValue: "다시 실행을 요청했습니다.")
                 card.exchanges[idx].isSending = false
                 card.exchanges[idx].failureReason = nil
                 card.exchanges[idx].uncertainDelivery = false
@@ -1637,6 +1709,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
             card.exchanges[idx].isSending = false
             card.exchanges[idx].failureReason = reason
             card.exchanges[idx].uncertainDelivery = false
+            card.exchanges[idx].decisionClosedElsewhere = true
         } else {
             switch card.replyPhase {
             case .sending(let text), .failed(let text, _), .delivered(let text, _, _):
@@ -1692,15 +1765,17 @@ struct CatchUpDeckEngine: Sendable, Equatable {
                             if let lastIdx = merged.exchanges.indices.last {
                                 merged.exchanges[lastIdx].isSending = false
                                 merged.exchanges[lastIdx].uncertainDelivery = false
+                                merged.exchanges[lastIdx].decisionClosedElsewhere = true
                                 merged.exchanges[lastIdx].agentReply = nil
                                 merged.exchanges[lastIdx].failureReason = CatchUpCard.decisionClosedElsewhereMessage
                             }
                         } else {
-                            merged.replyPhase = .delivered(replyText: text, resultSummary: "반영됨", keepsDecisionOpen: false)
+                            let applied = AppStrings.text("catchUpAppliedShort", defaultValue: "반영됨")
+                            merged.replyPhase = .delivered(replyText: text, resultSummary: applied, keepsDecisionOpen: false)
                             if let lastIdx = merged.exchanges.indices.last {
                                 merged.exchanges[lastIdx].isSending = false
                                 merged.exchanges[lastIdx].uncertainDelivery = false
-                                merged.exchanges[lastIdx].agentReply = "반영됨"
+                                merged.exchanges[lastIdx].agentReply = applied
                                 merged.exchanges[lastIdx].failureReason = nil
                             }
                         }

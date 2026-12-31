@@ -24,13 +24,27 @@ struct CatchUpDemoChoreography: Identifiable, Equatable {
 @MainActor
 @Observable
 final class CatchUpStore {
-    static let confirmedSendFailureMessage = "보내지 못했습니다."
-    static let uncertainDeliveryMessage = "전달됐는지 확인하지 못했습니다."
-    static let ownerSessionRequiredMessage = "답을 보내려면 맥에서 Discord 연결이 필요합니다."
-    static let pairingRequiredMessage = "맥 연결이 필요합니다."
-    static let decisionClosedElsewhereMessage = CatchUpCard.decisionClosedElsewhereMessage
-    static let loadErrorMessage = "새 소식을 불러오지 못했습니다"
-    static let partialErrorMessage = "일부 소식을 불러오지 못했습니다"
+    static var confirmedSendFailureMessage: String {
+        AppStrings.text("catchUpErrorSendFailed", defaultValue: "보내지 못했습니다.")
+    }
+    static var uncertainDeliveryMessage: String {
+        AppStrings.text("catchUpErrorUncertainDelivery", defaultValue: "전달됐는지 확인하지 못했습니다.")
+    }
+    static var ownerSessionRequiredMessage: String {
+        AppStrings.text("catchUpErrorOwnerSessionRequired", defaultValue: "답을 보내려면 맥에서 Discord 연결이 필요합니다.")
+    }
+    static var pairingRequiredMessage: String {
+        AppStrings.text("catchUpErrorPairingRequired", defaultValue: "맥 연결이 필요합니다.")
+    }
+    static var decisionClosedElsewhereMessage: String {
+        CatchUpCard.decisionClosedElsewhereMessage
+    }
+    static var loadErrorMessage: String {
+        AppStrings.text("catchUpErrorLoadFailed", defaultValue: "새 소식을 불러오지 못했습니다")
+    }
+    static var partialErrorMessage: String {
+        AppStrings.text("catchUpErrorPartialLoad", defaultValue: "일부 소식을 불러오지 못했습니다")
+    }
 
     private struct CardReplyTaskEntry {
         let id: UUID
@@ -395,7 +409,10 @@ final class CatchUpStore {
     func notifyBlockedSwipe() {
         haptics.swipeBlocked()
         shakeTrigger += 1
-        blockedSwipeNotice = "추천이 없는 질문은 카드 안 버튼으로 골라 주세요."
+        blockedSwipeNotice = AppStrings.text(
+            "catchUpBlockedSwipeNotice",
+            defaultValue: "추천이 없는 질문은 카드 안 버튼으로 골라 주세요."
+        )
         noticeTask?.cancel()
         noticeTask = Task {
             try? await Task.sleep(nanoseconds: 2_400_000_000)
@@ -420,7 +437,9 @@ final class CatchUpStore {
     }
 
     func submitMultipleChoices(cardID: String, options: [CatchUpChoiceOption], reduceMotion: Bool? = nil) {
-        let label = options.isEmpty ? "모두 선택 안 함" : options.map(\.label).joined(separator: ", ")
+        let label = options.isEmpty
+            ? AppStrings.text("catchUpActionSelectNone", defaultValue: "모두 선택 안 함")
+            : options.map(\.label).joined(separator: ", ")
         submitInlineDecision(
             cardID: cardID,
             replyText: label,
@@ -434,10 +453,11 @@ final class CatchUpStore {
     }
 
     func submitRejectAllOpinion(cardID: String, reduceMotion: Bool? = nil) {
+        let rejectLabel = AppStrings.text("catchUpActionRejectAll", defaultValue: "모두 거절")
         submitInlineDecision(
             cardID: cardID,
-            replyText: "모두 거절",
-            submission: .rejectAllOpinion(text: "모두 거절"),
+            replyText: rejectLabel,
+            submission: .rejectAllOpinion(text: rejectLabel),
             suppressDecisionLocally: true,
             customReplySummary: CatchUpCard.rejectAllDeliveredSummary,
             reusingIdempotencyKey: nil,
@@ -449,7 +469,7 @@ final class CatchUpStore {
     func submitRetrySkipped(cardID: String, reduceMotion: Bool? = nil) {
         submitInlineDecision(
             cardID: cardID,
-            replyText: "다시 해 줘",
+            replyText: AppStrings.text("catchUpRetryRequestText", defaultValue: "다시 해 줘"),
             submission: .retrySkipped,
             suppressDecisionLocally: false,
             customReplySummary: nil,
@@ -582,7 +602,7 @@ final class CatchUpStore {
                         self.engine.completeInlineReply(
                             cardID: cardID,
                             exchangeID: exchangeID,
-                            resultSummary: "에이전트에게 전달했습니다.",
+                            resultSummary: AppStrings.text("catchUpDeliveredToAgent", defaultValue: "에이전트에게 전달했습니다."),
                             keepsDecisionOpen: true
                         )
                     }
@@ -620,7 +640,9 @@ final class CatchUpStore {
         if let submission = lastExchange?.submission {
             switch submission {
             case .selection(let ordinals, let labels):
-                let label = labels.isEmpty ? "모두 선택 안 함" : labels.joined(separator: ", ")
+                let label = labels.isEmpty
+                    ? AppStrings.text("catchUpActionSelectNone", defaultValue: "모두 선택 안 함")
+                    : labels.joined(separator: ", ")
                 submitInlineDecision(
                     cardID: cardID,
                     replyText: label,
@@ -774,8 +796,11 @@ final class CatchUpStore {
                             self.engine.completeInlineReply(
                                 cardID: cardID,
                                 exchangeID: exchangeID,
-                                resultSummary: customReplySummary ?? "이미 반영된 내용을 확인했습니다.",
-                                updatedHeadlineBadge: suppressDecisionLocally ? "재정리 요청" : "답변 완료",
+                                resultSummary: customReplySummary
+                                    ?? AppStrings.text("catchUpAlreadyApplied", defaultValue: "이미 반영된 내용을 확인했습니다."),
+                                updatedHeadlineBadge: suppressDecisionLocally
+                                    ? AppStrings.text("catchUpBadgeReorganizeRequested", defaultValue: "재정리 요청")
+                                    : AppStrings.text("catchUpBadgeAnswered", defaultValue: "답변 완료"),
                                 keepsDecisionOpen: suppressDecisionLocally,
                                 suppressDecisionLocally: suppressDecisionLocally
                             )
@@ -813,8 +838,9 @@ final class CatchUpStore {
                             optionOrdinal: ordinals[0]
                         )
                     }
-                    deliveredSummary = customReplySummary ?? "선택을 반영했습니다."
-                    badge = "답변 완료"
+                    deliveredSummary = customReplySummary
+                        ?? AppStrings.text("catchUpSelectionApplied", defaultValue: "선택을 반영했습니다.")
+                    badge = AppStrings.text("catchUpBadgeAnswered", defaultValue: "답변 완료")
                 case .rejectAllOpinion(let text):
                     _ = try await self.bridgeClient.submitCatchUpOpinion(
                         id: targetID,
@@ -822,20 +848,24 @@ final class CatchUpStore {
                         originID: idempotencyKey
                     )
                     deliveredSummary = customReplySummary ?? CatchUpCard.rejectAllDeliveredSummary
-                    badge = "재정리 요청"
+                    badge = AppStrings.text("catchUpBadgeReorganizeRequested", defaultValue: "재정리 요청")
                 case .freeformReply(let text):
                     _ = try await self.bridgeClient.submitCatchUpOpinion(
                         id: targetID,
                         text: text,
                         originID: idempotencyKey
                     )
-                    deliveredSummary = customReplySummary ?? "의견을 전달했습니다."
-                    badge = "의견 전달"
+                    deliveredSummary = customReplySummary
+                        ?? AppStrings.text("catchUpOpinionSent", defaultValue: "의견을 전달했습니다.")
+                    badge = AppStrings.text("catchUpBadgeOpinionSent", defaultValue: "의견 전달")
                 case .retrySkipped, .retryFailed:
-                    let prompt = cardTitle.isEmpty ? "다시 실행해 주세요." : "\(cardTitle) 작업을 다시 실행해 주세요."
+                    let prompt = cardTitle.isEmpty
+                        ? AppStrings.text("catchUpRetryPromptEmpty", defaultValue: "다시 실행해 주세요.")
+                        : AppStrings.format("catchUpRetryPromptFormat", defaultValue: "%@ 작업을 다시 실행해 주세요.", cardTitle)
                     try await self.sendCardMessage(snapshotCard, text: prompt, originID: idempotencyKey)
-                    deliveredSummary = customReplySummary ?? "다시 실행을 요청했습니다."
-                    badge = "재실행 요청"
+                    deliveredSummary = customReplySummary
+                        ?? AppStrings.text("catchUpRetryRequested", defaultValue: "다시 실행을 요청했습니다.")
+                    badge = AppStrings.text("catchUpBadgeRetryRequested", defaultValue: "재실행 요청")
                 }
 
                 guard !Task.isCancelled else { return }
@@ -913,8 +943,8 @@ final class CatchUpStore {
                                 cardID: item.cardID,
                                 exchangeID: item.exchangeID,
                                 submission: item.submission,
-                                resultSummary: "이미 반영된 내용을 확인했습니다.",
-                                updatedHeadlineBadge: "답변 완료"
+                                resultSummary: AppStrings.text("catchUpAlreadyApplied", defaultValue: "이미 반영된 내용을 확인했습니다."),
+                                updatedHeadlineBadge: AppStrings.text("catchUpBadgeAnswered", defaultValue: "답변 완료")
                             )
                         } else if case .rejectAllOpinion = item.submission {
                             self.engine.confirmDispatchedDecision(
@@ -922,7 +952,7 @@ final class CatchUpStore {
                                 exchangeID: item.exchangeID,
                                 submission: item.submission,
                                 resultSummary: CatchUpCard.rejectAllDeliveredSummary,
-                                updatedHeadlineBadge: "재정리 요청"
+                                updatedHeadlineBadge: AppStrings.text("catchUpBadgeReorganizeRequested", defaultValue: "재정리 요청")
                             )
                         }
                         self.haptics.replySent()
@@ -958,8 +988,8 @@ final class CatchUpStore {
                             optionOrdinal: ordinals[0]
                         )
                     }
-                    summary = "선택을 반영했습니다."
-                    badge = "답변 완료"
+                    summary = AppStrings.text("catchUpSelectionApplied", defaultValue: "선택을 반영했습니다.")
+                    badge = AppStrings.text("catchUpBadgeAnswered", defaultValue: "답변 완료")
                 case .rejectAllOpinion(let text):
                     _ = try await self.bridgeClient.submitCatchUpOpinion(
                         id: targetID,
@@ -967,20 +997,22 @@ final class CatchUpStore {
                         originID: item.idempotencyKey
                     )
                     summary = CatchUpCard.rejectAllDeliveredSummary
-                    badge = "재정리 요청"
+                    badge = AppStrings.text("catchUpBadgeReorganizeRequested", defaultValue: "재정리 요청")
                 case .freeformReply(let text):
                     _ = try await self.bridgeClient.submitCatchUpOpinion(
                         id: targetID,
                         text: text,
                         originID: item.idempotencyKey
                     )
-                    summary = "의견을 전달했습니다."
-                    badge = "의견 전달"
+                    summary = AppStrings.text("catchUpOpinionSent", defaultValue: "의견을 전달했습니다.")
+                    badge = AppStrings.text("catchUpBadgeOpinionSent", defaultValue: "의견 전달")
                 case .retrySkipped, .retryFailed:
-                    let prompt = cardTitle.isEmpty ? "다시 실행해 주세요." : "\(cardTitle) 작업을 다시 실행해 주세요."
+                    let prompt = cardTitle.isEmpty
+                        ? AppStrings.text("catchUpRetryPromptEmpty", defaultValue: "다시 실행해 주세요.")
+                        : AppStrings.format("catchUpRetryPromptFormat", defaultValue: "%@ 작업을 다시 실행해 주세요.", cardTitle)
                     try await self.sendCardMessage(card, text: prompt, originID: item.idempotencyKey)
-                    summary = "다시 실행을 요청했습니다."
-                    badge = "재실행 요청"
+                    summary = AppStrings.text("catchUpRetryRequested", defaultValue: "다시 실행을 요청했습니다.")
+                    badge = AppStrings.text("catchUpBadgeRetryRequested", defaultValue: "재실행 요청")
                 }
 
                 guard !Task.isCancelled else { return }
@@ -1095,16 +1127,7 @@ final class CatchUpStore {
 
     #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST || CATCHUP_CARD_CHECK
     private func demoOpinionReplySummary(for cardID: String, text: String) -> String {
-        guard let card = engine.card(for: cardID) else {
-            return "의견을 확인했습니다. 반영해서 이어서 정리하겠습니다."
-        }
-        if card.status == .needsReply {
-            if text.contains("노트") || text.contains("정리") {
-                return "릴리스 노트를 6건 요약으로 정리했습니다."
-            }
-            return "남겨 주신 의견을 반영했습니다."
-        }
-        return card.simulatedReplySummary ?? "요청한 내용을 정리해 두었습니다."
+        CatchUpSampleData.demoOpinionReplySummary(for: engine.card(for: cardID), text: text)
     }
 
     private func runDemoFreeformReply(
@@ -1162,7 +1185,7 @@ final class CatchUpStore {
             if var ev = updatedEvidence,
                let warnIdx = ev.firstIndex(where: { $0.status == .warning }) {
                 ev[warnIdx].status = .done
-                ev[warnIdx].metric = "정리됨"
+                ev[warnIdx].metric = AppStrings.text("catchUpDemoOrganized", defaultValue: "정리됨")
                 updatedEvidence = ev
             }
 
@@ -1215,9 +1238,7 @@ final class CatchUpStore {
                     for idx in progressiveEvidence.indices {
                         if progressiveEvidence[idx].status == .pending || progressiveEvidence[idx].status == .warning {
                             progressiveEvidence[idx].status = .done
-                            if progressiveEvidence[idx].metric == "대기" || progressiveEvidence[idx].metric == "확인 필요" {
-                                progressiveEvidence[idx].metric = "완료"
-                            }
+                            progressiveEvidence[idx].metric = AppStrings.text("catchUpEvidenceDone", defaultValue: "완료")
                             if let cardIdx = self.engine.cards.firstIndex(where: { $0.id == cardID }) {
                                 self.applyAnimation(AppMotion.resolve(AppMotion.celebrate, reduceMotion: useReduceMotion)) {
                                     self.engine.cards[cardIdx].evidence = progressiveEvidence
@@ -1228,8 +1249,12 @@ final class CatchUpStore {
                         }
                     }
                 }
-                let summaryText = customReplySummary ?? card.simulatedReplySummary ?? "요청한 내용을 반영했습니다."
-                let badge = suppressDecisionLocally ? "재정리 요청" : (card.simulatedReplyBadge ?? "완료")
+                let summaryText = customReplySummary
+                    ?? card.simulatedReplySummary
+                    ?? AppStrings.text("catchUpDemoApplied", defaultValue: "요청한 내용을 반영했습니다.")
+                let badge = suppressDecisionLocally
+                    ? AppStrings.text("catchUpBadgeReorganizeRequested", defaultValue: "재정리 요청")
+                    : (card.simulatedReplyBadge ?? AppStrings.text("catchUpEvidenceDone", defaultValue: "완료"))
                 self.applyAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: useReduceMotion)) {
                     self.engine.completeInlineReply(
                         cardID: cardID,
@@ -1414,17 +1439,11 @@ final class CatchUpStore {
             try? await Task.sleep(nanoseconds: 500_000_000)
             guard !Task.isCancelled else { return }
 
+            #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST || CATCHUP_CARD_CHECK
             if let card = engine.currentCard {
-                await animateDemoVoiceOpinion(
-                    cardID: card.id,
-                    partials: [
-                        "릴리스",
-                        "릴리스 노트",
-                        "릴리스 노트 먼저",
-                        "릴리스 노트 먼저 정리해 줘"
-                    ]
-                )
+                await animateDemoVoiceOpinion(cardID: card.id, partials: CatchUpSampleData.demoVoicePartials())
             }
+            #endif
 
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard !Task.isCancelled else { return }

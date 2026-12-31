@@ -37,7 +37,7 @@ struct CatchUpCardContentView: View {
                         header
                         if let highlighted, let reply = clean(highlighted.agentReply) {
                             VStack(alignment: .leading, spacing: 8) {
-                                Label("새 답 도착", systemImage: "text.bubble.fill")
+                                Label("catchUpNewReplyArrived", systemImage: "text.bubble.fill")
                                     .font(CardFont.label)
                                     .foregroundStyle(.tint)
                                 markdown(reply)
@@ -102,9 +102,9 @@ struct CatchUpCardContentView: View {
 
     private var statusText: String {
         switch card.triage {
-        case .agentReplyArrived: "새 답 도착"
-        case .awaitingAgentReply: "답 기다리는 중"
-        default: card.status.koreanLabel
+        case .agentReplyArrived: AppStrings.text("catchUpNewReplyArrived", defaultValue: "새 답 도착")
+        case .awaitingAgentReply: AppStrings.text("catchUpAwaitingReply", defaultValue: "답 기다리는 중")
+        default: card.status.localizedLabel
         }
     }
 
@@ -178,12 +178,12 @@ struct CatchUpCardContentView: View {
     }
 
     private func statusIcon(_ status: EvidenceStatus) -> some View {
-        let symbol: (String, String) = switch status {
-        case .neutral: ("info.circle", "정보")
-        case .pending: ("clock", "대기 중")
-        case .warning: ("exclamationmark.triangle.fill", "주의")
-        case .done: ("checkmark.circle.fill", "완료")
-        case .failed: ("xmark.circle.fill", "실패")
+        let symbol: (String, LocalizedStringKey) = switch status {
+        case .neutral: ("info.circle", "catchUpEvidenceNeutral")
+        case .pending: ("clock", "catchUpEvidencePending")
+        case .warning: ("exclamationmark.triangle.fill", "catchUpEvidenceWarning")
+        case .done: ("checkmark.circle.fill", "catchUpEvidenceDone")
+        case .failed: ("xmark.circle.fill", "catchUpEvidenceFailed")
         }
         return Image(systemName: symbol.0)
             .foregroundStyle(status.color)
@@ -209,13 +209,16 @@ struct CatchUpCardContentView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.leading, 24)
             if exchange.isSending {
-                ProgressView("보내는 중")
+                ProgressView("catchUpSending")
             } else if let reply = clean(exchange.agentReply) {
                 if exchange.id != highlighted?.id { markdown(reply) }
             } else if exchange.uncertainDelivery || clean(exchange.failureReason) != nil {
-                notice(clean(exchange.failureReason) ?? "전송 여부를 확인할 수 없습니다.",
-                       exchange.uncertainDelivery ? .warning : .failed)
-                if clean(exchange.failureReason) != CatchUpCard.decisionClosedElsewhereMessage {
+                notice(
+                    clean(exchange.failureReason)
+                        ?? AppStrings.text("catchUpDeliveryUnconfirmed", defaultValue: "전송 여부를 확인할 수 없습니다."),
+                    exchange.uncertainDelivery ? .warning : .failed
+                )
+                if !exchange.decisionClosedElsewhere {
                     retry(callbacks.retryFailedReply)
                 }
             }
@@ -227,7 +230,7 @@ struct CatchUpCardContentView: View {
             AppHaptics.shared.tapFeedback()
             action()
         } label: {
-            Label("다시 시도", systemImage: "arrow.clockwise")
+            Label("catchUpRetry", systemImage: "arrow.clockwise")
                 .frame(minWidth: 44, minHeight: 44)
         }
         .buttonStyle(.bordered)
@@ -276,7 +279,7 @@ struct CatchUpCardContentView: View {
                         .foregroundStyle(.red)
                         .symbolEffect(.variableColor, isActive: voiceState.isListening && !reduceMotion)
                         .accessibilityHidden(true)
-                    Text(voiceState.isFinishing ? "받아쓰기 마무리 중" : "듣는 중")
+                    Text(voiceState.isFinishing ? "catchUpDictationFinishing" : "catchUpDictationListening")
                     if let partial = clean(voiceState.partialText) {
                         Text(partial).foregroundStyle(.secondary).lineLimit(2)
                     }
@@ -287,7 +290,7 @@ struct CatchUpCardContentView: View {
                 ? AnyLayout(VStackLayout(spacing: 6))
                 : AnyLayout(HStackLayout(spacing: 6))
             layout {
-                TextField("의견이나 질문 쓰기", text: Binding(
+                TextField("catchUpOpinionPlaceholder", text: Binding(
                     get: { callbacks.draftText() },
                     set: { callbacks.setDraftText($0) }
                 ), axis: .vertical)
@@ -323,7 +326,7 @@ struct CatchUpCardContentView: View {
                             .contentShape(Rectangle())
                     }
                     .disabled(voiceState.isFinishing)
-                    .accessibilityLabel(recording ? "받아쓰기 중지" : "받아쓰기 시작")
+                    .accessibilityLabel(recording ? "catchUpDictationStop" : "catchUpDictationStart")
                     .accessibilityIdentifier("catchUpVoiceButton")
 
                     Button(action: send) {
@@ -333,7 +336,7 @@ struct CatchUpCardContentView: View {
                             .contentShape(Rectangle())
                     }
                     .disabled(recording || sending || clean(callbacks.draftText()) == nil)
-                    .accessibilityLabel("보내기")
+                    .accessibilityLabel("catchUpSend")
                     .accessibilityIdentifier("catchUpSendReplyButton")
                 }
             }
@@ -406,7 +409,7 @@ private struct CatchUpChoices: View {
                     AppHaptics.shared.tapFeedback()
                     callbacks.submitMultipleChoices(question.options.filter { selected.contains($0.id) })
                 } label: {
-                    Text(selected.isEmpty ? "모두 선택 안 함" : "선택 완료")
+                    Text(selected.isEmpty ? "catchUpActionSelectNone" : "catchUpSelectionDone")
                         .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
@@ -415,7 +418,7 @@ private struct CatchUpChoices: View {
                     AppHaptics.shared.tapFeedback()
                     callbacks.submitRejectAllOpinion()
                 } label: {
-                    Text("모두 거절").frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                    Text("catchUpActionRejectAll").frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.bordered)
             }

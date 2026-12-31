@@ -41,7 +41,7 @@ struct CatchUpBundleBanner: View {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         warning(message)
-                        Text(verbatim: "다시 불러오기")
+                        Text("catchUpReload")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -383,7 +383,7 @@ struct CatchUpDeckOverlay: View {
                     )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("닫기")
+            .accessibilityLabel("catchUpClose")
             .accessibilityIdentifier("catchUpCloseButton")
 
             Spacer(minLength: 4)
@@ -423,7 +423,7 @@ struct CatchUpDeckOverlay: View {
             .accessibilityIdentifier("catchUpPendingStatusCaption")
         } else {
             VStack(spacing: 4) {
-                Text(verbatim: "자리 비움 소식")
+                Text("catchUpDeckTitle")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -443,7 +443,7 @@ struct CatchUpDeckOverlay: View {
                                     .fill(Color.blue)
                                     .frame(width: 6, height: 6)
                                     .accessibilityHidden(true)
-                                Text(verbatim: "대기 \(store.engine.awaitingAgentReplyCount)")
+                                Text("catchUpAwaitingCount \(store.engine.awaitingAgentReplyCount)")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.blue)
                                     .monospacedDigit()
@@ -536,7 +536,7 @@ struct CatchUpDeckOverlay: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .opacity(enabled ? 1.0 : 0.45)
-        .accessibilityLabel("되돌리기")
+        .accessibilityLabel("catchUpUndo")
         .accessibilityIdentifier("catchUpUndoButton")
     }
 
@@ -880,7 +880,7 @@ struct CatchUpDeckOverlay: View {
                         }
                     }
                     if store.canUndo {
-                        Button("되돌리기") {
+                        Button("catchUpUndo") {
                             store.undoLastSwipe()
                         }
                     }
@@ -1314,24 +1314,26 @@ struct CatchUpDeckOverlay: View {
     }
 
     private func pendingActionLabel(for pending: CatchUpPendingUndo) -> String {
-        guard let action = pending.action else { return "결정" }
+        guard let action = pending.action else {
+            return AppStrings.text("catchUpPendingDecisionFallback", defaultValue: "결정")
+        }
         switch action.submission {
         case .selection(_, let labels):
             if labels.isEmpty {
-                return "모두 선택 안 함"
+                return AppStrings.text("catchUpActionSelectNone", defaultValue: "모두 선택 안 함")
             }
             if labels.count == 1 {
                 return labels[0]
             }
-            return "추천 \(labels.count)개"
+            return AppStrings.format("catchUpPendingRecommendedCountFormat", defaultValue: "추천 %lld개", Int64(labels.count))
         case .rejectAllOpinion(let text):
             return text
         case .freeformReply(let text):
             return text
         case .retrySkipped:
-            return "다시 해 줘"
+            return AppStrings.text("catchUpRetryRequestText", defaultValue: "다시 해 줘")
         case .retryFailed:
-            return "다시 보내기"
+            return AppStrings.text("catchUpPendingResend", defaultValue: "다시 보내기")
         case .none:
             return action.hintLabel
         }
@@ -1340,7 +1342,7 @@ struct CatchUpDeckOverlay: View {
     private func pendingStatusText(for pending: CatchUpPendingUndo) -> String {
         let label = pendingActionLabel(for: pending)
         let seconds = max(1, Int(ceil(pending.dispatchAt?.timeIntervalSince(store.now) ?? 0)))
-        return "\(label) · \(seconds)초 뒤 보냄"
+        return AppStrings.format("catchUpPendingSendFormat", defaultValue: "%@ · %lld초 뒤 보냄", label, Int64(seconds))
     }
 
     private func tintColor(for tint: CatchUpOverlayTint) -> Color {
@@ -1375,23 +1377,31 @@ struct CatchUpCardCallbacks {
 
 @MainActor
 private struct CatchUpSummaryView: View {
+    private struct SummaryRow: Identifiable {
+        let id: String
+        let icon: String
+        let tint: Color
+        let labelKey: LocalizedStringKey
+        let count: Int
+    }
+
     let summary: CatchUpDeckSummary
     let onReopen: () -> Void
     let onClose: () -> Void
 
-    private var summaryRows: [(icon: String, tint: Color, label: String, count: Int)] {
-        var rows: [(String, Color, String, Int)] = []
+    private var summaryRows: [SummaryRow] {
+        var rows: [SummaryRow] = []
         if summary.arrivedAgentReplyCount > 0 {
-            rows.append(("envelope.badge.fill", .blue, "새 답 도착", summary.arrivedAgentReplyCount))
+            rows.append(SummaryRow(id: "arrived", icon: "envelope.badge.fill", tint: .blue, labelKey: "catchUpNewReplyArrived", count: summary.arrivedAgentReplyCount))
         }
         if summary.awaitingAgentReplyCount > 0 {
-            rows.append(("clock.fill", .blue, "답 기다리는 중", summary.awaitingAgentReplyCount))
+            rows.append(SummaryRow(id: "awaiting", icon: "clock.fill", tint: .blue, labelKey: "catchUpAwaitingReply", count: summary.awaitingAgentReplyCount))
         }
         if summary.unansweredReplyCount > 0 {
-            rows.append(("questionmark.bubble.fill", .orange, "답할 항목", summary.unansweredReplyCount))
+            rows.append(SummaryRow(id: "unanswered", icon: "questionmark.bubble.fill", tint: .orange, labelKey: "catchUpSummaryUnansweredRow", count: summary.unansweredReplyCount))
         }
         if summary.snoozedCount > 0 {
-            rows.append(("bookmark.fill", .orange, "나중에 볼 항목", summary.snoozedCount))
+            rows.append(SummaryRow(id: "snoozed", icon: "bookmark.fill", tint: .orange, labelKey: "catchUpSummarySnoozedRow", count: summary.snoozedCount))
         }
         return rows
     }
@@ -1406,21 +1416,27 @@ private struct CatchUpSummaryView: View {
                 .accessibilityHidden(true)
 
             VStack(spacing: 6) {
-                Text(verbatim: summary.isAllClear ? "모두 확인했습니다" : "이번 묶음을 다 봤습니다")
+                Text(summary.isAllClear ? "catchUpSummaryAllClear" : "catchUpSummaryRoundFinished")
                     .font(.title3.weight(.bold))
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
 
-                Text(verbatim: summary.isAllClear ? "자리를 비운 동안 쌓인 소식을 다 정리했습니다." : summary.headlineText)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                Group {
+                    if summary.isAllClear {
+                        Text("catchUpSummaryAllClearDetail")
+                    } else {
+                        Text(verbatim: summary.headlineText)
+                    }
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             if !summaryRows.isEmpty {
                 VStack(spacing: 8) {
-                    ForEach(summaryRows, id: \.label) { row in
+                    ForEach(summaryRows) { row in
                         HStack(spacing: 10) {
                             Image(systemName: row.icon)
                                 .font(.footnote.weight(.semibold))
@@ -1428,11 +1444,11 @@ private struct CatchUpSummaryView: View {
                                 .frame(width: 28, height: 28)
                                 .background(row.tint.opacity(0.14), in: Circle())
                                 .accessibilityHidden(true)
-                            Text(verbatim: row.label)
+                            Text(row.labelKey)
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(.primary)
                             Spacer()
-                            Text(verbatim: "\(row.count)개")
+                            Text("catchUpItemCount \(row.count)")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(row.tint)
                                 .monospacedDigit()
@@ -1450,7 +1466,7 @@ private struct CatchUpSummaryView: View {
             VStack(spacing: 10) {
                 if summary.totalRemainingCount > 0 {
                     Button(action: onReopen) {
-                        Text(verbatim: summary.arrivedAgentReplyCount > 0 ? "새 답 보기" : "남은 소식 다시 보기")
+                        Text(summary.arrivedAgentReplyCount > 0 ? "catchUpViewNewReplies" : "catchUpReopenRemaining")
                             .font(.headline)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
@@ -1459,7 +1475,7 @@ private struct CatchUpSummaryView: View {
                     .accessibilityIdentifier("catchUpReopenRemainingButton")
 
                     Button(action: onClose) {
-                        Text(verbatim: "대화로 돌아가기")
+                        Text("catchUpBackToChat")
                             .font(.headline)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
@@ -1468,7 +1484,7 @@ private struct CatchUpSummaryView: View {
                     .accessibilityIdentifier("catchUpBackToChatButton")
                 } else {
                     Button(action: onClose) {
-                        Text(verbatim: "대화로 돌아가기")
+                        Text("catchUpBackToChat")
                             .font(.headline)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }

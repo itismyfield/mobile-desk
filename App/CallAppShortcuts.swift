@@ -13,7 +13,7 @@ struct MobileDeskAppShortcuts: AppShortcutsProvider {
                 "Start a \(.applicationName) call",
                 "Start \(.applicationName) screen share"
             ],
-            shortTitle: "통화 시작",
+            shortTitle: "intentStartCallTitle",
             systemImageName: "phone.fill"
         )
         AppShortcut(
@@ -22,7 +22,7 @@ struct MobileDeskAppShortcuts: AppShortcutsProvider {
                 "\(.applicationName) 통화 전환",
                 "Toggle \(.applicationName) call"
             ],
-            shortTitle: "통화 전환",
+            shortTitle: "intentToggleCallTitle",
             systemImageName: "phone.arrow.up.right"
         )
         AppShortcut(
@@ -32,7 +32,7 @@ struct MobileDeskAppShortcuts: AppShortcutsProvider {
                 "\(.applicationName) 통화 끝내기",
                 "End \(.applicationName) call"
             ],
-            shortTitle: "통화 종료",
+            shortTitle: "intentEndCallTitle",
             systemImageName: "phone.down.fill"
         )
     }

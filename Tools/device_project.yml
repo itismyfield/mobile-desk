@@ -137,6 +137,7 @@ targets:
         excludes: ["._*"]
       - path: ../App
         includes: ["*.lproj/Localizable.strings"]
+      - path: ../App/AppStrings.swift
       - path: ../App/SharedWidgetStore.swift
       - path: ../App/ControlLiveActivity.swift
       - path: ../App/CellularControlStart.swift

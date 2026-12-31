@@ -549,8 +549,8 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
         try await sendAudio("rem-3", "[[mobiledesk:remember: | 공백 주제 ]]", expected: true)
         try check(remembered.count == 3)
         try check(remembered[0].topic == "선호" && remembered[0].content == "커피는 아메리카노 선호")
-        try check(remembered[1].topic == "통화 기억" && remembered[1].content == "내 시험 코드명은 블루오션42")
-        try check(remembered[2].topic == "통화 기억" && remembered[2].content == "공백 주제")
+        try check(remembered[1].topic.isEmpty && remembered[1].content == "내 시험 코드명은 블루오션42")
+        try check(remembered[2].topic.isEmpty && remembered[2].content == "공백 주제")
 
         for (index, bad) in [
             "[[mobiledesk:remember:주제| ]]",
@@ -631,8 +631,8 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
         try await sendAudio("auto-3", "[[mobiledesk:remember_auto: | 공백 자동 주제 ]]", expected: true)
         try check(rememberedAuto.count == 3 && ink.isEmpty)
         try check(rememberedAuto[0].topic == "선호" && rememberedAuto[0].content == "커피는 아메리카노 선호")
-        try check(rememberedAuto[1].topic == "통화 기억" && rememberedAuto[1].content == "자주 쓰는 앱은 카카오톡")
-        try check(rememberedAuto[2].topic == "통화 기억" && rememberedAuto[2].content == "공백 자동 주제")
+        try check(rememberedAuto[1].topic.isEmpty && rememberedAuto[1].content == "자주 쓰는 앱은 카카오톡")
+        try check(rememberedAuto[2].topic.isEmpty && rememberedAuto[2].content == "공백 자동 주제")
 
         for (index, bad) in [
             "[[mobiledesk:remember_auto:주제| ]]",
