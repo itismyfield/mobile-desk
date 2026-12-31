@@ -188,6 +188,12 @@ fn generate_ephemeral_tls_cert(
     let leaf_csr = dir.join("leaf.csr");
     let leaf_cert = dir.join("leaf.pem");
     let ext_cfg = dir.join("ext.cnf");
+    let ca_cfg = dir.join("ca.cnf");
+    std::fs::write(
+        &ca_cfg,
+        "[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n",
+    )
+    .unwrap();
     std::fs::write(
         &ext_cfg,
         "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:localhost\n",
@@ -221,10 +227,8 @@ fn generate_ephemeral_tls_cert(
         "1",
         "-subj",
         "/CN=MobileDeskTestCA",
-        "-addext",
-        "basicConstraints=critical,CA:TRUE",
-        "-addext",
-        "keyUsage=critical,keyCertSign,cRLSign",
+        "-config",
+        ca_cfg.to_str().unwrap(),
     ]);
     run(&[
         "req",
@@ -242,6 +246,8 @@ fn generate_ephemeral_tls_cert(
         leaf_csr.to_str().unwrap(),
         "-subj",
         "/CN=localhost",
+        "-config",
+        ca_cfg.to_str().unwrap(),
     ]);
     run(&[
         "x509",
