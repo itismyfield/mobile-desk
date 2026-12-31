@@ -36,19 +36,30 @@ struct ControlLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label(context.state.source.displayTitle, systemImage: context.state.source.symbolName)
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minHeight: 44)
-                        .dynamicIsland(verticalPlacement: .belowIfTooWide)
+                    HStack(spacing: 8) {
+                        Image(systemName: context.state.source.symbolName)
+                            .accessibilityHidden(true)
+                        Text(context.state.source.displayTitle)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(minHeight: 44)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     StopControlButton()
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text(context.state.goalText)
-                        .font(.body)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: context.state.source.symbolName)
+                            .font(.subheadline.weight(.semibold))
+                            .hidden()
+                        Text(context.state.goalText)
+                            .font(.body)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.trailing, 8)
                 }
             } compactLeading: {
                 Image(systemName: context.state.source.symbolName)
@@ -57,7 +68,7 @@ struct ControlLiveActivityWidget: Widget {
             } compactTrailing: {
                 if context.state.compactGoal.isEmpty {
                     Circle().fill(.green).frame(width: 8, height: 8)
-                        .accessibilityLabel("조작 중")
+                        .accessibilityLabel("goalDefault")
                 } else {
                     Text(context.state.compactGoal)
                         .font(.caption)
@@ -76,7 +87,7 @@ struct ControlLiveActivityWidget: Widget {
 private struct StopControlButton: View {
     var body: some View {
         Button(intent: StopControlLiveActivityIntent()) {
-            Text("멈추기")
+            Text("goalStop")
                 .font(.subheadline.weight(.semibold))
                 .frame(minWidth: 44, minHeight: 44)
                 .padding(.horizontal, 10)
@@ -95,10 +106,10 @@ struct CallToggleControlWidget: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind) {
             ControlWidgetButton(action: ToggleCallIntent()) {
-                Label("Mobile Desk 통화", systemImage: "phone.fill")
+                Label("callControlTitle", systemImage: "phone.fill")
             }
         }
-        .displayName("Mobile Desk 통화")
-        .description("Mobile Desk 통화를 시작하거나 끝냅니다.")
+        .displayName("callControlTitle")
+        .description("callControlDescription")
     }
 }

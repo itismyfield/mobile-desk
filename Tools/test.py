@@ -139,6 +139,10 @@ def portable_swift_checks():
           "App/ControlLiveActivity.swift", "Tools/ControlLiveActivityCheck.swift",
           "-o", "build/control-live-activity-check", output=None)
     check("build/control-live-activity-check", output=PIPE)
+    check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors", "-D", "DEBUG",
+          "App/ControlLiveActivity.swift", "Tools/ControlLiveActivityCheck.swift",
+          "-o", "build/control-live-activity-debug-check", output=None)
+    check("build/control-live-activity-debug-check", output=PIPE)
     print("build/control-live-activity-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift", "App/CallTransport.swift",

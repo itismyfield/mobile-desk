@@ -400,6 +400,32 @@ struct MobileDesk: App {
                 guard phase == .active else { return }
                 await CrateDeviceSession.configured?.run()
             }
+            #if os(iOS) && canImport(NetworkExtension)
+            .task(id: phase == .active) {
+                guard phase == .active, CrateDeviceSession.configured != nil else { return }
+                let retainedManager: NETunnelProviderManager? = if let id = TunnelIPC.providerBundleIdentifier() {
+                    try? await TunnelIPC.existing(providerBundleIdentifier: id)
+                } else {
+                    nil
+                }
+                for await note in NotificationCenter.default.notifications(named: .NEVPNStatusDidChange) {
+                    if let conn = note.object as? NEVPNConnection, conn.status != .connected { continue }
+                    if CrateDeviceSession.configured?.notice == "crateVPNRequired" {
+                        CrateDeviceSession.configured?.retry()
+                    }
+                }
+                _ = retainedManager
+            }
+            #endif
+            #if DEBUG && os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
+            .task {
+                guard let demo = GoalDemoMode.current() else { return }
+                await ControlLiveActivityManager.endAllHomeAgentImmediate()
+                if case .start(let goalText) = demo {
+                    callRuntime.liveActivity.start(goalText: goalText, source: .homeAgent)
+                }
+            }
+            #endif
             .onChange(of: chatNavigationRouter.pendingTarget) { _, target in
                 guard target != nil else { return }
                 selectedTab = .chat

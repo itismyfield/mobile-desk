@@ -269,6 +269,7 @@ final class CrateDeviceSession {
     private let defaults: UserDefaults
     private let storageKey: String
     private let transport: BridgeClient.Transport
+    private let isVPNConnected: @Sendable () async -> Bool
     private let now: BridgeClient.NowProvider
     private let wait: @MainActor (Int) async throws -> Void
     private var offset: Int64 = 0
@@ -287,6 +288,7 @@ final class CrateDeviceSession {
          keys: any CrateDeviceKeyStore = KeychainCrateDeviceKeyStore(), defaults: UserDefaults = .standard,
          now: @escaping BridgeClient.NowProvider = { Int64(Date().timeIntervalSince1970) },
          wait: @escaping @MainActor (Int) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+         isVPNConnected: @escaping @Sendable () async -> Bool = { await TunnelVPNStatus.isConnected() },
          transport: @escaping BridgeClient.Transport = { try await BridgeClient.session.data(for: $0) }) throws {
         self.origin = try CrateDeviceIdentity.validate(origin)
         self.bridge = bridge
@@ -297,6 +299,7 @@ final class CrateDeviceSession {
         state = defaults.data(forKey: storageKey).flatMap { try? JSONDecoder().decode(State.self, from: $0) } ?? .unpaired
         self.now = now
         self.wait = wait
+        self.isVPNConnected = isVPNConnected
         self.transport = transport
     }
 
@@ -338,7 +341,9 @@ final class CrateDeviceSession {
 
     var setupBlocked: Bool { notice == "crateNotOpen" || notice == "crateOwnerNotConfigured" }
 
-    var needsRetry: Bool { setupBlocked || notice == "pairingUnavailable" || notice == "bridgeRevokeUnavailable" }
+    var needsRetry: Bool {
+        setupBlocked || notice == "crateVPNRequired" || notice == "pairingUnavailable" || notice == "bridgeRevokeUnavailable"
+    }
 
     private func reset() async throws {
         state = .resetting
@@ -380,12 +385,18 @@ final class CrateDeviceSession {
                     try await wait(2)
                     try Task.checkCancellation()
                     guard current == revision else { return }
+                    guard await isVPNConnected() else {
+                        try Task.checkCancellation()
+                        guard current == revision else { return }
+                        notice = "crateVPNRequired"
+                        return
+                    }
                     state = .pending(pairing, interrupted: true)
                     try await exchange(identity, revision: current, interrupted: interrupted)
                 } else {
                     try await exchange(identity, revision: current, interrupted: false)
                 }
-                guard !setupBlocked else { return }
+                guard !setupBlocked, notice != "crateVPNRequired" else { return }
                 switch state {
                 case .checking, .pending: continue
                 default: return
@@ -415,6 +426,14 @@ final class CrateDeviceSession {
         var retried = Set<String>()
         while current == revision {
             try Task.checkCancellation()
+            guard await isVPNConnected() else {
+                try Task.checkCancellation()
+                guard current == revision else { throw CancellationError() }
+                notice = "crateVPNRequired"
+                return
+            }
+            try Task.checkCancellation()
+            guard current == revision else { throw CancellationError() }
             let (timestamp, overflow) = now().addingReportingOverflow(offset)
             guard !overflow else { throw BridgeError.invalidResponse }
             let route = try endpoint(identity: identity, timestamp: timestamp)

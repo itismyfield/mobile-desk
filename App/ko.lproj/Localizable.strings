@@ -612,3 +612,12 @@
 "crateRejected" = "소유자가 연결을 거절했습니다.";
 "crateConflict" = "먼저 요청한 연결이 끝나면 다시 시도하세요.";
 "crateInvalidName" = "기기 이름은 1~64자로 입력하세요. 앞뒤 공백과 제어 문자는 쓸 수 없습니다.";
+"crateVPNRequired" = "먼저 Mobile Desk VPN을 켜세요. 연결되면 자동으로 다시 시도합니다.";
+"goalAgentTitle" = "집 에이전트";
+"goalDefault" = "화면 조작 중";
+"goalStopped" = "중지됨";
+"goalStop" = "멈추기";
+"goalStopTitle" = "조작 멈추기";
+"goalStopDescription" = "진행 중인 화면 조작을 바로 멈춥니다.";
+"callControlTitle" = "Mobile Desk 통화";
+"callControlDescription" = "Mobile Desk 통화를 시작하거나 끝냅니다.";

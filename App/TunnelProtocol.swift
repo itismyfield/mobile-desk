@@ -1,4 +1,23 @@
 import Foundation
+#if os(iOS) && canImport(NetworkExtension)
+import NetworkExtension
+#endif
+
+enum TunnelVPNStatus {
+    static func isConnected() async -> Bool {
+        #if os(iOS) && canImport(NetworkExtension)
+        guard let plugins = Bundle.main.builtInPlugInsURL,
+              let id = Bundle(url: plugins.appendingPathComponent("MobileDeskRoute.appex"))?.bundleIdentifier,
+              let managers = try? await NETunnelProviderManager.loadAllFromPreferences(),
+              let manager = managers.first(where: {
+                  ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == id
+              }) else { return false }
+        return manager.connection.status == .connected
+        #else
+        return true
+        #endif
+    }
+}
 
 struct TunnelPorts: Codable, Sendable, Equatable {
     let client: UInt16

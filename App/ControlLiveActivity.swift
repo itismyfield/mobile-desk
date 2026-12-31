@@ -7,7 +7,7 @@ enum ControlActivitySource: String, Codable, Hashable, Sendable {
     var displayTitle: String {
         switch self {
         case .voiceCall: "Mobile Desk"
-        case .homeAgent: "집 에이전트"
+        case .homeAgent: String(localized: "goalAgentTitle", defaultValue: "집 에이전트")
         }
     }
 
@@ -21,7 +21,7 @@ enum ControlActivitySource: String, Codable, Hashable, Sendable {
 
 enum ControlLiveActivityFormatting {
     static let maxGoalBytes = 2048
-    static let defaultGoalText = "화면 조작 중"
+    static var defaultGoalText: String { String(localized: "goalDefault", defaultValue: "화면 조작 중") }
 
     static func flatten(_ raw: String) -> String {
         raw.components(separatedBy: .whitespacesAndNewlines)
@@ -51,6 +51,43 @@ enum ControlLiveActivityFormatting {
         normalizeGoal(raw)
     }
 }
+
+#if DEBUG
+enum GoalDemoMode: Sendable, Equatable {
+    case start(String)
+    case end
+
+    static let shortGoal = "서울 날씨 확인"
+    static let longGoal =
+        "오늘 오후 서울과 부산 날씨 예보를 확인하고 강수 확률이 높은 시간대에 맞춰 외출 일정을 정리한 뒤, 내일 오전 회의 준비에 필요한 메모 항목과 출발 시각 알림을 캘린더에 차례대로 기록하고 있습니다. 잠시 확인 중."
+
+    static func current(arguments: [String] = ProcessInfo.processInfo.arguments) -> GoalDemoMode? {
+        for (index, arg) in arguments.enumerated() {
+            if arg == "-goal-demo" {
+                let nextIndex = index + 1
+                guard nextIndex < arguments.count else { return .start(shortGoal) }
+                let value = arguments[nextIndex]
+                if value.hasPrefix("-") { return .start(shortGoal) }
+                return parseValue(value)
+            }
+            if arg.hasPrefix("-goal-demo=") {
+                return parseValue(String(arg.dropFirst("-goal-demo=".count)))
+            }
+        }
+        return nil
+    }
+
+    private static func parseValue(_ raw: String) -> GoalDemoMode {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed.lowercased() {
+        case "", "short": return .start(shortGoal)
+        case "long": return .start(longGoal)
+        case "end", "clear": return .end
+        default: return .start(ControlLiveActivityFormatting.normalizeGoal(trimmed))
+        }
+    }
+}
+#endif
 
 struct ControlLiveActivitySnapshot: Codable, Hashable, Sendable {
     let active: Bool
@@ -261,8 +298,8 @@ final class ControlActivityStopBus: @unchecked Sendable {
 
 @available(iOS 17.0, *)
 struct StopControlLiveActivityIntent: LiveActivityIntent {
-    static let title: LocalizedStringResource = "조작 멈추기"
-    static let description = IntentDescription("진행 중인 화면 조작을 바로 멈춥니다.")
+    static let title: LocalizedStringResource = "goalStopTitle"
+    static let description = IntentDescription("goalStopDescription")
     static let openAppWhenRun = false
 
     init() {}
@@ -297,7 +334,7 @@ final class ControlLiveActivityManager {
         }
         guard !ids.isEmpty else { return }
         let content = ActivityContent(
-            state: ControlActivityAttributes.ContentState(active: false, goalText: "중지됨", source: .voiceCall),
+            state: ControlActivityAttributes.ContentState(active: false, goalText: String(localized: "goalStopped", defaultValue: "중지됨"), source: .voiceCall),
             staleDate: nil
         )
         Task {
@@ -378,7 +415,7 @@ final class ControlLiveActivityManager {
         }
         guard !ids.isEmpty else { return }
         let content = ActivityContent(
-            state: ControlActivityAttributes.ContentState(active: false, goalText: "중지됨", source: .homeAgent),
+            state: ControlActivityAttributes.ContentState(active: false, goalText: String(localized: "goalStopped", defaultValue: "중지됨"), source: .homeAgent),
             staleDate: nil
         )
         for item in Activity<ControlActivityAttributes>.activities where ids.contains(item.id) {

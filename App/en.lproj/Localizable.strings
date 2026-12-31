@@ -612,3 +612,12 @@
 "crateRejected" = "The owner declined the request.";
 "crateConflict" = "Try again when the previous request ends.";
 "crateInvalidName" = "Enter 1 to 64 characters. Remove leading or trailing spaces and control characters.";
+"crateVPNRequired" = "Turn on Mobile Desk VPN. Retrying automatically once connected.";
+"goalAgentTitle" = "Mac Agent";
+"goalDefault" = "Controlling the screen";
+"goalStopped" = "Stopped";
+"goalStop" = "Stop";
+"goalStopTitle" = "Stop control";
+"goalStopDescription" = "Stops screen control right away.";
+"callControlTitle" = "Mobile Desk Call";
+"callControlDescription" = "Starts or ends a Mobile Desk call.";

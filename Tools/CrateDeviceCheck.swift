@@ -415,6 +415,75 @@ struct CrateDeviceCheck {
         check(server.delays.suffix(2) == [9, 9], "honor Retry-After across suspension")
         guard case .paired = retrying.state else { preconditionFailure("connected device lookup") }
         check(server.replies.isEmpty && server.requests.last?.httpMethod == "GET", "already connected lookup")
+
+        final class VPNTestBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var connected = false
+            private var count = 0
+            func isConnected() -> Bool { lock.withLock { connected } }
+            func setConnected(_ next: Bool) { lock.withLock { connected = next } }
+            func bump() -> Int { lock.withLock { count += 1; return count } }
+            func calls() -> Int { lock.withLock { count } }
+        }
+        let vpnBox = VPNTestBox()
+        let fixedNow = now
+        let deviceJSON = device
+        let pendingJSON = pending
+        let vpnDefaults = UserDefaults(suiteName: "crate.vpn.guard.\(UUID().uuidString)")!
+        let guarded = try CrateDeviceSession(
+            origin: origin,
+            bridge: bridge,
+            keys: TestKeys(new),
+            defaults: vpnDefaults,
+            now: { fixedNow },
+            wait: { _ in },
+            isVPNConnected: { vpnBox.isConnected() },
+            transport: { req in
+                _ = vpnBox.bump()
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(deviceJSON.utf8), resp)
+            }
+        )
+        await guarded.run()
+        check(vpnBox.calls() == 0, "unpaired lookup blocked while VPN disconnected")
+        check(guarded.notice == "crateVPNRequired" && guarded.needsRetry, "VPN required notice shown")
+        check(guarded.state == .unpaired, "unpaired state preserved")
+
+        guarded.begin(name: "Phone")
+        await guarded.run()
+        check(vpnBox.calls() == 0, "pairing POST blocked while VPN disconnected")
+        check(guarded.notice == "crateVPNRequired" && guarded.needsRetry, "pairing waits for VPN")
+        guard case .requesting("Phone", nil) = guarded.state else { preconditionFailure("requesting state preserved") }
+
+        vpnBox.setConnected(true)
+        let pairBox = VPNTestBox()
+        pairBox.setConnected(true)
+        let resumedVPN = try CrateDeviceSession(
+            origin: origin,
+            bridge: bridge,
+            keys: TestKeys(new),
+            defaults: vpnDefaults,
+            now: { fixedNow },
+            wait: { _ in },
+            isVPNConnected: { pairBox.isConnected() },
+            transport: { req in
+                let call = pairBox.bump()
+                let code = call == 1 ? 201 : 200
+                let bodyText = call == 1 ? pendingJSON : deviceJSON
+                let resp = HTTPURLResponse(url: req.url!, statusCode: code, httpVersion: nil, headerFields: nil)!
+                return (Data(bodyText.utf8), resp)
+            }
+        )
+        await resumedVPN.run()
+        check(pairBox.calls() == 2, "pairing proceeds once VPN connects")
+        guard case .paired = resumedVPN.state else { preconditionFailure("paired after VPN connects") }
+        check(resumedVPN.notice == nil, "VPN notice cleared after success")
+
+        pairBox.setConnected(false)
+        resumedVPN.revoke()
+        await resumedVPN.run()
+        check(pairBox.calls() == 2, "revoke DELETE blocked while VPN disconnected")
+        check(resumedVPN.notice == "crateVPNRequired" && resumedVPN.state == .revoking, "revoking state preserved")
     }
 
     static func main() async throws {

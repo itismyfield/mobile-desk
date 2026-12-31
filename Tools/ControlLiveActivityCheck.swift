@@ -135,6 +135,16 @@ enum ControlLiveActivityCheck {
         }
         try check(delivered == [s2, s4, s3, s3], "post-reset delivery succeeds")
 
+        #if DEBUG
+        try check(GoalDemoMode.current(arguments: ["MobileDesk"]) == nil, "no goal demo flag")
+        try check(GoalDemoMode.current(arguments: ["MobileDesk", "-goal-demo"]) == .start(GoalDemoMode.shortGoal), "bare -goal-demo defaults short")
+        try check(GoalDemoMode.current(arguments: ["MobileDesk", "-goal-demo", "short"]) == .start(GoalDemoMode.shortGoal), "-goal-demo short")
+        try check(GoalDemoMode.current(arguments: ["MobileDesk", "-goal-demo", "long"]) == .start(GoalDemoMode.longGoal), "-goal-demo long")
+        try check(GoalDemoMode.longGoal.count == 120, "longGoal exact 120 chars")
+        try check(GoalDemoMode.current(arguments: ["MobileDesk", "-goal-demo=end"]) == .end, "-goal-demo=end")
+        try check(GoalDemoMode.current(arguments: ["MobileDesk", "-goal-demo", "직접 입력 목표"]) == .start("직접 입력 목표"), "-goal-demo custom")
+        #endif
+
         print("ControlLiveActivityCheck passed \(checks) checks")
     }
 }
