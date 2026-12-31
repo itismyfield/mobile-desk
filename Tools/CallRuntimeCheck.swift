@@ -1760,6 +1760,9 @@ private enum CallRuntimeCheck {
         try await eventually("late audio-only auto-save") {
             lateRuntime.memoryNotice == "기억했습니다 · 취미"
         }
+        try await eventually("late auto-save results") {
+            commandStatus("late-dup", in: dLate.replies) != nil && commandStatus("late-new", in: dLate.replies) != nil
+        }
         try check(commandStatus("late-dup", in: dLate.replies) == "succeeded" &&
                   commandStatus("late-new", in: dLate.replies) == "succeeded" &&
                   savedLock.withLock { lateWrites.value } == 1 &&
