@@ -113,7 +113,7 @@ targets:
         includes: ["*.lproj/Localizable.strings"]
       - path: App/SharedWidgetStore.swift
       - path: App/TunnelProtocol.swift
-      - path: App/BridgeClient.swift
+      - path: App/Bridge
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.example.MobileDesk.share

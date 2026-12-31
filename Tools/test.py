@@ -5,6 +5,9 @@ import sys
 from pathlib import Path
 from subprocess import DEVNULL, PIPE, STDOUT, CalledProcessError, run
 
+ROOT = Path(__file__).resolve().parents[1]
+BRIDGE_SOURCES = tuple(sorted(str(path.relative_to(ROOT)) for path in (ROOT / "App/Bridge").glob("*.swift")))
+
 
 def parse_strings_file(path):
     text = path.read_text(encoding="utf-8")
@@ -183,7 +186,7 @@ def localization_check():
         re.compile(r'\b(?:LocalizedStringKey|Text|Label|Button|Toggle|Picker|Section|LabeledContent|TextField|NavigationLink|navigationTitle|accessibilityLabel)\(\s*"([a-z]+[A-Z][A-Za-z0-9]*)"'),
     )
     swift_files = sorted(
-        list(Path("App").glob("*.swift"))
+        list(Path("App").rglob("*.swift"))
         + list(Path("Widgets").glob("*.swift"))
         + list(Path("ShareExtension").glob("*.swift"))
     )
@@ -262,8 +265,8 @@ def localization_check():
         "App/CallTestSyntheticVideo.swift",
         "App/CallView.swift",
         "App/CatchUpSampleData.swift",
-        "App/Chat.swift",
-        "App/ChatTimeline.swift",
+        "App/Chat/Chat.swift",
+        "App/Chat/ChatTimeline.swift",
         "App/ControlConsentGuard.swift",
         "App/ControlDeviceHarness.swift",
         "App/ControlDeviceLabView.swift",
@@ -322,7 +325,7 @@ def call_runtime_check():
         "App/ControlEnrollment.swift", "App/ControlEnrollmentView.swift", "App/ControlDeviceHarness.swift",
         "App/LocalControlSocket.swift", "App/PinnedControlDriver.swift", "App/ControlLiveActivity.swift",
         "App/AppStrings.swift", "App/CellularControlStart.swift", "App/CallAppIntents.swift", "App/CallIdleMonitor.swift",
-        "App/BridgeClient.swift", "App/BridgeCallSession.swift",
+        *BRIDGE_SOURCES, "App/BridgeCallSession.swift",
         "App/DictationEvent.swift", "App/DictationEndpoint.swift", "App/DictationBackend.swift",
         "App/CallAISelector.swift", "App/CallDiagnosticsSupport.swift", "App/CallRuntime.swift",
         "App/CallScreenShareCoordinator.swift", "App/CallMemoryCoordinator.swift",
@@ -332,7 +335,7 @@ def call_runtime_check():
     for flags, suffix in [((), ""), (("-D", "MOBILE_DESK_LOCAL_TUNNEL_TEST"), "-local")]:
         check("swiftc", "-frontend", "-parse", *sdk_flags, "-target", "arm64-apple-ios17.0",
               "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-              "-D", "MOBILE_DESK_CONTROL_ENGINE", *flags, *sorted(Path("App").glob("*.swift")), output=None)
+              "-D", "MOBILE_DESK_CONTROL_ENGINE", *flags, *sorted(Path("App").rglob("*.swift")), output=None)
         if sys.platform == "darwin":
             check("swiftc", "-typecheck", *sdk_flags, "-target", "arm64-apple-ios17.0",
                   "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
@@ -508,17 +511,17 @@ def portable_swift_checks():
     check("build/control-route-check", output=PIPE)
     print("build/control-route-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-          "App/BridgeClient.swift", "App/ChatTimeline.swift", "App/TunnelProtocol.swift", "Tools/BridgeClientCheck.swift",
+          *BRIDGE_SOURCES, "App/Chat/ChatNavigation.swift", "App/Chat/ChatTimeline.swift", "App/TunnelProtocol.swift", "Tools/BridgeClientCheck.swift",
           "-o", "build/bridge-client-check", output=None)
     check("build/bridge-client-check", output=PIPE)
     print("build/bridge-client-check passed")
     if sys.platform == "darwin":
         check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-              "App/BridgeClient.swift", "App/CrateDeviceIdentity.swift", "App/TunnelProtocol.swift", "Tools/CrateDeviceCheck.swift",
+              *BRIDGE_SOURCES, "App/CrateDeviceIdentity.swift", "App/TunnelProtocol.swift", "Tools/CrateDeviceCheck.swift",
               "-o", "build/crate-device-check", output=None)
         check("build/crate-device-check", output=None)
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-          "App/BridgeClient.swift", "App/TunnelProtocol.swift", "App/SharedWidgetStore.swift",
+          *BRIDGE_SOURCES, "App/Chat/ChatNavigation.swift", "App/TunnelProtocol.swift", "App/SharedWidgetStore.swift",
           "App/SharedHandoffInbox.swift", "ShareExtension/ShareModel.swift", "Tools/WidgetShareCheck.swift",
           "-o", "build/widget-share-check", output=None)
     print(check("build/widget-share-check", output=PIPE).decode().strip())
@@ -611,7 +614,7 @@ def portable_swift_checks():
     check("build/device-image-cache-check", output=PIPE)
     print("build/device-image-cache-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors", "-D", "CATCHUP_CARD_CHECK",
-          "App/AppStrings.swift", "App/BridgeClient.swift", "App/CatchUpCard.swift", "App/CatchUpSampleData.swift", "App/CatchUpStore.swift", "App/AppHaptics.swift", "App/AppMotion.swift", "Tools/CatchUpCardCheck.swift",
+          "App/AppStrings.swift", *BRIDGE_SOURCES, "App/CatchUpCard.swift", "App/CatchUpSampleData.swift", "App/CatchUpStore.swift", "App/AppHaptics.swift", "App/AppMotion.swift", "Tools/CatchUpCardCheck.swift",
           "-o", "build/catchup-card-check", output=None)
     check("build/catchup-card-check", output=PIPE)
     print("build/catchup-card-check passed")
@@ -629,7 +632,7 @@ def main():
     swift_check()
     if sys.platform == "darwin":
         check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-              "App/ControlConsentGuard.swift", "App/DictationEvent.swift", "App/BridgeClient.swift",
+              "App/ControlConsentGuard.swift", "App/DictationEvent.swift", *BRIDGE_SOURCES,
               "App/BridgeCallSession.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
               "App/CallTransport.swift", "App/SkydiveHistory.swift", "App/ScreenShareCapture.swift",
               "App/SkydiveChannelCodec.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift",

@@ -1,0 +1,133 @@
+import Foundation
+
+extension Notification.Name {
+    static let bridgeGrantCleared = Notification.Name("MobileDeskBridgeGrantCleared")
+}
+
+struct BridgeCacheSnapshot: Codable, Sendable, Equatable {
+    var bridgeURL: String?
+    var grantVersion: String?
+    var agents: [BridgeAgent] = []
+    var selectedAgentID: String?
+    var selectedChannelID: String?
+    var catchUp: CatchUpFeed?
+    var messagesByAgent: [String: [BridgeMessage]] = [:]
+    var draftsByConversation: [String: String] = [:]
+    var pendingRetriesByConversation: [String: BridgePendingRetry] = [:]
+    var scrollAnchorByConversation: [String: String] = [:]
+    var lastReadMessageIDByConversation: [String: String] = [:]
+    var latestMessageByAgent: [String: BridgeMessage] = [:]
+    var automations: [BridgeAutomation] = []
+    var fileWatchSupported: Bool = false
+    var updatedAt: Date?
+
+    init(
+        bridgeURL: String? = nil,
+        grantVersion: String? = nil,
+        agents: [BridgeAgent] = [],
+        selectedAgentID: String? = nil,
+        selectedChannelID: String? = nil,
+        catchUp: CatchUpFeed? = nil,
+        messagesByAgent: [String: [BridgeMessage]] = [:],
+        draftsByConversation: [String: String] = [:],
+        pendingRetriesByConversation: [String: BridgePendingRetry] = [:],
+        scrollAnchorByConversation: [String: String] = [:],
+        lastReadMessageIDByConversation: [String: String] = [:],
+        latestMessageByAgent: [String: BridgeMessage] = [:],
+        automations: [BridgeAutomation] = [],
+        fileWatchSupported: Bool = false,
+        updatedAt: Date? = nil
+    ) {
+        self.bridgeURL = bridgeURL
+        self.grantVersion = grantVersion
+        self.agents = agents
+        self.selectedAgentID = selectedAgentID
+        self.selectedChannelID = selectedChannelID
+        self.catchUp = catchUp
+        self.messagesByAgent = messagesByAgent
+        self.draftsByConversation = draftsByConversation
+        self.pendingRetriesByConversation = pendingRetriesByConversation
+        self.scrollAnchorByConversation = scrollAnchorByConversation
+        self.lastReadMessageIDByConversation = lastReadMessageIDByConversation
+        self.latestMessageByAgent = latestMessageByAgent
+        self.automations = automations
+        self.fileWatchSupported = fileWatchSupported
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.bridgeURL = try container.decodeIfPresent(String.self, forKey: .bridgeURL)
+        self.grantVersion = try container.decodeIfPresent(String.self, forKey: .grantVersion)
+        self.agents = try container.decodeIfPresent([BridgeAgent].self, forKey: .agents) ?? []
+        self.selectedAgentID = try container.decodeIfPresent(String.self, forKey: .selectedAgentID)
+        self.selectedChannelID = try container.decodeIfPresent(String.self, forKey: .selectedChannelID)
+        self.catchUp = try container.decodeIfPresent(CatchUpFeed.self, forKey: .catchUp)
+        self.messagesByAgent = try container.decodeIfPresent([String: [BridgeMessage]].self, forKey: .messagesByAgent) ?? [:]
+        self.draftsByConversation = try container.decodeIfPresent([String: String].self, forKey: .draftsByConversation) ?? [:]
+        self.pendingRetriesByConversation = try container.decodeIfPresent([String: BridgePendingRetry].self, forKey: .pendingRetriesByConversation) ?? [:]
+        self.scrollAnchorByConversation = try container.decodeIfPresent([String: String].self, forKey: .scrollAnchorByConversation) ?? [:]
+        self.lastReadMessageIDByConversation = try container.decodeIfPresent([String: String].self, forKey: .lastReadMessageIDByConversation) ?? [:]
+        self.latestMessageByAgent = try container.decodeIfPresent([String: BridgeMessage].self, forKey: .latestMessageByAgent) ?? [:]
+        self.automations = try container.decodeIfPresent([BridgeAutomation].self, forKey: .automations) ?? []
+        self.fileWatchSupported = try container.decodeIfPresent(Bool.self, forKey: .fileWatchSupported) ?? false
+        self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
+    }
+}
+
+actor BridgeLocalStore {
+    private let fileURL: URL
+    private var snapshot: BridgeCacheSnapshot
+
+    init(directory: URL? = nil, fileName: String = "bridge-cache.json") {
+        let dir: URL
+        if let directory {
+            dir = directory
+        } else {
+            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            dir = support.appendingPathComponent("MobileDesk", isDirectory: true)
+        }
+        self.fileURL = dir.appendingPathComponent(fileName)
+        if let data = try? Data(contentsOf: fileURL),
+           let decoded = try? JSONDecoder().decode(BridgeCacheSnapshot.self, from: data) {
+            self.snapshot = decoded
+        } else {
+            self.snapshot = BridgeCacheSnapshot()
+        }
+    }
+
+    func current() -> BridgeCacheSnapshot {
+        snapshot
+    }
+
+    func update(_ mutate: @Sendable (inout BridgeCacheSnapshot) -> Void) throws {
+        mutate(&snapshot)
+        snapshot.updatedAt = Date()
+        let dir = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(snapshot)
+        #if os(iOS)
+        try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try data.write(to: fileURL, options: [.atomic])
+        #endif
+    }
+
+    func clearGrant() throws {
+        defer { NotificationCenter.default.post(name: .bridgeGrantCleared, object: nil) }
+        try update { state in
+            state.grantVersion = nil
+            state.agents = []
+            state.selectedAgentID = nil
+            state.selectedChannelID = nil
+            state.catchUp = nil
+            state.messagesByAgent = [:]
+            state.scrollAnchorByConversation = [:]
+            state.lastReadMessageIDByConversation = [:]
+            state.latestMessageByAgent = [:]
+            state.automations = []
+            state.fileWatchSupported = false
+        }
+    }
+}
