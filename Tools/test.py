@@ -396,8 +396,20 @@ def swift_check(debug=False):
         portable_swift_checks()
 
 
+def bridge_event_check():
+    runner = Path("Bridge/src/bridge/runner.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
+    sent = set(re.findall(r'(?:\bemit|\blog\.push)\(\s*"([a-z_]+)"', runner))
+    session = Path("App/BridgeCallSession.swift").read_text(encoding="utf-8")
+    handled = set(re.findall(r'^        case "([a-z_]+)":$', session, re.MULTILINE))
+    missing = sorted(sent - handled)
+    if not sent or missing:
+        raise SystemExit(f"bridge call events the app does not handle: {', '.join(missing) or 'no events found'}")
+    print(f"bridge event check passed ({len(sent)} events)")
+
+
 def portable_swift_checks():
     localization_check()
+    bridge_event_check()
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/AgentCardSurface.swift", "Tools/AgentCardCheck.swift", "-o", "build/agent-card-check", output=None)
     check("build/agent-card-check", output=None)

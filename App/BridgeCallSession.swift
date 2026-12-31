@@ -17,6 +17,7 @@ struct BridgeCallTurnReceipt: Sendable, Equatable {
 
 enum BridgeCallEvent: Sendable, Equatable {
     case ack(seq: UInt64?, turnID: String?, originID: String?, text: String)
+    case interim(seq: UInt64?, turnID: String?, originID: String?)
     case goal(seq: UInt64?, turnID: String?, originID: String?, text: String)
     case steered(seq: UInt64?, turnID: String?, originID: String?, text: String, ackText: String)
     case answer(seq: UInt64?, turnID: String?, originID: String?, text: String, model: String?, effort: String?)
@@ -26,6 +27,7 @@ enum BridgeCallEvent: Sendable, Equatable {
     var seq: UInt64? {
         switch self {
         case .ack(let seq, _, _, _),
+             .interim(let seq, _, _),
              .goal(let seq, _, _, _),
              .steered(let seq, _, _, _, _),
              .answer(let seq, _, _, _, _, _),
@@ -248,6 +250,8 @@ struct BridgeSSEParser: Sendable {
         case "ack":
             guard let text = json["text"] as? String, !text.isEmpty else { return nil }
             return .ack(seq: seq, turnID: turnID, originID: originID, text: text)
+        case "interim":
+            return .interim(seq: seq, turnID: turnID, originID: originID)
         case "goal":
             guard let text = json["text"] as? String, !text.isEmpty else { return nil }
             return .goal(seq: seq, turnID: turnID, originID: originID, text: text)
@@ -601,6 +605,8 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
             hasActiveTurn = true
         case .answer, .stopped, .error:
             hasActiveTurn = false
+        case .interim:
+            break
         }
         if Self.isTerminalStopEvent(event) { callID = nil }
         eventContinuation.yield(event)

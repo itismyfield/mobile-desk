@@ -441,6 +441,8 @@ enum CallAISelectorCheck {
         try verifySSEParserAndStopDetector()
         try await verifyBridgeCallSessionProtocolEndToEnd()
         try await verifyP1RealBridgeProbeAndVoiceCallWithDictation()
+        try await verifyInterimProgressIsSpokenOnce(korean: true)
+        try await verifyInterimProgressIsSpokenOnce(korean: false)
         try await verifyP1StartScreenShareRoutesIntoPCAgentNeverSilent()
         try await verifyP1SelectionPersistsDuringActiveCall()
         try await verifyRuntimeAndControlCenterUnreachableNeverFallsBack()
@@ -744,6 +746,67 @@ enum CallAISelectorCheck {
         try expect(!runtime.isPCAgentCallActive && !runtime.hasSession, "stop() cleanly tears down PC Agent call")
         let deleted = await server.recordedPaths().contains { $0.0 == "DELETE" && $0.1 == "/api/mobile/v1/calls/call1234" }
         try expect(deleted, "stop() calls DELETE /api/mobile/v1/calls/{id}")
+    }
+
+    private static func verifyInterimProgressIsSpokenOnce(korean: Bool) async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(korean ? "ko" : "en", forKey: "language")
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dictation = MockDictationBackend()
+        var spoken: [String] = []
+        let progress = korean ? "잠시만요, 처리하고 있어요." : "One moment, I’m working on it."
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            dictationBackend: dictation,
+            onBridgeSpeak: { spoken.append($0) }
+        )
+        func push(_ id: Int, _ name: String, turn: String, text: String = "") async {
+            await server.pushSSE([
+                "id: \(id)", "event: \(name)",
+                #"data: {"call_id":"call1234","turn_id":"\#(turn)","origin_id":"o-\#(turn)","text":"\#(text)"}"#, "", ""
+            ].joined(separator: "\n"))
+        }
+
+        try await runtime.startCall()
+        await push(1, "ack", turn: "t1", text: "네")
+        await push(2, "interim", turn: "t1")
+        await push(3, "interim", turn: "t1")
+        await push(4, "answer", turn: "t1", text: "첫 답")
+        try await wait { spoken.last == "첫 답" }
+        try expect(spoken == ["네", progress, "첫 답"], "interim is spoken once in the app language before the answer")
+
+        await push(5, "interim", turn: "t2")
+        await push(6, "ack", turn: "t3", text: "네")
+        try await wait { spoken.count == 4 }
+        try expect(spoken.last == "네", "interim after the answer stays silent")
+
+        runtime.bridgeSpeechPlaybackDidFinish()
+        dictation.emit(.partial("그리고 내일 날씨도"))
+        await push(7, "interim", turn: "t3")
+        await push(8, "answer", turn: "t3", text: "둘째 답")
+        try await wait { spoken.last == "둘째 답" }
+        try expect(spoken.filter { $0 == progress }.count == 1, "interim stays silent while the user is talking")
+
+        await push(9, "ack", turn: "t4", text: "네")
+        await push(10, "stopped", turn: "t4")
+        await push(11, "interim", turn: "t4")
+        await push(12, "ack", turn: "t5", text: "네")
+        try await wait { spoken.count == 7 }
+        try expect(spoken.filter { $0 == progress }.count == 1, "interim stays silent after a stop")
+        await runtime.stop()
     }
 
     private static func verifyP1StartScreenShareRoutesIntoPCAgentNeverSilent() async throws {

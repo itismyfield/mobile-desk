@@ -46,6 +46,8 @@ final class ActiveBridgeCallState {
     var dictationStoppedByError = false
     var spokenAckTurns = Set<String>()
     var spokenSteerTurns = Set<String>()
+    var spokenInterimTurns = Set<String>()
+    var heardSpeechInCycle = false
 
     init(
         connectionID: Int,
@@ -674,6 +676,16 @@ extension CallRuntime {
                 inkText = trimmed
                 speakBridgeText(trimmed, replace: false)
             }
+        case .interim(_, let turnID, let originID):
+            guard active.hasActiveTurn, !active.heardSpeechInCycle else { return }
+            let keys = turnDedupKeys(turnID: turnID, originID: originID)
+            guard active.spokenInterimTurns.isDisjoint(with: keys) else { return }
+            active.spokenInterimTurns.formUnion(keys)
+            speakBridgeText(CallLocalization.text(
+                ko: "잠시만요, 처리하고 있어요.",
+                en: "One moment, I’m working on it.",
+                defaults: defaults
+            ), replace: false)
         case .goal(_, _, _, let text):
             active.hasActiveTurn = true
             updateBridgeGoal(text)
@@ -822,6 +834,7 @@ extension CallRuntime {
         let cycleID = UUID()
         active.dictationCycleID = cycleID
         active.sentPartialStopInCycle = false
+        active.heardSpeechInCycle = false
         active.prepareCycleEchoFilter()
 
         let config = DictationBackendConfiguration(
@@ -862,6 +875,7 @@ extension CallRuntime {
                 active.consecutiveDictationFailures = 0
             }
             guard shouldAcceptBridgeTranscript(trimmed, active: active) else { return }
+            active.heardSpeechInCycle = true
             guard active.canInterceptStop,
                   !active.sentPartialStopInCycle,
                   BridgeCallStopDetector.isStopUtterance(trimmed) else { return }
