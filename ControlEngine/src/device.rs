@@ -157,10 +157,9 @@ impl Session {
         binding: (Uuid, Uuid),
         deadline: Deadline,
         revoked: Arc<Cancel>,
-        stage: &mut Stage,
-        error_detail: &mut Option<String>,
+        progress: (&mut Stage, &mut Option<String>),
     ) -> Result<Self> {
-        *stage = Stage::Tunnel;
+        *progress.0 = Stage::Tunnel;
         let mut tls = tls_psk_handshake(stream, &key).await?;
         drop(key);
         let request = br#"{"type":"clientHandshakeRequest","mtu":16000}"#;
@@ -169,17 +168,7 @@ impl Session {
         frame.extend(request);
         tls.write_app_data(&frame).await?;
         let info = tunnel_info(&tls.read_app_data().await?)?;
-        Self::open(
-            tls,
-            info,
-            purpose,
-            binding,
-            deadline,
-            revoked,
-            stage,
-            error_detail,
-        )
-        .await
+        Self::open(tls, info, purpose, binding, deadline, revoked, progress).await
     }
 
     pub async fn open(
@@ -189,8 +178,7 @@ impl Session {
         binding: (Uuid, Uuid),
         deadline: Deadline,
         revoked: Arc<Cancel>,
-        stage: &mut Stage,
-        error_detail: &mut Option<String>,
+        progress: (&mut Stage, &mut Option<String>),
     ) -> Result<Self> {
         let mut tcp = Adapter::new(
             Box::new(wire),
@@ -199,6 +187,7 @@ impl Session {
         );
         tcp.set_mss(usize::from(info.client.mtu).min(8192) - 60);
         let mut adapter = tcp.to_async_handle();
+        let (stage, error_detail) = progress;
         *stage = Stage::ServiceDiscovery;
         let host_uuid = crate::proxy::shared_tunnel_host_uuid(info.client.address, info.server);
         let socket = adapter

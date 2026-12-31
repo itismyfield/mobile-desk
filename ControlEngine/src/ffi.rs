@@ -563,8 +563,7 @@ impl Running<'_> {
                         w.binding,
                         lifetime,
                         reservation.revoked.clone(),
-                        &mut self.stage,
-                        &mut self.error_detail,
+                        (&mut self.stage, &mut self.error_detail),
                     )
                     .await?;
                     Ok(Some(session))
@@ -603,8 +602,7 @@ impl Running<'_> {
                         w.binding,
                         lifetime,
                         revoked.clone(),
-                        &mut self.stage,
-                        &mut self.error_detail,
+                        (&mut self.stage, &mut self.error_detail),
                     )
                     .await
                 };
