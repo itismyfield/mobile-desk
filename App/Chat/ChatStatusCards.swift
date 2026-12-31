@@ -1,0 +1,222 @@
+import SwiftUI
+
+struct ChatOfflineBanner: View {
+    let model: ChatModel
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "wifi.slash")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("chatOfflineReadOnlyTitle")
+                    .font(.subheadline.weight(.semibold))
+                Text("chatOfflineReadOnlyBody")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button("chatReconnectBridge") {
+                model.refreshAll()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .frame(minHeight: 44)
+            .disabled(model.busy)
+            .accessibilityIdentifier("reconnectBridge")
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Color.orange.opacity(0.24), lineWidth: 1)
+        )
+        .accessibilityIdentifier("bridgeStatus")
+    }
+}
+
+struct ChatMissingSelectionBanner: View {
+    let model: ChatModel
+    @Binding var showingAgentPicker: Bool
+
+    @ViewBuilder
+    var body: some View {
+        switch model.selectionState {
+        case .missingAgent(let agentID):
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text("bridgeSelectedAgentUnavailable")
+                        .font(.subheadline.weight(.semibold))
+                }
+                Text(verbatim: agentID)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                Button("chatChooseAnotherAgent") {
+                    showingAgentPicker = true
+                }
+                .buttonStyle(.borderedProminent)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("chooseAnotherAgent")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+            .accessibilityIdentifier("missingSelectedAgentNotice")
+
+        case .missingChannel(_, let channelID):
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text("chatSelectedChannelUnavailable")
+                        .font(.subheadline.weight(.semibold))
+                }
+                Text(verbatim: channelID)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                Button("chatChooseAnotherChannel") {
+                    showingAgentPicker = true
+                }
+                .buttonStyle(.borderedProminent)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("chooseAnotherChannel")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+            .accessibilityIdentifier("missingSelectedChannelNotice")
+
+        case .none, .ready:
+            EmptyView()
+        }
+    }
+}
+
+struct ChatNoticeBanner: View {
+    let model: ChatModel
+    let key: LocalizedStringKey
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(key)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                model.notice = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("chatDismissNotice"))
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityIdentifier("status")
+    }
+}
+
+struct ChatNoSearchMatches: View {
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.title2)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("chatSearchNoMatchesTitle")
+                .font(.headline)
+            Text("chatSearchNoMatchesBody")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
+        .padding(.horizontal, 20)
+        .accessibilityIdentifier("chatSearchEmptyState")
+    }
+}
+
+struct ChatEmptyConversation: View {
+    @Environment(\.locale) private var locale
+    let model: ChatModel
+
+    var body: some View {
+        VStack(spacing: 12) {
+            AgentBotAvatarView(agentID: model.selectedAgent?.id ?? model.selectedAgentID ?? "agent", status: model.selectedAgentStatus, size: 56)
+            Text("chatEmptyConversationTitle")
+                .font(.headline)
+            if let title = model.selectedAgent?.title(locale) {
+                Text(String(format: String(localized: "chatEmptyConversationPrompt %@", locale: locale), title))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            } else {
+                Text("bridgeNoMessages")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
+        .padding(.horizontal, 20)
+    }
+}
+
+struct ChatWorkingStatus: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let model: ChatModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if reduceMotion {
+                Image(systemName: "ellipsis.circle")
+                    .foregroundStyle(.tint)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+            }
+            Text("waiting")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("cancelWait") {
+                model.cancelWaiting()
+            }
+            .font(.footnote.weight(.medium))
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("cancelWait")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+struct ChatDateSeparator: View {
+    let label: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack { Divider() }
+            Text(verbatim: label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            VStack { Divider() }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("chatDateSeparator")
+    }
+}

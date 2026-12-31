@@ -328,12 +328,17 @@ struct CallView: View {
             if !runtime.isLiveCallSupported { return "callOffline" }
             if !runtime.isSignedIn { return "callSignInRequired" }
         }
+        if runtime.isReconnecting {
+            return "callReconnecting"
+        }
         switch runtime.state {
         case .idle: return runtime.connecting ? "callConnecting" : "callIdle"
         case .connecting: return "callConnecting"
         case .live: return "callLive"
-        case .reconnecting: return runtime.connectionID == nil && !runtime.connecting ? "callInterrupted" : "callReconnecting"
-        case .ended(.connectionFailed): return runtime.connecting ? "callConnecting" : "callFailed"
+        case .reconnecting: return "callReconnecting"
+        case .ended(.connectionFailed):
+            if runtime.connecting { return "callConnecting" }
+            return runtime.endedAfterReconnectTimeout ? "callConnectionLost" : "callFailed"
         case .ended: return runtime.connecting ? "callConnecting" : "callEnded"
         }
     }
@@ -396,7 +401,8 @@ struct CallView: View {
                     )
                     .frame(maxWidth: 380)
                 }
-                if case .reconnecting = runtime.state, runtime.connectionID == nil, !runtime.connecting {
+                if case .reconnecting = runtime.state, runtime.connectionID == nil,
+                   !runtime.connecting, !runtime.isAutoReconnectActive {
                     Button("retry") { connect(resume: true) }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("callResumeButton")
@@ -765,6 +771,7 @@ struct CallView: View {
                 Text("2번 버튼").tag(CallTestAutoPrompt.button2)
                 Text("결제").tag(CallTestAutoPrompt.payAsk)
                 Text("47x29").tag(CallTestAutoPrompt.calc47x29)
+                Text("83x57").tag(CallTestAutoPrompt.calc83x57)
                 Text("전체").tag(CallTestAutoPrompt.fullSuite)
                 Text("음성").tag(CallTestAutoPrompt.voiceSuite)
             }
@@ -781,6 +788,14 @@ struct CallView: View {
                     Button("2번 버튼") { Task { _ = await runtime.sendText("Mobile Desk 화면에 어떤 버튼들이 보이는지 먼저 짧게 말해 주고, Mobile Desk의 2번 버튼을 눌러 줘.") } }
                         .buttonStyle(.bordered)
                         .disabled(!interactive)
+                }
+            }
+            if diag.screenControlStatus != "idle" || !diag.screenControlSteps.isEmpty || !diag.screenControlError.isEmpty {
+                Text("sc=\(diag.screenControlStatus)\(diag.screenControlError.isEmpty ? "" : " err=\(diag.screenControlError)")")
+                    .font(.caption.monospaced())
+                ForEach(Array(diag.screenControlSteps.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.caption2.monospaced())
                 }
             }
             if diag.suiteStatus != "idle" || !diag.suiteRecords.isEmpty {

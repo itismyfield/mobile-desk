@@ -1,0 +1,106 @@
+import SwiftUI
+
+struct ChatSearchState: Equatable {
+    var isShowing = false
+    var query = ""
+
+    var isActive: Bool {
+        isShowing && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+struct ChatSearchBar: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Binding var search: ChatSearchState
+    @FocusState.Binding var searchFocused: Bool
+    let matchCount: Int
+
+    var body: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    input
+                    HStack(spacing: 8) {
+                        if search.isActive {
+                            Text(verbatim: AppStrings.format("chatSearchMatchCountFormat", defaultValue: "%lld found", matchCount))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .accessibilityIdentifier("chatSearchCount")
+                        }
+                        Spacer(minLength: 0)
+                        Button("done") {
+                            close()
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("chatSearchDoneButton")
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    input
+                    if search.isActive {
+                        Text(verbatim: AppStrings.format("chatSearchMatchCountFormat", defaultValue: "%lld found", matchCount))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .accessibilityIdentifier("chatSearchCount")
+                    }
+                    Button("done") {
+                        close()
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityIdentifier("chatSearchDoneButton")
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chatSearchBar")
+    }
+
+    private var input: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("chatSearchPlaceholder", text: $search.query)
+                .textFieldStyle(.plain)
+                .font(.subheadline)
+                .submitLabel(.search)
+                .focused($searchFocused)
+                .accessibilityIdentifier("chatSearchField")
+            if !search.query.isEmpty {
+                Button {
+                    search.query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("chatSearchClear"))
+                .accessibilityIdentifier("chatSearchClearButton")
+            }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, search.query.isEmpty ? 10 : 0)
+        .frame(minHeight: 44)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func close() {
+        search = ChatSearchState()
+        searchFocused = false
+    }
+}

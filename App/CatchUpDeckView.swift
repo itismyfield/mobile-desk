@@ -1376,11 +1376,7 @@ struct CatchUpDeckOverlay: View {
         dictationTask?.cancel()
         dictationTask = Task {
             guard !Task.isCancelled else { return }
-            let lang = Voice.languages.resolve(
-                speechLocale,
-                preferred: Locale.preferredLanguages,
-                current: Locale.current.identifier
-            )
+            let lang = Voice.dictationLanguage(speechLocale)
             await voice.listen(lang, autoFinish: finishOnPause) { transcript in
                 store.setDraftText(prefix + transcript, for: cardID)
             }

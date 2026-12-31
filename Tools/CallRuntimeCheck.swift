@@ -220,14 +220,22 @@ private final class DeviceEngine: @unchecked Sendable {
 private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTransport, ControlActionDriver {
     let keychain = Keychain()
     lazy var auth = SkydiveAuthStore(keychain: keychain) { [weak self] _ in
-        await MainActor.run { self?.refresh() }
+        let error: Error? = await MainActor.run {
+            self?.refresh()
+            guard let self, !self.refreshErrors.isEmpty else { return nil }
+            return self.refreshErrors.removeFirst()
+        }
+        if let error { throw error }
         return SkydiveAuthSession(accessToken: "renewed", accountID: nil, expiresAt: nil)
     }
     var browserCount = 0
     var exchanges = 0
     var refreshCount = 0
+    var refreshErrors: [Error] = []
     var posts: [Data] = []
     var postErrors: [Error] = []
+    var postStatuses: [Int] = []
+    var onPost: (@MainActor () async -> Void)?
     var peers: [Peer] = []
     var replies: [Data] = []
     var failDataChannelSend = false
@@ -274,6 +282,7 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
         idleNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         isMicrophoneActive: (@MainActor () -> Bool)? = nil,
         screenShareReconnectDelays: [Duration] = [.seconds(1), .seconds(3)],
+        callReconnectWindow: Duration? = nil,
         bridgeSession: @escaping @Sendable () -> any BridgeCallSessionProtocol = { BridgeCallSession() },
         onSpeak: (@MainActor (String) -> Void)? = nil
     ) -> CallRuntime {
@@ -325,13 +334,14 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
             idleNow: idleNow,
             isMicrophoneActive: isMicrophoneActive,
             screenShareReconnectDelays: screenShareReconnectDelays,
+            callReconnectWindow: callReconnectWindow,
             bridgeCallSessionFactory: bridgeSession,
             bridgeAudioActivator: self,
             onBridgeSpeak: onSpeak
         )
     }
 
-    func exchange(_ request: URLRequest, oauth: Bool) throws -> (Data, URLResponse) {
+    func exchange(_ request: URLRequest, oauth: Bool) async throws -> (Data, URLResponse) {
         guard let url = request.url, let body = request.httpBody, request.httpMethod == "POST",
               let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
         else { throw SkydiveAccountError.invalidRequest }
@@ -342,8 +352,17 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
             return (Data(#"{"access_token":"fixture","refresh_token":"saved","expires_in":3600}"#.utf8), response)
         }
         guard url.path == "/realtime/sd" else { throw SkydiveAccountError.invalidRequest }
+        if let hook = onPost {
+            onPost = nil
+            await hook()
+        }
         if !postErrors.isEmpty {
             throw postErrors.removeFirst()
+        }
+        if !postStatuses.isEmpty {
+            let status = postStatuses.removeFirst()
+            let errResponse = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+            return (Data(), errResponse)
         }
         posts.append(body)
         return (Data(#"{"transport":{"sdp":"v=0\r\ns=answer\r\n"}}"#.utf8), response)
@@ -936,6 +955,286 @@ private enum CallRuntimeCheck {
         try check(recoverRuntime.isScreenSharing && recoverCap.stops == 0, "recovered call keeps screen share without re-prompt")
         await recoverRuntime.stop()
         try check(!recoverRuntime.isScreenSharing && recoverCap.stops == 1, "owner stop ends recovered screen share")
+
+        let voiceRecoverDevices = Devices()
+        let voiceRecover = voiceRecoverDevices.runtime(screenShareReconnectDelays: [.milliseconds(20), .milliseconds(20), .milliseconds(20)])
+        voiceRecover.enteredForeground()
+        voiceRecover.screenUnlocked()
+        try await voiceRecover.signIn()
+        try await voiceRecover.startCall()
+        let initialVoicePeer = voiceRecoverDevices.peers[0]
+        await initialVoicePeer.receive(Data(#"{"type":"memory.update","update":{"update_id":"m-v1","base_revision":0}}"#.utf8))
+        voiceRecoverDevices.postErrors = [URLError(.notConnectedToInternet)]
+        await initialVoicePeer.disconnect()
+        guard case .reconnecting = voiceRecover.state else { throw Failure(scenario: "voice auto-reconnect state", line: #line) }
+        try check(voiceRecover.isReconnecting && voiceRecover.isAutoReconnectActive, "voice-only call enters automatic reconnect")
+        try await eventually("voice-only call returns before window ends") {
+            if case .live = voiceRecover.state, voiceRecoverDevices.peers.count == 3 { return true }
+            return false
+        }
+        try check(!voiceRecover.isReconnecting && !voiceRecover.endedAfterReconnectTimeout, "voice-only call clears reconnecting after return")
+        guard let resumedPost = voiceRecoverDevices.posts.last,
+              let resumedJSON = try JSONSerialization.jsonObject(with: resumedPost) as? [String: Any],
+              let resumedSession = resumedJSON["session"] as? [String: Any],
+              let resumedContext = resumedSession["context"] as? String,
+              let resumedSnapshot = resumedSession["state_snapshot"] as? [String: Any] else {
+            throw Failure(scenario: "voice resumed payload", line: #line)
+        }
+        try check(resumedContext.contains("This call just reconnected; continue the conversation naturally without greeting again.") &&
+                  resumedSnapshot["revision"] as? Int == 1,
+                  "reconnected call preserves conversation history and suppresses greeting again")
+        let secondVoicePeer = voiceRecoverDevices.peers[2]
+        await secondVoicePeer.disconnect()
+        try check(voiceRecover.isReconnecting, "second network loss triggers reconnect again")
+        try await eventually("second loss recovers cleanly") {
+            if case .live = voiceRecover.state, voiceRecoverDevices.peers.count == 4 { return true }
+            return false
+        }
+        await voiceRecover.stop()
+        try check(voiceRecover.state == .ended(.ownerStop) && !voiceRecover.isReconnecting, "owner stop does not trigger reconnect")
+
+        let refreshRetryDevices = Devices()
+        let refreshRetry = refreshRetryDevices.runtime(screenShareReconnectDelays: [.milliseconds(15), .milliseconds(15)])
+        refreshRetry.enteredForeground()
+        refreshRetry.screenUnlocked()
+        try await refreshRetry.signIn()
+        try await refreshRetry.startCall()
+        refreshRetryDevices.postStatuses = [401]
+        refreshRetryDevices.refreshErrors = [SkydiveAuthError.refreshFailed]
+        await refreshRetryDevices.peers[0].disconnect()
+        try await eventually("transient refresh failure keeps signed in and recovers") {
+            if case .live = refreshRetry.state, refreshRetry.isSignedIn, refreshRetryDevices.peers.count == 3 { return true }
+            return false
+        }
+        await refreshRetry.stop()
+
+        let voiceGiveUpDevices = Devices()
+        let voiceGiveUp = voiceGiveUpDevices.runtime(screenShareReconnectDelays: [.milliseconds(15), .milliseconds(15)])
+        voiceGiveUp.enteredForeground()
+        voiceGiveUp.screenUnlocked()
+        try await voiceGiveUp.signIn()
+        try await voiceGiveUp.startCall()
+        voiceGiveUpDevices.postErrors = [URLError(.notConnectedToInternet), URLError(.notConnectedToInternet)]
+        await voiceGiveUpDevices.peers[0].disconnect()
+        try await eventually("voice-only call gives up after reconnect window") {
+            voiceGiveUp.state == .ended(.connectionFailed) && voiceGiveUp.endedAfterReconnectTimeout
+        }
+        try check(!voiceGiveUp.isReconnecting && !voiceGiveUp.hasSession, "give-up leaves call ready to start again")
+
+        let stuckAttemptDevices = Devices()
+        let stuckAttempt = stuckAttemptDevices.runtime(
+            screenShareReconnectDelays: [.milliseconds(10), .milliseconds(10)],
+            callReconnectWindow: .milliseconds(50)
+        )
+        stuckAttempt.enteredForeground()
+        stuckAttempt.screenUnlocked()
+        try await stuckAttempt.signIn()
+        try await stuckAttempt.startCall()
+        stuckAttemptDevices.onPost = {
+            try? await Task.sleep(for: .seconds(5))
+        }
+        await stuckAttemptDevices.peers[0].disconnect()
+        try await eventually("stuck reconnect attempt cut off at deadline and transitions to lost") {
+            stuckAttempt.state == .ended(.connectionFailed) && stuckAttempt.endedAfterReconnectTimeout &&
+                !stuckAttempt.isReconnecting && stuckAttempt.connectionID == nil && !stuckAttempt.connecting
+        }
+
+        let stopWhileWaitingDevices = Devices()
+        let stopWhileWaiting = stopWhileWaitingDevices.runtime(screenShareReconnectDelays: [.seconds(5), .seconds(5)])
+        stopWhileWaiting.enteredForeground()
+        stopWhileWaiting.screenUnlocked()
+        try await stopWhileWaiting.signIn()
+        try await stopWhileWaiting.startCall()
+        await stopWhileWaitingDevices.peers[0].disconnect()
+        try check(stopWhileWaiting.isReconnecting && stopWhileWaiting.isAutoReconnectActive, "waiting to reconnect before owner stop")
+        await stopWhileWaiting.stop()
+        try check(stopWhileWaiting.state == .ended(.ownerStop) && !stopWhileWaiting.isAutoReconnectActive && !stopWhileWaiting.endedAfterReconnectTimeout,
+                  "ending call while waiting cancels reconnect immediately")
+
+        let authFailDevices = Devices()
+        let authFail = authFailDevices.runtime(screenShareReconnectDelays: [.milliseconds(15), .milliseconds(15)])
+        authFail.enteredForeground()
+        authFail.screenUnlocked()
+        try await authFail.signIn()
+        try await authFail.startCall()
+        authFailDevices.postStatuses = [401]
+        authFailDevices.refreshErrors = [SkydiveAuthError.unauthorized]
+        await authFailDevices.peers[0].disconnect()
+        try await eventually("sign-in failure stops reconnect immediately") {
+            authFail.state == .ended(.ownerStop) && !authFail.isSignedIn
+        }
+        try check(!authFail.endedAfterReconnectTimeout && authFailDevices.peers.count == 2,
+                  "sign-in failure does not retry after unauthorized")
+
+        let controlDropDevices = Devices()
+        let controlDrop = controlDropDevices.runtime(screenShareReconnectDelays: [.milliseconds(15), .milliseconds(15)])
+        controlDrop.enteredForeground()
+        controlDrop.screenUnlocked()
+        try await controlDrop.signIn()
+        let controlCap = Capture()
+        await controlDrop.startScreenShare(capture: controlCap.start)
+        controlCap.ready(layout)
+        try await eventually("control drop live") { controlDrop.canControl && controlDrop.isScreenSharing }
+        let dupCommand = Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"cmd-dup-1","command":{"type":"computer.press","name":"home"}}]}"#.utf8)
+        await controlDropDevices.peers[0].receive(dupCommand)
+        try await eventually("first command executed") { controlDropDevices.actions.count == 1 }
+        guard let firstGrant = controlDropDevices.armed.first else {
+            throw Failure(scenario: "control before drop", line: #line)
+        }
+        await controlDropDevices.peers[0].disconnect()
+        try check(!controlDrop.canControl && controlDropDevices.disarmed.contains(firstGrant),
+                  "device control is released during network loss")
+        try await eventually("control drop recovered") {
+            if case .live = controlDrop.state, controlDrop.canControl, controlDropDevices.peers.count == 2 { return true }
+            return false
+        }
+        await controlDropDevices.peers[1].receive(dupCommand)
+        try await eventually("duplicate command replied from preserved ledger") { controlDropDevices.replies.count >= 2 }
+        try check(controlDropDevices.actions.count == 1,
+                  "re-delivered command after reconnect is not executed a second time")
+        await controlDrop.stop()
+
+        let bgWhileReconnectDevices = Devices()
+        let bgWhileReconnect = bgWhileReconnectDevices.runtime(screenShareReconnectDelays: [.milliseconds(20), .milliseconds(20)])
+        bgWhileReconnect.enteredForeground()
+        bgWhileReconnect.screenUnlocked()
+        try await bgWhileReconnect.signIn()
+        try await bgWhileReconnect.startCall()
+        bgWhileReconnectDevices.postErrors = [URLError(.notConnectedToInternet)]
+        await bgWhileReconnectDevices.peers[0].disconnect()
+        try check(bgWhileReconnect.isReconnecting && bgWhileReconnect.isAutoReconnectActive, "bg test entered reconnect")
+        await bgWhileReconnect.enteredBackground()
+        try check(bgWhileReconnect.isReconnecting && bgWhileReconnect.isAutoReconnectActive,
+                  "going to background while reconnecting keeps reconnect active")
+        try await eventually("reconnecting call recovers in background") {
+            if case .live = bgWhileReconnect.state, bgWhileReconnectDevices.peers.count == 3 { return true }
+            return false
+        }
+        await bgWhileReconnect.stop()
+
+        let phoneWhileReconnectDevices = Devices()
+        let phoneWhileReconnect = phoneWhileReconnectDevices.runtime(screenShareReconnectDelays: [.milliseconds(15), .milliseconds(15), .milliseconds(15)])
+        phoneWhileReconnect.enteredForeground()
+        phoneWhileReconnect.screenUnlocked()
+        try await phoneWhileReconnect.signIn()
+        try await phoneWhileReconnect.startCall()
+        phoneWhileReconnectDevices.onPost = {
+            if let activeID = phoneWhileReconnect.connectionID {
+                await phoneWhileReconnect.interrupted(connectionID: activeID, routeLost: false)
+            }
+        }
+        await phoneWhileReconnectDevices.peers[0].disconnect()
+        try check(phoneWhileReconnect.isReconnecting && phoneWhileReconnect.isAutoReconnectActive, "phone test entered reconnect")
+        try await eventually("phone call interruption during reconnect attempt recovers on retry") {
+            if case .live = phoneWhileReconnect.state, phoneWhileReconnectDevices.peers.count >= 3, !phoneWhileReconnect.isReconnecting {
+                return true
+            }
+            return false
+        }
+        let beforeLivePhoneID = phoneWhileReconnect.connectionID
+        if let activeID = beforeLivePhoneID {
+            await phoneWhileReconnect.interrupted(connectionID: activeID, routeLost: false)
+        }
+        try check(phoneWhileReconnect.isReconnecting && phoneWhileReconnect.isAutoReconnectActive,
+                  "incoming phone call while live enters automatic reconnect")
+        try await eventually("live call recovers after phone call interruption") {
+            if case .live = phoneWhileReconnect.state, phoneWhileReconnect.connectionID != beforeLivePhoneID, !phoneWhileReconnect.isReconnecting {
+                return true
+            }
+            return false
+        }
+        await phoneWhileReconnect.stop()
+
+        let lockWhileReconnectDevices = Devices()
+        let lockWhileReconnect = lockWhileReconnectDevices.runtime(screenShareReconnectDelays: [.seconds(5), .seconds(5)])
+        lockWhileReconnect.enteredForeground()
+        lockWhileReconnect.screenUnlocked()
+        try await lockWhileReconnect.signIn()
+        try await lockWhileReconnect.startCall()
+        await lockWhileReconnectDevices.peers[0].disconnect()
+        try check(lockWhileReconnect.isReconnecting && lockWhileReconnect.isAutoReconnectActive, "voice call waiting before lock")
+        await lockWhileReconnect.screenLocked()
+        try check(lockWhileReconnect.state == .ended(.ownerStop) && !lockWhileReconnect.isReconnecting &&
+                  !lockWhileReconnect.isAutoReconnectActive && !lockWhileReconnect.endedAfterReconnectTimeout,
+                  "device lock while voice call is reconnecting cancels reconnect and ends cleanly")
+
+        let lockShareDevices = Devices()
+        let lockShare = lockShareDevices.runtime(screenShareReconnectDelays: [.seconds(5), .seconds(5)])
+        lockShare.enteredForeground()
+        lockShare.screenUnlocked()
+        try await lockShare.signIn()
+        let lockCap = Capture()
+        await lockShare.startScreenShare(capture: lockCap.start)
+        lockCap.ready(layout)
+        try await eventually("lock share live") { lockShare.hasSession && lockShare.isScreenSharing }
+        await lockShareDevices.peers[0].disconnect()
+        try check(lockShare.isReconnecting && lockShare.isAutoReconnectActive && lockShare.isScreenSharing,
+                  "screen share call waiting before lock")
+        await lockShare.screenLocked()
+        try check(lockShare.state == .ended(.ownerStop) && !lockShare.isReconnecting &&
+                  !lockShare.isAutoReconnectActive && !lockShare.isScreenSharing && lockCap.stops == 1,
+                  "device lock while screen share call is reconnecting stops capture and cancels reconnect")
+
+        actor ReconnectingPCStreamSession: BridgeCallSessionProtocol {
+            private var handler: (@Sendable (Bool) -> Void)?
+            private var continuation: AsyncStream<BridgeCallEvent>.Continuation?
+
+            func start(
+                agentID: String,
+                deviceUDID: String?,
+                callInstructionPacket: String?,
+                model: String?,
+                effort: String?
+            ) async throws -> BridgeCallStartResult {
+                BridgeCallStartResult(callID: "pc-reconnect-1", agentID: agentID, status: "active")
+            }
+
+            func events() -> AsyncStream<BridgeCallEvent> {
+                AsyncStream { continuation in
+                    self.continuation = continuation
+                }
+            }
+
+            func sendUtterance(_ text: String, originID: String) async throws -> BridgeCallTurnReceipt {
+                BridgeCallTurnReceipt(turnID: nil, callID: "pc-reconnect-1", originID: originID, steered: false, stopped: false, ackText: nil)
+            }
+
+            func stopCurrentTurn() async throws {}
+
+            @discardableResult
+            func close() async -> BridgeError? {
+                continuation?.finish()
+                continuation = nil
+                return nil
+            }
+
+            func setStreamStateHandler(_ handler: (@Sendable (Bool) -> Void)?) {
+                self.handler = handler
+            }
+
+            func emitReconnecting(_ value: Bool) {
+                handler?(value)
+            }
+        }
+        let pcStreamSession = ReconnectingPCStreamSession()
+        let pcStreamDevices = Devices()
+        let pcStreamRuntime = pcStreamDevices.runtime(bridgeSession: { pcStreamSession })
+        pcStreamRuntime.enteredForeground()
+        pcStreamRuntime.screenUnlocked()
+        try await pcStreamRuntime.startPCAgentCall(agentID: "agent-1", model: "sonnet", effort: "low")
+        try check(!pcStreamRuntime.isReconnecting, "pc agent call starts live without reconnecting")
+        await pcStreamSession.emitReconnecting(true)
+        try await eventually("pc agent stream shows reconnecting") { pcStreamRuntime.isReconnecting && pcStreamRuntime.isAutoReconnectActive }
+        await pcStreamRuntime.screenLocked()
+        try check(pcStreamRuntime.isPCAgentCallActive && pcStreamRuntime.isReconnecting,
+                  "device lock keeps pc agent call and stream reconnect alive")
+        await pcStreamSession.emitReconnecting(false)
+        try await eventually("pc agent stream clears reconnecting on return") { !pcStreamRuntime.isReconnecting }
+        await pcStreamSession.emitReconnecting(true)
+        try await eventually("pc agent stream re-enters reconnecting") { pcStreamRuntime.isReconnecting }
+        await pcStreamRuntime.stop()
+        try check(!pcStreamRuntime.isReconnecting && !pcStreamRuntime.isAutoReconnectActive,
+                  "stopping pc agent call clears stream reconnecting state")
     }
 
     private static func upgrade() async throws {

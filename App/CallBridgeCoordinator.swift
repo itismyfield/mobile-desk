@@ -333,6 +333,24 @@ extension CallRuntime {
             await bridgeAudioActivator?.deactivate(policy: policy)
             throw CancellationError()
         }
+        #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+        let onTurn: (@Sendable (Int, Int, Int, Int, String) async -> Void)? = { @MainActor [weak self] turn, capMs, modMs, dispMs, summary in
+            guard let self else { return }
+            self.diagnostics.screenControlStatus = "step \(turn)"
+            self.diagnostics.screenControlSteps.append("T\(turn) cap=\(capMs)ms mod=\(modMs)ms disp=\(dispMs)ms \(summary)")
+        }
+        let onFinish: (@Sendable (String, Int, Int) async -> Void)? = { @MainActor [weak self] outcome, turns, totalMs in
+            guard let self else { return }
+            self.diagnostics.screenControlStatus = "\(outcome) (\(turns) steps, \(totalMs)ms)"
+            self.diagnostics.screenControlTotalMs = totalMs
+            if outcome.hasPrefix("error:") {
+                self.diagnostics.screenControlError = outcome
+            }
+        }
+        #else
+        let onTurn: (@Sendable (Int, Int, Int, Int, String) async -> Void)? = nil
+        let onFinish: (@Sendable (String, Int, Int) async -> Void)? = nil
+        #endif
         let hooks = ScreenControlCallLoop.Hooks(capture: { @MainActor [weak self] completion in
             guard let self, self.connectionID == id, self.canControl, self.isScreenSharing,
                   let session = self.screenShareSession else { throw ScreenShareError.captureFailed }
@@ -353,11 +371,14 @@ extension CallRuntime {
                   !CallInstructionAssembler.containsSensitiveData(text),
                   !CallInstructionAssembler.containsSensitiveData(goal) else { return }
             self.updateGoal(goal)
-        }, hardStop: {}, teardown: {})
+        }, hardStop: {}, teardown: {}, onTurn: onTurn, onFinish: onFinish)
         let loop = ScreenControlCallLoop(model: screenControlModel, instructions: request.packet.instructions, hooks: hooks)
         activeBridgeCall = ActiveBridgeCallState(connectionID: id, backend: .screenControl(loop), audioPolicy: policy)
         sessionStartedConnectionID = id
         await flushPendingMemories(connectionID: id)
+        #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+        scheduleAutoPromptIfNeeded(connectionID: id)
+        #endif
     }
 
     func connectPCAgentBridge(request: CallStartRequest, connectionID: Int) async throws {
@@ -422,6 +443,13 @@ extension CallRuntime {
             audioPolicy: policy
         )
         activeBridgeCall = active
+        await session.setStreamStateHandler { [weak self, weak active] reconnecting in
+            Task { @MainActor [weak self, weak active] in
+                guard let self, let active, self.activeBridgeCall === active else { return }
+                guard self.reconnect.setStreamReconnecting(reconnecting) else { return }
+                self.publish()
+            }
+        }
 
         let stream = await session.events()
         active.eventTask = Task { @MainActor [weak self, weak active] in
@@ -437,6 +465,7 @@ extension CallRuntime {
     func teardownActiveBridgeCall(_ active: ActiveBridgeCallState, suppressDeleteNotice: Bool = false) async {
         if activeBridgeCall === active {
             activeBridgeCall = nil
+            _ = reconnect.setStreamReconnecting(false)
         }
         active.dictationRestartTask?.cancel()
         active.dictationRestartTask = nil
@@ -512,7 +541,14 @@ extension CallRuntime {
                 try await loop.receive(.final(trimmed))
                 return activeBridgeCall === active && active.screenControlTurn == id
             } catch {
+                #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+                diagnostics.screenControlError = "\(error)"
+                #endif
                 guard activeBridgeCall === active, active.screenControlTurn == id, !(error is CancellationError) else { return false }
+                if error is URLError {
+                    await connectionFailed(connectionID: active.connectionID)
+                    return false
+                }
                 let message: (String, String)
                 switch error {
                 case ScreenControlError.rateLimited(_, true):

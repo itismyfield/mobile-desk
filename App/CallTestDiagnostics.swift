@@ -68,6 +68,10 @@ final class CallTestDiagnostics {
     var suiteActiveIndex: Int?
     var suiteStepLastActivity: ContinuousClock.Instant?
     var suiteStepReceivedInk = false
+    var screenControlStatus = "idle"
+    var screenControlTotalMs = 0
+    var screenControlError = ""
+    var screenControlSteps: [String] = []
 
     func resetCall() {
         httpStatus = 0
@@ -113,6 +117,10 @@ final class CallTestDiagnostics {
         suiteActiveIndex = nil
         suiteStepLastActivity = nil
         suiteStepReceivedInk = false
+        screenControlStatus = "idle"
+        screenControlTotalMs = 0
+        screenControlError = ""
+        screenControlSteps = []
     }
 
     static func timestampNow() -> String {

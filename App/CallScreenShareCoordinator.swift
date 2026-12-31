@@ -616,8 +616,7 @@ extension CallRuntime {
         screenShareID = nil
         isScreenSharing = false
         lastScreenFrameSentAt = nil
-        screenShareReconnectTask?.cancel()
-        screenShareReconnectTask = nil
+        reconnect.cancel()
         screenDial?.cancel()
         screenDial = nil
         screenShareSession?.stop()
@@ -640,38 +639,39 @@ extension CallRuntime {
     }
 
     func scheduleScreenShareReconnectIfNeeded() {
-        guard isScreenSharing, screenDial == nil, !stopping,
-              case .reconnecting = state, connectionID == nil, !connecting else { return }
-        guard screenShareReconnectTask == nil else { return }
-        let delays = screenShareReconnectDelays
+        guard screenDial == nil, !stopping,
+              case .reconnecting(let live, _) = state, live.request.route != .agentDesk,
+              connectionID == nil, !connecting else { return }
         let audioMode = activeAudioMode ?? savedAudioRouteMode
-        screenShareReconnectTask = Task { @MainActor [weak self] in
-            defer { self?.screenShareReconnectTask = nil }
-            for delay in delays {
-                do {
-                    try await Task.sleep(for: delay)
-                } catch {
-                    return
-                }
-                guard let self, !Task.isCancelled, self.isScreenSharing, !self.stopping,
+        let hadScreenShare = isScreenSharing
+        reconnect.scheduleIfNeeded(
+            canContinue: { [weak self] in
+                guard let self, !self.stopping, (!hadScreenShare || self.isScreenSharing),
                       case .reconnecting = self.state, self.connectionID == nil, !self.connecting else {
-                    return
+                    return false
                 }
-                do {
-                    try await self.startCall(audioMode: audioMode, resume: true)
-                    if case .live = self.state { return }
-                } catch {
-                    if Task.isCancelled || !self.isScreenSharing || self.stopping { return }
-                    if case .ended = self.state { return }
+                return true
+            },
+            attempt: { [weak self] in
+                guard let self else { return false }
+                try await self.startCall(audioMode: audioMode, resume: true)
+                if case .live = self.state { return true }
+                return false
+            },
+            onAttemptTimedOut: { [weak self] in
+                guard let self else { return }
+                self.dialID = nil
+                if let id = self.coordinator.connectionID {
+                    await self.coordinator.connectionFailed(connectionID: id)
+                    self.publish()
                 }
+            },
+            onGiveUp: { [weak self] in
+                guard let self else { return }
+                await self.coordinator.reconnectFailed()
+                self.publish()
             }
-            guard let self, !Task.isCancelled, self.isScreenSharing, !self.stopping,
-                  case .reconnecting = self.state, self.connectionID == nil, !self.connecting else {
-                return
-            }
-            await self.coordinator.reconnectFailed()
-            self.publish()
-        }
+        )
     }
 
     func startPlaceholderVideoPumpIfNeeded() {

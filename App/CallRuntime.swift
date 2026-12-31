@@ -156,7 +156,7 @@ final class CallRuntime: SkydiveCommandHost {
     var lastBackgroundInkNotification: String?
     let idleMonitor: CallIdleMonitor
     let micTracker = MicrophoneActivityTracker()
-    private var dialID: UUID?
+    var dialID: UUID?
     var sessionStartedConnectionID: Int?
     private var consecutiveRemoteErrors = 0
     var restoredAccount = false
@@ -220,8 +220,8 @@ final class CallRuntime: SkydiveCommandHost {
     let combinedRoute: CombinedTunnelControlAdapter
     let transport: (any CallTransport)?
     let coordinator: CallCoordinator
-    var screenShareReconnectTask: Task<Void, Never>?
-    let screenShareReconnectDelays: [Duration]
+    let reconnect: CallReconnectController
+    var callCommandLedger = [String: SkydiveCommandResult]()
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
     var testHarness = CallRuntimeTestHarness()
     #endif
@@ -251,6 +251,9 @@ final class CallRuntime: SkydiveCommandHost {
     }
 
     var isPCAgentCallActive: Bool { activeBridgeCall?.session != nil }
+    var isReconnecting: Bool { reconnect.isReconnecting(sessionState: state) }
+    var isAutoReconnectActive: Bool { reconnect.isAutoReconnectActive }
+    var endedAfterReconnectTimeout: Bool { reconnect.timedOut }
 
     var hasSession: Bool {
         switch state {
@@ -379,7 +382,8 @@ final class CallRuntime: SkydiveCommandHost {
         closePrewarmedLink: (@MainActor () async -> Void)? = nil,
         onCellularNotification: (@MainActor (CellularControlNotification) -> Void)? = nil,
         registerIntents: Bool = false,
-        screenShareReconnectDelays: [Duration] = [.seconds(1), .seconds(3)],
+        screenShareReconnectDelays: [Duration] = CallReconnectController.defaultDelays,
+        callReconnectWindow: Duration? = nil,
         initialPCBridgeStatus: CallPCBridgeStatus = .unreachable,
         pcBridgeProbe: (@Sendable () async -> CallPCBridgeStatus)? = nil,
         loadCachedPCAgents: @escaping @Sendable () async -> [BridgeAgent] = { [] },
@@ -398,7 +402,7 @@ final class CallRuntime: SkydiveCommandHost {
         self.screenControlModel = screenControlCredentials.map {
             OpenAIResponsesScreenControlClient(keychain: $0, send: screenControlSend)
         }
-        self.screenShareReconnectDelays = screenShareReconnectDelays
+        self.reconnect = CallReconnectController(delays: screenShareReconnectDelays, window: callReconnectWindow)
         self.callAISelection = CallAISelectionStore.load(from: defaults)
         self.pcBridgeStatus = initialPCBridgeStatus
         self.pcBridgeProbe = pcBridgeProbe
@@ -866,6 +870,9 @@ final class CallRuntime: SkydiveCommandHost {
             }
             guard canUpgrade else { throw Failure.busy }
         }
+        if !reconnect.isAttemptInFlight {
+            reconnect.cancel(resetTimedOut: true)
+        }
         let id = UUID()
         dialID = id
         if !resume {
@@ -874,6 +881,7 @@ final class CallRuntime: SkydiveCommandHost {
             }
         }
         endedForInactivity = false
+        reconnect.clearTimedOut()
         screenShareError = nil
         notificationReplyNotice = nil
         let previousInjectedMemories = injectedMemories
@@ -1015,8 +1023,11 @@ final class CallRuntime: SkydiveCommandHost {
             #if MOBILE_DESK_LOCAL_TUNNEL_TEST
             testHarness.recordExchangeError(error)
             #endif
-            if !screenControl, dialID == id, error is SkydiveAuthError || error as? SkydiveAccountError == .unauthorized {
+            if !screenControl, dialID == id, CallReconnectController.isTerminalSignInFailure(error) {
                 skydiveSignedIn = false
+                if case .reconnecting = coordinator.state { await coordinator.scopeChanged() }
+            } else if screenControl, dialID == id, CallReconnectController.isTerminalSignInFailure(error) {
+                screenControlSignedIn = false
                 if case .reconnecting = coordinator.state { await coordinator.scopeChanged() }
             }
             throw error
@@ -1070,8 +1081,8 @@ final class CallRuntime: SkydiveCommandHost {
         testHarness.cancelAutoPrompt()
         #endif
         dialID = nil
-        screenShareReconnectTask?.cancel()
-        screenShareReconnectTask = nil
+        reconnect.cancel(resetTimedOut: true)
+        _ = reconnect.setStreamReconnecting(false)
         await coordinator.ownerStop()
         publish()
         stopping = false
@@ -1085,7 +1096,7 @@ final class CallRuntime: SkydiveCommandHost {
         scheduleScreenShareReconnectIfNeeded()
     }
 
-    private func connectionFailed(connectionID: Int) async {
+    func connectionFailed(connectionID: Int) async {
         guard coordinator.connectionID == connectionID else { return }
         await coordinator.connectionFailed(connectionID: connectionID)
         publish()
@@ -1107,6 +1118,7 @@ final class CallRuntime: SkydiveCommandHost {
             clearRecallTasks()
             clearMemoryNotice()
             if !hasSession {
+                callCommandLedger.removeAll()
                 clearKnownMemories()
                 injectedMemories = []
                 injectedMemoryState = .idle
@@ -1138,6 +1150,7 @@ final class CallRuntime: SkydiveCommandHost {
             #endif
         }
         if activeBridgeCall == nil {
+            _ = reconnect.setStreamReconnecting(false)
             startPlaceholderVideoPumpIfNeeded()
         }
         if case .live(let live) = state, let activeID = connectionID,
@@ -1147,6 +1160,9 @@ final class CallRuntime: SkydiveCommandHost {
             idleMonitor.stop()
         }
         syncLiveActivityOnPublish()
+        if let announcement = reconnect.syncPhase(sessionState: state) {
+            postReconnectAnnouncement(announcement)
+        }
         if !hasSession { activeAudioMode = nil }
         if case .ended(let reason) = state, isScreenSharing, screenDial == nil {
             if reason == .connectionFailed {
@@ -1218,9 +1234,28 @@ final class CallRuntime: SkydiveCommandHost {
         #endif
         if !coordinator.isPCAgentCall {
             dialID = nil
+            reconnect.cancel(resetTimedOut: true)
         }
         await coordinator.screenLocked()
         publish()
+    }
+
+    private func postReconnectAnnouncement(_ announcement: CallReconnectController.Announcement) {
+        #if os(iOS)
+        let store = defaults ?? .standard
+        let message: String
+        switch announcement {
+        case .reconnecting:
+            message = AppStrings.text("callReconnecting", defaultValue: "Reconnecting…", defaults: store)
+        case .reconnected:
+            message = AppStrings.text("callReconnectedAnnouncement", defaultValue: "Reconnected to call.", defaults: store)
+        case .connectionLost:
+            message = AppStrings.text("callConnectionLost", defaultValue: "Connection lost. Call ended.", defaults: store)
+        }
+        UIAccessibility.post(notification: .announcement, argument: message)
+        #else
+        _ = announcement
+        #endif
     }
 
     func stopControl() async {
@@ -1422,7 +1457,14 @@ final class CallRuntime: SkydiveCommandHost {
                 ScreenVideoLayout(screenWidth: $0.width, screenHeight: $0.height)
             }
             runtime.lastRejection = nil
-            runtime.commands = SkydiveCommandAdapter(host: runtime, layout: layout)
+            runtime.commands = SkydiveCommandAdapter(
+                host: runtime,
+                layout: layout,
+                initialLedger: runtime.callCommandLedger,
+                onLedgerUpdate: { [weak runtime] id, result in
+                    runtime?.callCommandLedger[id] = result
+                }
+            )
             #if os(iOS)
             if layout != nil {
                 Task {
@@ -1524,18 +1566,24 @@ final class CallRuntime: SkydiveCommandHost {
                 expectsFollowUp = false
             }
             let commandTask = adapter.receive(event) { [weak runtime] results in
-                guard let runtime, runtime.commands === adapter else { return }
-                let responseToken = expectsFollowUp
-                    ? runtime.idleMonitor.markAwaitingResponse(connectionID: connectionID)
-                    : nil
-                let sent = await transport.sendResults(results, heldModifiers: adapter.activeHeldModifiers, connectionID: connectionID)
-                if !sent, let responseToken {
-                    runtime.idleMonitor.turnCompleted(connectionID: connectionID, token: responseToken)
+                guard let runtime else { return }
+                let shouldHangup = adapter.hangupID.map { id in
+                    results.contains(where: { $0.commandID == id })
+                } ?? false
+                if runtime.commands === adapter {
+                    let responseToken = expectsFollowUp
+                        ? runtime.idleMonitor.markAwaitingResponse(connectionID: connectionID)
+                        : nil
+                    let sent = await transport.sendResults(results, heldModifiers: adapter.activeHeldModifiers, connectionID: connectionID)
+                    if !sent, let responseToken {
+                        runtime.idleMonitor.turnCompleted(connectionID: connectionID, token: responseToken)
+                    }
+                    #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+                    if sent { runtime.testHarness.recordResultsSent(results.count) }
+                    #endif
                 }
-                #if MOBILE_DESK_LOCAL_TUNNEL_TEST
-                if sent { runtime.testHarness.recordResultsSent(results.count) }
-                #endif
-                if runtime.commands === adapter, results.contains(where: { $0.commandID == adapter.hangupID }) {
+                if shouldHangup,
+                   runtime.commands === adapter || (runtime.commands == nil && runtime.isReconnecting) {
                     await runtime.stop()
                 }
             }

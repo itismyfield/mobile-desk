@@ -290,6 +290,11 @@ protocol BridgeCallSessionProtocol: Sendable {
     func stopCurrentTurn() async throws
     @discardableResult
     func close() async -> BridgeError?
+    func setStreamStateHandler(_ handler: (@Sendable (Bool) -> Void)?) async
+}
+
+extension BridgeCallSessionProtocol {
+    func setStreamStateHandler(_ handler: (@Sendable (Bool) -> Void)?) async {}
 }
 
 actor BridgeCallSession: BridgeCallSessionProtocol {
@@ -324,6 +329,21 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
     private var closed = false
     private var lastEventID: UInt64?
     private var hasActiveTurn = false
+    private var streamStateHandler: (@Sendable (Bool) -> Void)?
+    private var streamReconnecting = false
+
+    func setStreamStateHandler(_ handler: (@Sendable (Bool) -> Void)?) {
+        streamStateHandler = handler
+        if let handler {
+            handler(streamReconnecting)
+        }
+    }
+
+    private func reportStreamReconnecting(_ reconnecting: Bool) {
+        guard streamReconnecting != reconnecting else { return }
+        streamReconnecting = reconnecting
+        streamStateHandler?(reconnecting)
+    }
 
     init(
         client: BridgeClient = .shared,
@@ -537,9 +557,11 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
                             await self.finishStreamFromServer()
                             return
                         }
+                        await self.reportStreamReconnecting(true)
                         try? await Task.sleep(for: reconnectDelay)
                         continue
                     }
+                    await self.reportStreamReconnecting(false)
                     var lineDecoder = BridgeSSEByteLineDecoder()
                     var terminatedByServer = false
                     for try await byte in bytes {
@@ -572,10 +594,15 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
                 } catch is CancellationError {
                     return
                 } catch {
-                    if Task.isCancelled { return }
+                    if Task.isCancelled {
+                        return
+                    }
                     revocationDeadline = nil
                 }
-                if await self.isClosed() { return }
+                if await self.isClosed() {
+                    return
+                }
+                await self.reportStreamReconnecting(true)
                 do {
                     try await Task.sleep(for: reconnectDelay)
                 } catch {

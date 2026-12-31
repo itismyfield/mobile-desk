@@ -560,11 +560,18 @@ extension CallRuntime {
             pushTokenObserver.pushCurrentIfAvailable()
         }
         if isPCAgentCallActive {
-            let goal = liveActivityText ?? goalText ?? CallLocalization.text(
-                ko: "요청 대기 중", en: "Listening", defaults: defaults
+            let reconnectingText = AppStrings.text(
+                "callReconnecting",
+                defaultValue: "Reconnecting…",
+                defaults: defaults ?? .standard
             )
+            let goal = reconnect.isStreamReconnecting
+                ? reconnectingText
+                : (liveActivityText ?? goalText ?? CallLocalization.text(
+                    ko: "요청 대기 중", en: "Listening", defaults: defaults
+                ))
+            liveActivityReconnecting = reconnect.isStreamReconnecting
             if !liveActivity.isActive {
-                liveActivityReconnecting = false
                 _ = liveActivity.start(goalText: goal, source: .voiceCall)
             } else {
                 liveActivity.update(goalText: goal, source: .voiceCall)
@@ -582,9 +589,21 @@ extension CallRuntime {
                 liveActivityReconnecting = false
                 liveActivity.update(goalText: initialGoal)
             }
-        } else if case .reconnecting = state, isScreenSharing {
+        } else if case .live = state, liveActivityReconnecting {
+            liveActivityReconnecting = false
+            liveActivity.end(onlyVoiceCall: true)
+        } else if case .reconnecting = state {
             liveActivityReconnecting = true
-            liveActivity.update(goalText: "다시 연결 중")
+            let reconnectingText = AppStrings.text(
+                "callReconnecting",
+                defaultValue: "Reconnecting…",
+                defaults: defaults ?? .standard
+            )
+            if liveActivity.isActive {
+                liveActivity.update(goalText: reconnectingText)
+            } else {
+                _ = liveActivity.start(goalText: reconnectingText, source: .voiceCall)
+            }
         } else if !hasSession && !isScreenSharing && !screenSharePending {
             liveActivityReconnecting = false
             liveActivity.end(onlyVoiceCall: true)

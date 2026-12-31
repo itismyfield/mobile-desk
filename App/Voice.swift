@@ -149,6 +149,10 @@ final class Voice {
     var warning: LocalizedStringKey?
     static let languages = SpeechLocale(supported: SFSpeechRecognizer.supportedLocales().map(\.identifier).sorted())
 
+    static func dictationLanguage(_ stored: String) -> String {
+        languages.resolve(stored, preferred: Locale.preferredLanguages, current: Locale.current.identifier)
+    }
+
     init(dictationBackend: any DictationBackend = AppleDictationBackend()) {
         self.dictationBackend = dictationBackend
     }

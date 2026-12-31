@@ -11,7 +11,7 @@ enum CallTestVideoMode: String, CaseIterable, Sendable {
 }
 
 enum CallTestAutoPrompt: String, CaseIterable, Sendable {
-    case none, hello, button2, payAsk, calc47x29, fullSuite, voiceSuite
+    case none, hello, button2, payAsk, calc47x29, calc83x57, fullSuite, voiceSuite
 }
 
 enum CallTestSyntheticGeometry {

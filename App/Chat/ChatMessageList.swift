@@ -1,0 +1,298 @@
+import SwiftUI
+
+struct ChatMessageList: View {
+    private static let workingStatusID = "chat-working-status"
+    nonisolated private static let scrollSpaceName = "chatScroll"
+
+    @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let model: ChatModel
+    let voice: Voice
+    let catchUpStore: CatchUpStore
+    let showsCards: Bool
+    let composerFocused: Bool
+    @Binding var search: ChatSearchState
+    @Binding var showingAgentPicker: Bool
+    @FocusState.Binding var searchFocused: Bool
+    let onPreviewImage: (String, Data) -> Void
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 14) {
+                            conversationRows(proxy: proxy)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: ReadableColumn.maxWidth)
+                        .frame(maxWidth: .infinity)
+                        .onGeometryChange(for: CGFloat.self) { geo in
+                            geo.frame(in: .named(Self.scrollSpaceName)).maxY
+                        } action: { maxY in
+                            model.scroll.contentMaxY = maxY
+                            updateNearBottomFromGeometry()
+                        }
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            conversationRows(proxy: proxy)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: ReadableColumn.maxWidth)
+                        .frame(maxWidth: .infinity)
+                        .onGeometryChange(for: CGFloat.self) { geo in
+                            geo.frame(in: .named(Self.scrollSpaceName)).maxY
+                        } action: { maxY in
+                            model.scroll.contentMaxY = maxY
+                            updateNearBottomFromGeometry()
+                        }
+                    }
+                }
+                .coordinateSpace(name: Self.scrollSpaceName)
+                .onGeometryChange(for: CGFloat.self) { geo in
+                    geo.size.height
+                } action: { height in
+                    model.scroll.viewportHeight = height
+                    updateNearBottomFromGeometry()
+                }
+                .defaultScrollAnchor(.bottom)
+                .scrollDismissesKeyboard(.interactively)
+                .onAppear {
+                    performPendingScroll(using: proxy)
+                }
+                .onChange(of: model.scroll.requestToken) { _, _ in
+                    performPendingScroll(using: proxy)
+                }
+                .onDisappear {
+                    model.scroll.stopSettling()
+                }
+            }
+
+            if showsFloatingScrollButton {
+                floatingScrollPill
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 12)
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
+            }
+        }
+        .animation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion), value: showsFloatingScrollButton)
+        .animation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion), value: model.scroll.hasUnreadBelow)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if search.isShowing && !model.hasMissingSelection {
+                ChatSearchBar(search: $search, searchFocused: $searchFocused, matchCount: displayedMessages.count)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func conversationRows(proxy: ScrollViewProxy) -> some View {
+        if catchUpStore.showsBundleBanner {
+            CatchUpBundleBanner(store: catchUpStore)
+                .padding(.top, 4)
+        }
+
+        if model.offlineCache {
+            ChatOfflineBanner(model: model)
+        }
+
+        ChatMissingSelectionBanner(model: model, showingAgentPicker: $showingAgentPicker)
+
+        if let notice = model.notice {
+            ChatNoticeBanner(model: model, key: notice)
+        }
+
+        if model.nextBefore != nil && !model.hasMissingSelection && !search.isActive {
+            loadOlderButton(proxy: proxy)
+        }
+
+        let visibleMessages = displayedMessages
+        if search.isActive && visibleMessages.isEmpty && !model.hasMissingSelection {
+            ChatNoSearchMatches()
+        } else if visibleMessages.isEmpty && !model.hasMissingSelection {
+            ChatEmptyConversation(model: model)
+        } else {
+            ForEach(Array(visibleMessages.enumerated()), id: \.element.id) { index, message in
+                if ChatTimeline.startsNewDay(
+                    message.createdAt,
+                    after: index == 0 ? nil : visibleMessages[index - 1].createdAt
+                ), let day = ChatTimeline.dayLabel(message.createdAt, locale: locale) {
+                    ChatDateSeparator(label: day)
+                }
+                let viewportHeight = model.scroll.viewportHeight
+                MessageRow(
+                    message: message,
+                    card: card(for: message),
+                    agent: model.selectedAgent,
+                    locale: locale,
+                    isSpeaking: voice.playing,
+                    onReadAloud: {
+                        if voice.playing {
+                            voice.stop()
+                        } else {
+                            voice.play(message.text)
+                        }
+                    },
+                    onPreviewImage: onPreviewImage
+                )
+                .id(message.id)
+                .onGeometryChange(for: CGFloat?.self) { geo in
+                    let frame = geo.frame(in: .named(Self.scrollSpaceName))
+                    guard viewportHeight > 0,
+                          frame.maxY > 0,
+                          frame.minY < viewportHeight else {
+                        return nil
+                    }
+                    return frame.midY
+                } action: { midY in
+                    model.scroll.setVisible(message.id, midY: midY)
+                }
+                .onDisappear {
+                    model.scroll.setVisible(message.id, midY: nil)
+                }
+            }
+        }
+
+        if model.isSelectedAgentWorking {
+            ChatWorkingStatus(model: model)
+                .id(Self.workingStatusID)
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private var displayedMessages: [BridgeMessage] {
+        guard search.isActive else { return model.messages }
+        return BridgeClient.searchMessages(model.messages, query: search.query) { card(for: $0)?.surface.searchableText }
+    }
+
+    private func card(for message: BridgeMessage) -> AgentCardSession? {
+        showsCards ? model.cardSessions[message.id] : nil
+    }
+
+    private var showsFloatingScrollButton: Bool {
+        model.connected && !search.isActive && !model.messages.isEmpty && !model.scroll.isNearBottom && !(verticalSizeClass == .compact && composerFocused)
+    }
+
+    private func performPendingScroll(using proxy: ScrollViewProxy) {
+        guard let target = model.scroll.takePendingTarget() else { return }
+        let anchor = model.scroll.pendingAnchor
+        let animated = model.scroll.pendingAnimated
+        let requestToken = model.scroll.requestToken
+        let conversationKey = model.currentConversationKey
+        model.scroll.stopSettling()
+
+        if target == ChatScroll.bottomID {
+            guard let resolvedID = lastRowID else { return }
+            if animated {
+                withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
+                    proxy.scrollTo(resolvedID, anchor: .bottom)
+                }
+            } else {
+                proxy.scrollTo(resolvedID, anchor: .bottom)
+            }
+            model.scroll.settle {
+                for _ in 0..<3 {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled,
+                          model.scroll.requestToken == requestToken,
+                          model.currentConversationKey == conversationKey,
+                          let latestID = lastRowID else {
+                        return
+                    }
+                    if !model.scroll.isNearBottom || model.scroll.visibleMessageMidY[latestID] == nil {
+                        proxy.scrollTo(latestID, anchor: .bottom)
+                    } else {
+                        return
+                    }
+                }
+            }
+        } else if animated {
+            withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
+                proxy.scrollTo(target, anchor: anchor)
+            }
+        } else {
+            proxy.scrollTo(target, anchor: anchor)
+        }
+    }
+
+    private var lastRowID: String? {
+        model.isSelectedAgentWorking ? Self.workingStatusID : model.messages.last?.id
+    }
+
+    private func updateNearBottomFromGeometry() {
+        guard let near = model.scroll.isAtBottomOfContent else { return }
+        if near != model.scroll.isNearBottom {
+            model.scroll.isNearBottom = near
+        }
+        if near {
+            if model.scroll.hasUnreadBelow {
+                withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
+                    model.scroll.hasUnreadBelow = false
+                }
+            }
+            model.markLatestAssistantReadIfNeeded()
+        }
+    }
+
+    private func loadOlderButton(proxy: ScrollViewProxy) -> some View {
+        HStack {
+            Spacer()
+            Button {
+                model.loadOlderMessages { proxy.scrollTo($0, anchor: .top) }
+            } label: {
+                HStack(spacing: 8) {
+                    if model.loadingOlder {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("chatLoadingOlderMessages")
+                    } else {
+                        Image(systemName: "clock.arrow.circlepath")
+                        Text("chatLoadOlderMessages")
+                    }
+                }
+                .font(.footnote.weight(.medium))
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .disabled(model.loadingOlder || model.offlineCache)
+            .accessibilityIdentifier("loadOlderMessages")
+            Spacer()
+        }
+    }
+
+    private var floatingScrollPill: some View {
+        Button {
+            model.scroll.request(to: ChatScroll.bottomID, anchor: .bottom, animated: true)
+        } label: {
+            if model.scroll.hasUnreadBelow {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down")
+                        .font(.footnote.weight(.bold))
+                    Text("chatNewReplyPill")
+                        .font(.footnote.weight(.semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background(Color.accentColor, in: Capsule())
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+            } else {
+                Image(systemName: "arrow.down")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .background(.regularMaterial, in: Circle())
+                    .overlay(Circle().stroke(Color(uiColor: .separator).opacity(0.5), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(model.scroll.hasUnreadBelow ? Text("chatNewReplyPill") : Text("chatScrollToBottomLabel"))
+        .accessibilityIdentifier(model.scroll.hasUnreadBelow ? "newReplyPill" : "scrollToBottom")
+    }
+}

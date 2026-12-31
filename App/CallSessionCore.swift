@@ -15,6 +15,10 @@ struct CallStartRequest: Sendable, Equatable {
         self.computerVideoSize = computerVideoSize
     }
 
+    func forReconnect() -> Self {
+        CallStartRequest(route: route, packet: packet.forReconnect(), computerVideoSize: computerVideoSize)
+    }
+
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.route == rhs.route && lhs.packet == rhs.packet &&
             lhs.computerVideoSize?.width == rhs.computerVideoSize?.width &&

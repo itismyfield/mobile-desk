@@ -268,7 +268,6 @@ def localization_check():
         "App/CallTestSyntheticVideo.swift",
         "App/CallView.swift",
         "App/CatchUpSampleData.swift",
-        "App/Chat/Chat.swift",
         "App/Chat/ChatTimeline.swift",
         "App/ControlConsentGuard.swift",
         "App/ControlDeviceHarness.swift",
@@ -330,7 +329,8 @@ def call_runtime_check():
         "App/AppStrings.swift", "App/CellularControlStart.swift", "App/CallAppIntents.swift", "App/CallIdleMonitor.swift",
         *BRIDGE_SOURCES, "App/BridgeCallSession.swift",
         "App/DictationEvent.swift", "App/DictationEndpoint.swift", "App/DictationBackend.swift",
-        "App/CallAISelector.swift", "App/CallDiagnosticsSupport.swift", "App/CallRuntime.swift",
+        "App/CallAISelector.swift", "App/CallDiagnosticsSupport.swift", "App/CallReconnectController.swift",
+        "App/CallRuntime.swift",
         "App/CallScreenShareCoordinator.swift", "App/CallMemoryCoordinator.swift",
         "App/CallFeedbackCoordinator.swift", "App/CallBridgeCoordinator.swift", "App/CallRuntimeTestHarness.swift",
         "App/ScreenShareCapture.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift",
@@ -356,6 +356,15 @@ def call_runtime_check():
           "-o", "build/call-idle-monitor-check", output=None)
     check("build/call-idle-monitor-check", output=PIPE)
     print("build/call-idle-monitor-check passed")
+    check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
+          "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
+          "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift",
+          "App/ScreenControlAuth.swift", "App/CallReconnectController.swift",
+          "Tools/CallReconnectControllerCheck.swift",
+          "-o", "build/call-reconnect-controller-check", output=None)
+    check("build/call-reconnect-controller-check", output=PIPE)
+    print("build/call-reconnect-controller-check passed")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           *runtime_sources, "Tools/CallDiagnosticsCheck.swift", "-o", "build/call-diagnostics-check", output=None)
     check("build/call-diagnostics-check", output=PIPE)

@@ -9,6 +9,28 @@ actor ScreenControlCallLoop {
         let goal: @Sendable (String) async -> Void
         let hardStop: @Sendable () -> Void
         let teardown: @Sendable () -> Void
+        let onTurn: (@Sendable (Int, Int, Int, Int, String) async -> Void)?
+        let onFinish: (@Sendable (String, Int, Int) async -> Void)?
+
+        init(
+            capture: @escaping @Sendable (ContinuousClock.Instant?) async throws -> ScreenControlFrame,
+            dispatch: @escaping @Sendable (ControlStep) async throws -> Bool,
+            speak: @escaping @Sendable (String) async -> Void,
+            goal: @escaping @Sendable (String) async -> Void,
+            hardStop: @escaping @Sendable () -> Void,
+            teardown: @escaping @Sendable () -> Void,
+            onTurn: (@Sendable (Int, Int, Int, Int, String) async -> Void)? = nil,
+            onFinish: (@Sendable (String, Int, Int) async -> Void)? = nil
+        ) {
+            self.capture = capture
+            self.dispatch = dispatch
+            self.speak = speak
+            self.goal = goal
+            self.hardStop = hardStop
+            self.teardown = teardown
+            self.onTurn = onTurn
+            self.onFinish = onFinish
+        }
     }
 
     private let model: any ScreenControlModelClient
@@ -75,17 +97,28 @@ actor ScreenControlCallLoop {
         return result
     }
 
+    private static func milliseconds(since start: ContinuousClock.Instant) -> Int {
+        let elapsed = ContinuousClock.now - start
+        return Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+    }
+
     private func run(_ prompt: String, after prior: Pending) async throws {
         var completed = prior.completed
         var failure: String?
         var lastDigest: SHA256.Digest?
         var lastCommands = [ScreenControlCommand]()
         var repeats = 0
+        var turnIndex = 0
+        let runStart = ContinuousClock.now
         while true {
             try Task.checkCancellation()
+            turnIndex += 1
+            let captureStart = ContinuousClock.now
             let frame = try await hooks.capture(lastActionCompletion)
             try Task.checkCancellation()
+            let captureMs = Self.milliseconds(since: captureStart)
             lastActionCompletion = nil
+            let modelStart = ContinuousClock.now
             let commands: [ScreenControlCommand]
             do {
                 commands = try await model.turn(.init(instructions: instructions, prompt: prompt, frame: frame,
@@ -98,8 +131,10 @@ actor ScreenControlCallLoop {
                     pending = Pending(dialogue: prior.dialogue, completed: completed)
                 default: break
                 }
+                await hooks.onFinish?("error:\(error)", turnIndex, Self.milliseconds(since: runStart))
                 throw error
             }
+            let modelMs = Self.milliseconds(since: modelStart)
             try Task.checkCancellation()
             let digest = SHA256.hash(data: frame.bytes)
             let actions = Self.normalized(commands)
@@ -110,10 +145,22 @@ actor ScreenControlCallLoop {
                 let korean = prompt.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
                 let notice = korean ? "더 진행되지 않아요. 어떻게 할까요?"
                     : "I'm not making progress. How should I proceed?"
+                await hooks.onTurn?(turnIndex, captureMs, modelMs, 0, "repeat3")
+                await hooks.onFinish?("stuck", turnIndex, Self.milliseconds(since: runStart))
                 await ask(notice, about: prompt, after: prior, completed: completed)
                 return
             }
             failure = nil
+            let dispatchStart = ContinuousClock.now
+            let summary = commands.map { cmd -> String in
+                switch cmd {
+                case .act(let s): return s.screenControlSummary
+                case .goal: return "goal"
+                case .ask: return "ask"
+                case .answer: return "answer"
+                case .malformed: return "malformed"
+                }
+            }.joined(separator: ",")
             batch: for command in commands {
                 try Task.checkCancellation()
                 switch command {
@@ -136,13 +183,18 @@ actor ScreenControlCallLoop {
                     failure = reason
                     break batch
                 case .ask(let text):
+                    await hooks.onTurn?(turnIndex, captureMs, modelMs, Self.milliseconds(since: dispatchStart), summary)
+                    await hooks.onFinish?("ask", turnIndex, Self.milliseconds(since: runStart))
                     await ask(text, about: prompt, after: prior, completed: completed)
                     return
                 case .answer(let text):
+                    await hooks.onTurn?(turnIndex, captureMs, modelMs, Self.milliseconds(since: dispatchStart), summary)
+                    await hooks.onFinish?("answer", turnIndex, Self.milliseconds(since: runStart))
                     await hooks.speak(text)
                     return
                 }
             }
+            await hooks.onTurn?(turnIndex, captureMs, modelMs, Self.milliseconds(since: dispatchStart), summary)
         }
     }
 

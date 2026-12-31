@@ -67,6 +67,7 @@ final class SkydiveCommandAdapter {
     private let rememberTimeout: Duration
     private var layout: ScreenVideoLayout?
     private var ledger = [String: SkydiveCommandResult]()
+    private let onLedgerUpdate: ((String, SkydiveCommandResult) -> Void)?
     private var batchTail: Task<[SkydiveCommandResult], Never>?
     private var stopped = false
     private var cursor: Point?
@@ -85,12 +86,16 @@ final class SkydiveCommandAdapter {
     init(
         host: any SkydiveCommandHost, layout: ScreenVideoLayout?,
         now: @escaping () -> Instant = { .now },
-        rememberTimeout: Duration = .seconds(5)
+        rememberTimeout: Duration = .seconds(5),
+        initialLedger: [String: SkydiveCommandResult] = [:],
+        onLedgerUpdate: ((String, SkydiveCommandResult) -> Void)? = nil
     ) {
         self.host = host
         self.layout = layout
         self.now = now
         self.rememberTimeout = rememberTimeout
+        self.ledger = initialLedger
+        self.onLedgerUpdate = onLedgerUpdate
     }
 
     func frameSent(layout next: ScreenVideoLayout, capturedAt: Instant, ntpMilliseconds: Int64) {
@@ -193,10 +198,14 @@ final class SkydiveCommandAdapter {
                 var success = false
                 let stop = command.type == "computer.stop" || command.type == "computer.hangup"
                 if !closed, hangupID == nil, !Task.isCancelled, !batchFailed || stop, let body {
+                    let pending = makeResult(command.id, succeeded: false)
+                    ledger[command.id] = pending
+                    onLedgerUpdate?(command.id, pending)
                     success = await perform(command, body: body, ask: ask, revision: revision)
                 }
                 result = makeResult(command.id, succeeded: success)
                 ledger[command.id] = result
+                onLedgerUpdate?(command.id, result)
             }
             if !result.succeeded {
                 batchFailed = true

@@ -87,8 +87,9 @@ final class CallCoordinator {
             controlStopped = false
         }
         historySnapshot = request.route == .skydive ? history.snapshot() : .empty
+        let outbound = event == .ownerResume ? request.forReconnect() : request
         do {
-            try await transport.connect(request: request, connectionID: id)
+            try await transport.connect(request: outbound, connectionID: id)
         } catch {
             guard connectionID == id else { return }
             await connectionFailed(connectionID: id)

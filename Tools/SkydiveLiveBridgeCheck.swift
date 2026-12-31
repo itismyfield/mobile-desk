@@ -292,7 +292,8 @@ private struct Fixture {
         let session = try require(body["session"] as? [String: Any])
         let context = try require(session["context"] as? String)
         let media = try require(body["transport"] as? [String: Any])
-        let packet = try CallContextLoader.load(baseRules: Self.rules, profile: Self.profile, memories: Self.memories)
+        let loaded = try CallContextLoader.load(baseRules: Self.rules, profile: Self.profile, memories: Self.memories)
+        let packet = resumed ? loaded.forReconnect() : loaded
         try expect(context.utf8.elementsEqual(packet.instructions.utf8), "Exact UTF-8 context")
         try expect(context.contains("기온 확인") && context.contains("서울") &&
                    !context.contains("private") && !context.contains("disabled"), "Approved context only")

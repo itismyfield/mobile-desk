@@ -173,10 +173,20 @@ extension CallRuntime {
         return await perform(step, driver: testHarness.dryDriver())
     }
 
-    private func scheduleAutoPromptIfNeeded(connectionID expected: Int) {
+    func scheduleAutoPromptIfNeeded(connectionID expected: Int) {
         let mode = diagnostics.autoPrompt
         guard mode != .none, testHarness.autoPromptTask == nil else { return }
         testHarness.autoPromptTask = Task { [weak self] in
+            if self?.activeBridgeCall?.screenControl != nil {
+                let waitDeadline = ContinuousClock.now + .seconds(25)
+                while !Task.isCancelled && ContinuousClock.now < waitDeadline {
+                    guard let self, self.connectionID == expected else { return }
+                    if self.canControl && self.isScreenSharing {
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+            }
             let delay: Duration = (mode == .button2 || mode == .payAsk) ? .seconds(4) : .seconds(2)
             do { try await Task.sleep(for: delay) } catch { return }
             guard let self, self.connectionID == expected else { return }
@@ -197,7 +207,21 @@ extension CallRuntime {
                 text = "Mobile Desk 화면에 어떤 버튼들이 보이는지 먼저 짧게 말해 주고, Mobile Desk의 2번 버튼을 눌러 줘."
             case .calc47x29:
                 text = "계산기에서 47 곱하기 29를 계산해 줘."
+            case .calc83x57:
+                text = "계산기에서 83 곱하기 57을 계산해 줘."
             }
+            #if os(iOS)
+            let mutedForScreenControl = self.activeBridgeCall?.screenControl != nil
+            let prevVolume = self.inkSpeaker.testVolume
+            if mutedForScreenControl {
+                self.inkSpeaker.testVolume = 0.0
+            }
+            defer {
+                if mutedForScreenControl {
+                    self.inkSpeaker.testVolume = prevVolume
+                }
+            }
+            #endif
             _ = await self.sendText(text)
             if mode == .button2 || mode == .payAsk {
                 let deadline = ContinuousClock.now + .seconds(26)

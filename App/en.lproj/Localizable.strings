@@ -83,6 +83,8 @@
 "callLive" = "Call in progress";
 "callInterrupted" = "Call interrupted";
 "callReconnecting" = "Reconnecting…";
+"callConnectionLost" = "Connection lost. Call ended.";
+"callReconnectedAnnouncement" = "Reconnected to call.";
 "callEnded" = "Call ended";
 "callFailed" = "Couldn’t connect the call. Check your internet connection and try again.";
 "callPCBridgeUnreachable" = "Couldn’t reach your Mac. Check that it’s awake, or call with ChatGPT.";
