@@ -43,6 +43,24 @@ final class LiveControlDriver: ControlActionDriver {
     private(set) var closed = false
     private var preparing = false
     var isConnected: Bool { pinned != nil && !closed }
+    #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+    static var lastAttachDiag = "none"
+
+    private static func safeAttachDetail(_ detail: String?) -> String {
+        guard let detail, !detail.isEmpty else { return "nil" }
+        let prefixes = ["attach_", "rsd_", "disp_", "ddi_"]
+        let validChars = detail.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 48 && scalar.value <= 57)
+                || (scalar.value >= 65 && scalar.value <= 90)
+                || (scalar.value >= 97 && scalar.value <= 122)
+                || scalar == "_" || scalar == ":"
+        }
+        guard detail.count <= 40, validChars, prefixes.contains(where: { detail.hasPrefix($0) }) else {
+            return "other"
+        }
+        return detail
+    }
+    #endif
 
     init(ddi: DDIProvider = .live, attach: @escaping Attach = LiveControlDriver.attachToRelay) {
         self.ddi = ddi
@@ -108,6 +126,9 @@ final class LiveControlDriver: ControlActionDriver {
             }
             transport = wire
             let attached = await wire.prepareAttached(attachment.credential, ddiPath: ddiPath)
+            #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+            Self.lastAttachDiag = "st\(attached.stage):\(attached.reason.map { String(describing: $0) } ?? "ok"):\(Self.safeAttachDetail(attached.detail)) fb=\(attached.allowsDirectFallback ? 1 : 0)"
+            #endif
             guard !closed, !Task.isCancelled else {
                 await resetConnection()
                 return .init(reason: .cancelled, stage: 0, detail: nil)
@@ -117,7 +138,17 @@ final class LiveControlDriver: ControlActionDriver {
                 return attached
             }
             await resetConnection()
-            guard attached.allowsDirectFallback, ContinuousClock.now < limit else { return attached }
+            guard attached.allowsDirectFallback else { return attached }
+        } else {
+            #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+            Self.lastAttachDiag = UnifiedControlTunnel.isEnabled() ? "attach=nil" : "off"
+            #endif
+        }
+        guard !closed, !Task.isCancelled else {
+            return .init(reason: .cancelled, stage: 0, detail: nil)
+        }
+        guard ContinuousClock.now < limit else {
+            return .init(reason: .expired, stage: 0, detail: nil)
         }
         let connection = try await binding.discover(binding.channel, binding.id, limit)
         let wire = connection.transport

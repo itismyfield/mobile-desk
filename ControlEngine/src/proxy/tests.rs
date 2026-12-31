@@ -206,3 +206,44 @@ async fn idle_reader_drains_a_stalled_write_before_heartbeats() {
     assert!(!reading.is_finished());
     reading.abort();
 }
+
+#[test]
+fn shared_tunnel_host_uuid_is_deterministic_per_tunnel_endpoints() {
+    let client: Ipv6Addr = "fd00::2".parse().unwrap();
+    let server: Ipv6Addr = "fd00::1".parse().unwrap();
+    let other_client: Ipv6Addr = "fd00::3".parse().unwrap();
+    let info = ProxyTunnelInfo {
+        client_address: client,
+        server_address: server,
+        mtu: 16000,
+        server_rsd_port: 58783,
+        footprint: 0,
+        peak_footprint: 0,
+    };
+    let a = shared_tunnel_host_uuid(client, server);
+    let b = shared_tunnel_host_uuid(client, server);
+    let c = shared_tunnel_host_uuid(other_client, server);
+    assert_eq!(a, b);
+    assert_eq!(a, info.rsd_host_uuid());
+    assert_ne!(a, c);
+    assert_eq!(a.get_version_num(), 5);
+}
+
+#[test]
+fn attach_error_detail_scrubs_unknown_error_and_owner() {
+    let scrubbed = AttachError::Rejected {
+        error: "secret-10.0.0.1".into(),
+        owner: Some("device-id-123".into()),
+    };
+    assert_eq!(scrubbed.detail(), "attach_rejected");
+    let known = AttachError::Rejected {
+        error: "busy".into(),
+        owner: Some("mac".into()),
+    };
+    assert_eq!(known.detail(), "attach_busy:mac");
+    let bad_owner = AttachError::Rejected {
+        error: "busy".into(),
+        owner: Some("100.64.0.1".into()),
+    };
+    assert_eq!(bad_owner.detail(), "attach_busy");
+}

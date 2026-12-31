@@ -2908,6 +2908,145 @@ private enum CallRuntimeCheck {
             $0.connectInputs.count == 2 && $0.fetchCalls == [true] && $0.invalidations == 1 &&
             $0.recordedSuccesses == 1 && decodedDDIPath($0.connectInputs[1]) == "/tmp/good-ddi"
         }, "ddi_digest_mismatch invalidates bad cache and re-fetches")
+
+        final class AttachFallbackState: @unchecked Sendable {
+            private let lock = NSLock()
+            var attachCalls = 0
+            var directSteps = 0
+            func run<T>(_ body: (AttachFallbackState) -> T) -> T { lock.withLock { body(self) } }
+        }
+        for (label, stage, detail) in [
+            ("attach_inner_unavailable", UInt32(5), "attach_inner_unavailable"),
+            ("rsd_hs_reset", UInt32(6), "rsd_hs:io:ConnectionReset"),
+            ("disp_cli_reset", UInt32(6), "disp_cli:io:ConnectionReset")
+        ] {
+            let attachState = AttachFallbackState()
+            let fallbackEngine = DeviceEngine()
+            let fallbackGrant = UUID()
+            let fallbackAuth = UUID()
+            let fallbackDeadline = ContinuousClock.now + .seconds(30)
+            let fallbackChannel = fallbackEngine.ipc { _ in TunnelPorts(client: 49162, service: 49152) }
+            try await fallbackChannel.open(grantID: fallbackGrant, expiresAt: fallbackDeadline, purpose: .deviceControl)
+            let fallbackDriver = LiveControlDriver(ddi: .init(
+                cachedPath: { nil }, fetchFresh: { _ in nil }, invalidateForRetry: {},
+                recordFailure: { _ in }, recordSuccess: {}
+            )) { _, grantID, expiry in
+                let engine = ControlEngineBridge(version: ControlEngineBridge.abiVersion) { request, _, _, callback in
+                    attachState.run { $0.attachCalls += 1 }
+                    callback(.completed(.init(
+                        operationID: request.operationID, stepID: request.stepID,
+                        status: .transportError, delivery: .notSent, acceptedCount: 0,
+                        stage: stage, errorDetail: detail
+                    )))
+                    return .success(.init(supply: { _, _, _ in .ok }, cancel: {}, release: {}))
+                }
+                let wire = ControlEngineWireTransport(
+                    connectionGeneration: UUID(), grantID: grantID, expiresAt: expiry,
+                    panel: .init(width: 1488, height: 2266, rotation: 270),
+                    engine: engine, bind: fallbackEngine.bind
+                ) { _, _ in throw ControlRouteError.invalidGrant }
+                return .init(
+                    transport: wire,
+                    credential: .init(port: 49202, token: String(repeating: "a1", count: 32))
+                )
+            }
+            fallbackDriver.bind(channel: fallbackChannel, grantID: fallbackGrant) { ipc, grantID, expiry in
+                let id = UUID()
+                try await ipc.reflect(.beginDiscovery(discoveryID: id, deadline: expiry), grantID: grantID)
+                try await ipc.reflect(.endDiscovery(discoveryID: id), grantID: grantID)
+                let engine = ControlEngineBridge(version: ControlEngineBridge.abiVersion) { request, fd, trust, callback in
+                    switch request.kind {
+                    case .connect:
+                        guard fd == 50000, trust == Data([1]) else { return .failure(.invalidRequest) }
+                        callback(.followUp(operationID: request.operationID, generation: fallbackAuth, port: 51000))
+                        return .success(.init(supply: { id, port, fd in
+                            guard id == fallbackAuth, port == 51000, fd == 51000 else { return .invalidRequest }
+                            callback(.completed(.init(
+                                operationID: request.operationID, stepID: request.stepID,
+                                status: .ok, delivery: .notSent, acceptedCount: 0
+                            )))
+                            return .ok
+                        }, cancel: {}, release: {}))
+                    case .runStep:
+                        attachState.run { $0.directSteps += 1 }
+                        callback(.completed(.init(
+                            operationID: request.operationID, stepID: request.stepID,
+                            status: .ok, delivery: .accepted, acceptedCount: 1
+                        )))
+                        return .success(.init(supply: { _, _, _ in .ok }, cancel: {}, release: {}))
+                    case .close, .observe:
+                        callback(.completed(.init(
+                            operationID: request.operationID, stepID: request.stepID,
+                            status: .ok, delivery: .notSent, acceptedCount: 0
+                        )))
+                        return .success(.init(supply: { _, _, _ in .ok }, cancel: {}, release: {}))
+                    }
+                }
+                let trust = ControlConnectionTrust(record: .init(bytes: Data([1]), m2Verified: true), store: .init())
+                let session = ControlPairingSession(grant: grantID, deadline: expiry)
+                let wire = session.transport(
+                    panel: .init(width: 1488, height: 2266, rotation: 270),
+                    channel: ipc, trust: trust, engine: engine, bind: fallbackEngine.bind
+                )
+                return .init(transport: wire, primaryPort: 50000, trust: trust)
+            }
+            let fallbackDelivery = await fallbackDriver.execute(
+                .tap(x: 0.5, y: 0.5), stepID: UUID(), screenRevision: 1, deadline: fallbackDeadline
+            )
+            try check(fallbackDelivery.outcome == .accepted, "\(label) attach fallback delivers tap")
+            try check(attachState.run { $0.attachCalls == 1 && $0.directSteps == 1 },
+                      "\(label) attach fallback executes step once on default path")
+            await fallbackDriver.close()
+            await fallbackChannel.disarm(grantID: fallbackGrant)
+        }
+
+        for (label, status, detail, expectedReason) in [
+            ("attach_busy_mac", ControlEngineBridge.Status.blocked, "attach_busy:mac", ControlBlockReason.notArmed),
+            ("attach_control_paused", ControlEngineBridge.Status.transportError, "attach_control_paused", ControlBlockReason.driverFailed)
+        ] {
+            let denyState = AttachFallbackState()
+            let denyEngine = DeviceEngine()
+            let denyGrant = UUID()
+            let denyDeadline = ContinuousClock.now + .seconds(30)
+            let denyChannel = denyEngine.ipc { _ in TunnelPorts(client: 49162, service: 49152) }
+            try await denyChannel.open(grantID: denyGrant, expiresAt: denyDeadline, purpose: .deviceControl)
+            let denyDriver = LiveControlDriver(ddi: .init(
+                cachedPath: { nil }, fetchFresh: { _ in nil }, invalidateForRetry: {},
+                recordFailure: { _ in }, recordSuccess: {}
+            )) { _, grantID, expiry in
+                let engine = ControlEngineBridge(version: ControlEngineBridge.abiVersion) { request, _, _, callback in
+                    denyState.run { $0.attachCalls += 1 }
+                    callback(.completed(.init(
+                        operationID: request.operationID, stepID: request.stepID,
+                        status: status, delivery: .notSent, acceptedCount: 0,
+                        stage: 5, errorDetail: detail
+                    )))
+                    return .success(.init(supply: { _, _, _ in .ok }, cancel: {}, release: {}))
+                }
+                let wire = ControlEngineWireTransport(
+                    connectionGeneration: UUID(), grantID: grantID, expiresAt: expiry,
+                    panel: .init(width: 1488, height: 2266, rotation: 270),
+                    engine: engine, bind: denyEngine.bind
+                ) { _, _ in throw ControlRouteError.invalidGrant }
+                return .init(
+                    transport: wire,
+                    credential: .init(port: 49202, token: String(repeating: "a1", count: 32))
+                )
+            }
+            denyDriver.bind(channel: denyChannel, grantID: denyGrant) { _, _, _ in
+                denyState.run { $0.directSteps += 1 }
+                throw Failure(scenario: "\(label) must not fall back", line: #line)
+            }
+            let denied = await denyDriver.execute(
+                .tap(x: 0.5, y: 0.5), stepID: UUID(), screenRevision: 1, deadline: denyDeadline
+            )
+            try check(denied.outcome == .notSent && denied.reason == expectedReason,
+                      "\(label) blocks without fallback")
+            try check(denyState.run { $0.attachCalls == 1 && $0.directSteps == 0 },
+                      "\(label) never calls discover")
+            await denyDriver.close()
+            await denyChannel.disarm(grantID: denyGrant)
+        }
     }
 }
 #endif

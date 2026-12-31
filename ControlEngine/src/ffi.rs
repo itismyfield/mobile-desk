@@ -449,7 +449,10 @@ impl Reservation {
         if session.purpose == Purpose::Control {
             let touch_limit = limit.cap(10_000);
             touch_limit
-                .run(&self.revoked, Box::pin(session.prepare_touch(stage)))
+                .run(
+                    &self.revoked,
+                    Box::pin(session.prepare_touch(stage, error_detail)),
+                )
                 .await?;
         }
         Ok(capabilities)
@@ -561,6 +564,7 @@ impl Running<'_> {
                         lifetime,
                         reservation.revoked.clone(),
                         &mut self.stage,
+                        &mut self.error_detail,
                     )
                     .await?;
                     Ok(Some(session))
@@ -600,6 +604,7 @@ impl Running<'_> {
                         lifetime,
                         revoked.clone(),
                         &mut self.stage,
+                        &mut self.error_detail,
                     )
                     .await
                 };

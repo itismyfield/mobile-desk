@@ -276,15 +276,25 @@ private enum ControlEngineBridgeCheck {
         let unavailable = await Fixture(.attachRejected, unsupportedDetail: "attach_inner_unavailable")
             .wire().prepareAttached(relay)
         guard unavailable.allowsDirectFallback else { throw Failure.attach }
-        for (reason, detail, expected) in [
-            (nil, nil, false), (.cancelled, nil, false), (.expired, nil, false), (.routeLost, nil, true),
-            (.unsupported, "ddi_not_mounted", false), (.driverFailed, "ddi_mount_failed", false),
-            (.driverFailed, nil, false), (.notArmed, "attach_busy:mac", false),
-            (.expired, "attach_transport", false), (.cancelled, "attach_transport", false),
-            (.driverFailed, "attach_transport", true), (.driverFailed, "attach_header", true),
-            (.driverFailed, "attach_unauthorized", true), (.driverFailed, "attach_inner_unavailable", true)
-        ] as [(ControlBlockReason?, String?, Bool)] {
-            guard Wire.PrepareResult(reason: reason, stage: 0, detail: detail).allowsDirectFallback == expected
+        for (reason, stage, detail, expected) in [
+            (nil, 0, nil, false), (.cancelled, 0, nil, false), (.expired, 0, nil, false), (.routeLost, 0, nil, true),
+            (.unsupported, 6, "ddi_not_mounted", false), (.driverFailed, 6, "ddi_mount_failed", false),
+            (.driverFailed, 6, nil, false), (.notArmed, 5, "attach_busy:mac", false),
+            (.notArmed, 5, "attach_busy:app", false), (.driverFailed, 5, "attach_control_paused", false),
+            (.driverFailed, 5, "attach_peer_not_allowed", false),
+            (.trustRejected, 6, "rsd_hs:io:ConnectionReset", false),
+            (.expired, 5, "attach_transport", false), (.cancelled, 5, "attach_transport", false),
+            (.expired, 6, "rsd_hs:io:ConnectionReset", false), (.cancelled, 6, "disp_sock:Cancelled", false),
+            (.driverFailed, 5, "attach_transport", true), (.driverFailed, 5, "attach_header", true),
+            (.driverFailed, 5, "attach_unauthorized", true), (.driverFailed, 5, "attach_inner_unavailable", true),
+            (.driverFailed, 6, "rsd_hs:io:ConnectionReset", true),
+            (.driverFailed, 6, "rsd_conn:io:UnexpectedEof", true),
+            (.driverFailed, 6, "disp_cli:io:ConnectionReset", true),
+            (.unsupported, 6, "disp_sock:Unsupported", true),
+            (.driverFailed, 5, "rsd_hs:io:ConnectionReset", false),
+            (.driverFailed, 7, "rsd_hs:io:ConnectionReset", false)
+        ] as [(ControlBlockReason?, UInt32, String?, Bool)] {
+            guard Wire.PrepareResult(reason: reason, stage: stage, detail: detail).allowsDirectFallback == expected
             else { throw Failure.attach }
         }
         let unexpected = Fixture(.attachFollowUp)
@@ -308,6 +318,10 @@ private enum ControlEngineBridgeCheck {
         guard let defaults = UserDefaults(suiteName: suite) else { throw Failure.attach }
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.removePersistentDomain(forName: suite)
+        guard UnifiedControlTunnel.isEnabled(in: defaults) else { throw Failure.attach }
+        defaults.set(false, forKey: UnifiedControlTunnel.defaultsKey)
+        guard !UnifiedControlTunnel.isEnabled(in: defaults) else { throw Failure.attach }
+        defaults.set("NO", forKey: UnifiedControlTunnel.defaultsKey)
         guard !UnifiedControlTunnel.isEnabled(in: defaults) else { throw Failure.attach }
         defaults.set(true, forKey: UnifiedControlTunnel.defaultsKey)
         guard UnifiedControlTunnel.isEnabled(in: defaults) else { throw Failure.attach }

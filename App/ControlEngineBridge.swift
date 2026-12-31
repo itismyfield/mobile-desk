@@ -11,7 +11,8 @@ enum UnifiedControlTunnel {
     static let defaultsKey = "unifiedControlTunnel"
 
     static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: defaultsKey)
+        guard defaults.object(forKey: defaultsKey) != nil else { return true }
+        return defaults.bool(forKey: defaultsKey)
     }
 }
 
@@ -591,10 +592,14 @@ final class ControlEngineWireTransport: ControlWireTransport, @unchecked Sendabl
             "attach_transport", "attach_header", "attach_unauthorized", "attach_inner_unavailable"
         ]
 
+        private static let discoveryPrefixes = ["rsd_", "disp_"]
+
         var allowsDirectFallback: Bool {
             if reason == .routeLost { return detail == nil }
-            guard reason == .driverFailed, let detail else { return false }
-            return Self.attachFailures.contains(detail)
+            guard let detail else { return false }
+            if reason == .driverFailed, Self.attachFailures.contains(detail) { return true }
+            guard stage == 6, reason == .driverFailed || reason == .unsupported else { return false }
+            return Self.discoveryPrefixes.contains(where: { detail.hasPrefix($0) })
         }
     }
 

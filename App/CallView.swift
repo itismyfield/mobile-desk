@@ -790,6 +790,8 @@ struct CallView: View {
                 .font(.caption.monospaced())
             Text("cmd=\(diag.commandsReceived) res=\(diag.resultsSent) act=\(diag.lastActionOutcome)")
                 .font(.caption.monospaced())
+            Text("attach=\(LiveControlDriver.lastAttachDiag)")
+                .font(.caption.monospaced())
             Text("askCount=\(runtime.askCount)(\(diag.confirmOutcome)) click=\(diag.lastClickCoord) inkLen=\(diag.inkChars)")
                 .font(.caption.monospaced())
             Text("rej=pd:\(diag.rejPadding)/iv:\(diag.rejInvalid)/df:\(diag.rejDelivery)\(diag.lastDeliveryError.isEmpty ? "" : "(\(diag.lastDeliveryError))")")

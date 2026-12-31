@@ -1,6 +1,6 @@
 # 통합 조작 터널 명세
 
-> 상태: 엔진, 앱, 확장 배선(§8)이 모두 구현됨. 기능 플래그는 기본값이 꺼짐이고, 실기기 검증(§7) 전이다.
+> 상태: 엔진, 앱, 확장 배선(§8)과 실기기 교차 검증(§7)을 마쳐 기본값이 켜짐이다. `-unifiedControlTunnel NO`로 끌 수 있다.
 
 ## 1. 목적
 
@@ -61,6 +61,7 @@ IPC 형식은 다음과 같다.
 ## 5. ControlEngine
 
 - `proxy::attach_proxy_stream`이 연결 요청과 응답을 처리하고 `ProxyPacketStream`을 돌려준다. 이후 RSD, DDI, 입력 단계는 직접 연결과 같은 `Session::open`을 쓴다.
+- 같은 내부 터널을 쓰는 앱(`ControlEngine`)과 Mac(`Bridge`)은 `shared_tunnel_host_uuid(client_address, server_address)`로 계산한 같은 `host_uuid`를 RSD 핸드셰이크에 보내, 다른 UUID로 인한 `remoted` 연결 재설정을 막는다.
 - C ABI 버전은 1 그대로이고 종류 `MD_CONTROL_ATTACH = 7`만 더했다.
 
 | 필드 | 값 |
@@ -81,7 +82,7 @@ IPC 형식은 다음과 같다.
 
 ## 6. 앱 배선과 폴백
 
-`UserDefaults`의 `unifiedControlTunnel`이 켜져 있을 때만 새 경로를 쓴다. 기본값은 꺼짐이다. 개발 빌드에서는 실행 인자 `-unifiedControlTunnel YES`로 켤 수 있다.
+`UserDefaults`의 `unifiedControlTunnel`이 꺼져 있지 않으면 새 경로를 쓴다. 기본값은 켜짐이다. 개발 빌드에서는 실행 인자 `-unifiedControlTunnel NO`로 끌 수 있다.
 
 1. `LiveControlDriver`가 연결을 시도할 때마다 새 토큰을 요청한다. 제한 시간은 2초다.
 2. 토큰을 받으면 `prepareAttached`로 붙는다. 반사 창과 후속 포트 허가는 쓰지 않는다.
@@ -90,12 +91,12 @@ IPC 형식은 다음과 같다.
 | 결과 | 처리 |
 |---|---|
 | 성공 | 그대로 사용 |
-| 토큰 발급 실패, 소켓 연결 실패, `attach_transport`, `attach_header`, `attach_unauthorized`, `attach_inner_unavailable` | 기존 직접 연결로 폴백 |
-| `attach_busy` | 폴백하지 않고 조작 불가로 끝냄 |
+| 토큰 발급 실패, 소켓 연결 실패, `attach_transport`, `attach_header`, `attach_unauthorized`, `attach_inner_unavailable`, 서비스 탐색·화면 정보 조회 실패(`rsd_*`, `disp_*`, stage 6) | 기존 직접 연결로 폴백 |
+| `attach_busy`, `attach_control_paused`, `attach_peer_not_allowed` | 폴백하지 않고 조작 불가로 끝냄 |
 | `ddi_*` | 기존 DDI 재시도 흐름에서 다시 붙음 |
-| 취소, 시간 초과, 내부 오류, 붙은 뒤의 RSD·입력 준비 실패 | 폴백하지 않고 끝냄 |
+| 취소, 시간 초과, 신뢰 거절, 내부 오류, 입력 준비 실패(stage 7+) | 폴백하지 않고 끝냄 |
 
-사용 중일 때 폴백하면 두 번째 `CDTunnel`이 열려 상대의 조작과 경합한다. 그래서 폴백하지 않는다.
+사용 중일 때 폴백하면 두 번째 `CDTunnel`이 열려 상대의 조작과 경합한다. 그래서 폴백하지 않는다. 반면 서비스 탐색·화면 정보 조회 실패는 명령을 보내기 전 단계이므로 같은 통화에서 직접 연결로 안전하게 넘어가며, 공유 터널을 정상적으로 함께 쓰려면 앱과 Mac 도구(`control-ctl` 등)를 함께 업데이트해야 한다.
 
 ## 7. 실제 기기 확인
 
@@ -115,7 +116,7 @@ IPC 형식은 다음과 같다.
 
 ## 8. 확장 배선
 
-확장 배선은 적용됐다. 플래그를 켜면 앱이 확장에서 토큰을 받아 로컬 리스너에 붙는다. 플래그 기본값은 §7의 실제 기기 확인을 통과할 때까지 꺼짐으로 둔다.
+확장 배선이 적용되어 기본으로 켜져 있다. 앱이 확장에서 토큰을 받아 로컬 리스너에 붙는다.
 
 | 위치 | 역할 |
 |---|---|

@@ -138,6 +138,17 @@ impl Drop for Session {
     }
 }
 
+fn idevice_error_tag(err: &idevice::IdeviceError) -> String {
+    match err {
+        idevice::IdeviceError::Socket(io_err) => format!("io:{:?}", io_err.kind()),
+        other => format!("{other:?}")
+            .split(['(', '{', ' '])
+            .next()
+            .unwrap_or("other")
+            .to_owned(),
+    }
+}
+
 impl Session {
     pub async fn establish(
         stream: CheckedStream,
@@ -147,6 +158,7 @@ impl Session {
         deadline: Deadline,
         revoked: Arc<Cancel>,
         stage: &mut Stage,
+        error_detail: &mut Option<String>,
     ) -> Result<Self> {
         *stage = Stage::Tunnel;
         let mut tls = tls_psk_handshake(stream, &key).await?;
@@ -157,7 +169,17 @@ impl Session {
         frame.extend(request);
         tls.write_app_data(&frame).await?;
         let info = tunnel_info(&tls.read_app_data().await?)?;
-        Self::open(tls, info, purpose, binding, deadline, revoked, stage).await
+        Self::open(
+            tls,
+            info,
+            purpose,
+            binding,
+            deadline,
+            revoked,
+            stage,
+            error_detail,
+        )
+        .await
     }
 
     pub async fn open(
@@ -168,6 +190,7 @@ impl Session {
         deadline: Deadline,
         revoked: Arc<Cancel>,
         stage: &mut Stage,
+        error_detail: &mut Option<String>,
     ) -> Result<Self> {
         let mut tcp = Adapter::new(
             Box::new(wire),
@@ -177,10 +200,22 @@ impl Session {
         tcp.set_mss(usize::from(info.client.mtu).min(8192) - 60);
         let mut adapter = tcp.to_async_handle();
         *stage = Stage::ServiceDiscovery;
-        let host_uuid = Uuid::new_v4();
-        let socket = adapter.connect_to_service_port(info.port).await?;
-        let rsd = RsdHandshake::new_with_uuid(socket, host_uuid).await?;
+        let host_uuid = crate::proxy::shared_tunnel_host_uuid(info.client.address, info.server);
+        let socket = adapter
+            .connect_to_service_port(info.port)
+            .await
+            .map_err(|err| {
+                *error_detail = Some(format!("rsd_conn:{}", idevice_error_tag(&err)));
+                crate::Status::from(err)
+            })?;
+        let rsd = RsdHandshake::new_with_uuid(socket, host_uuid)
+            .await
+            .map_err(|err| {
+                *error_detail = Some(format!("rsd_hs:{}", idevice_error_tag(&err)));
+                crate::Status::from(err)
+            })?;
         if rsd.protocol_version == 0 || rsd.uuid.is_empty() || rsd.services.is_empty() {
+            *error_detail = Some("rsd_empty".into());
             return Err(Protocol);
         }
         Ok(Self {
@@ -271,16 +306,53 @@ impl Session {
         encode(&json!(names))
     }
 
-    async fn display(&mut self) -> Result<DisplayInfo> {
+    async fn display_detailed(
+        &mut self,
+        error_detail: Option<&mut Option<String>>,
+    ) -> Result<DisplayInfo> {
         #[cfg(test)]
         if let Some(test) = &self.test {
             return test.display();
         }
-        let mut service = CoreDeviceServiceClient::new(self.socket(INFO).await?).await?;
-        let result = service
+        let wire = match self.socket(INFO).await {
+            Ok(wire) => wire,
+            Err(err) => {
+                if let Some(detail) = error_detail {
+                    *detail = Some(format!("disp_sock:{err:?}"));
+                }
+                return Err(err);
+            }
+        };
+        let mut service = match CoreDeviceServiceClient::new(wire).await {
+            Ok(service) => service,
+            Err(err) => {
+                if let Some(detail) = error_detail {
+                    *detail = Some(format!("disp_cli:{}", idevice_error_tag(&err)));
+                }
+                return Err(crate::Status::from(err));
+            }
+        };
+        let result = match service
             .invoke_with_plist(GET_DISPLAY, plist::Dictionary::new())
-            .await?;
-        display(&result)
+            .await
+        {
+            Ok(result) => result,
+            Err(err) => {
+                if let Some(detail) = error_detail {
+                    *detail = Some(format!("disp_inv:{}", idevice_error_tag(&err)));
+                }
+                return Err(crate::Status::from(err));
+            }
+        };
+        display(&result).inspect_err(|err| {
+            if let Some(detail) = error_detail {
+                *detail = Some(format!("disp_parse:{err:?}"));
+            }
+        })
+    }
+
+    async fn display(&mut self) -> Result<DisplayInfo> {
+        self.display_detailed(None).await
     }
     async fn apps(&mut self) -> Result<Vec<AppListEntry>> {
         let mut client = AppServiceClient::new(self.socket(APPS).await?).await?;
@@ -367,9 +439,13 @@ impl Session {
         })
     }
 
-    pub(crate) async fn prepare_touch(&mut self, stage: &mut Stage) -> Result<()> {
+    pub(crate) async fn prepare_touch(
+        &mut self,
+        stage: &mut Stage,
+        error_detail: &mut Option<String>,
+    ) -> Result<()> {
         *stage = Stage::ServiceDiscovery;
-        let display = self.display().await?;
+        let display = self.display_detailed(Some(error_detail)).await?;
         self.touch = Some(self.open_touch(display, stage).await?);
         Ok(())
     }

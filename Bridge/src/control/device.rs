@@ -673,14 +673,20 @@ impl LiveDeviceSession {
         Self::query_display(&mut transport.adapter, &transport.rsd).await
     }
 
-    async fn from_adapter(mut adapter: AdapterHandle, rsd_port: u16) -> Result<Self, BatchError> {
+    async fn from_adapter(
+        mut adapter: AdapterHandle,
+        rsd_port: u16,
+        host_uuid: Option<uuid::Uuid>,
+    ) -> Result<Self, BatchError> {
         let rsd_socket = adapter
             .connect_to_service_port(rsd_port)
             .await
             .map_err(|err| BatchError::Driver(format!("RSD connect failed: {err}")))?;
-        let rsd = RsdHandshake::new(rsd_socket)
-            .await
-            .map_err(|err| BatchError::Driver(format!("RSD handshake failed: {err}")))?;
+        let rsd = match host_uuid {
+            Some(uuid) => RsdHandshake::new_with_uuid(rsd_socket, uuid).await,
+            None => RsdHandshake::new(rsd_socket).await,
+        }
+        .map_err(|err| BatchError::Driver(format!("RSD handshake failed: {err}")))?;
         let display = Self::query_display(&mut adapter, &rsd).await?;
         Ok(Self {
             transport: Some(SessionTransport { adapter, rsd }),
@@ -719,7 +725,7 @@ impl LiveDeviceSession {
         let tcp = proxy
             .create_software_tunnel()
             .map_err(|err| BatchError::Driver(format!("software tunnel failed: {err}")))?;
-        let mut session = Self::from_adapter(tcp.to_async_handle(), rsd_port).await?;
+        let mut session = Self::from_adapter(tcp.to_async_handle(), rsd_port, None).await?;
         session.reconnect_target = Some(ReconnectTarget::Usbmuxd {
             udid: udid.to_owned(),
         });
@@ -775,7 +781,15 @@ impl LiveDeviceSession {
             info.server_address.into(),
         );
         tcp.set_mss(usize::from(info.mtu).min(8192) - 60);
-        Self::from_adapter(tcp.to_async_handle(), info.server_rsd_port).await
+        let host_uuid = Self::proxy_rsd_host_uuid(&info);
+        Self::from_adapter(tcp.to_async_handle(), info.server_rsd_port, Some(host_uuid)).await
+    }
+
+    fn proxy_rsd_host_uuid(info: &ProxyTunnelInfo) -> uuid::Uuid {
+        mobile_desk_control::proxy::shared_tunnel_host_uuid(
+            info.client_address,
+            info.server_address,
+        )
     }
 
     async fn reconnect_session(&mut self) -> Result<(), BatchError> {
@@ -1297,5 +1311,23 @@ mod tests {
         let mut buf = [0u8; 64];
         let err = stream.read(&mut buf).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn proxy_rsd_host_uuid_matches_control_engine_helper() {
+        let info = ProxyTunnelInfo {
+            client_address: "fd12::2".parse().unwrap(),
+            server_address: "fd12::1".parse().unwrap(),
+            mtu: 16000,
+            server_rsd_port: 54321,
+            footprint: 0,
+            peak_footprint: 0,
+        };
+        let expected = mobile_desk_control::proxy::shared_tunnel_host_uuid(
+            info.client_address,
+            info.server_address,
+        );
+        assert_eq!(LiveDeviceSession::proxy_rsd_host_uuid(&info), expected);
+        assert_eq!(expected.get_version_num(), 5);
     }
 }

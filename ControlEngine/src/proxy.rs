@@ -1,5 +1,6 @@
 use crate::{Secret, Status, device::tunnel_parameters_valid};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{
     fmt, io,
     net::Ipv6Addr,
@@ -11,6 +12,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf},
     time::{Instant, Interval, MissedTickBehavior, interval_at},
 };
+use uuid::Uuid;
 
 const MIN_PACKET: usize = 40;
 const MAX_PACKET: usize = 65575;
@@ -28,6 +30,25 @@ pub struct ProxyTunnelInfo {
     pub footprint: u64,
     #[serde(default)]
     pub peak_footprint: u64,
+}
+
+pub fn shared_tunnel_host_uuid(client_address: Ipv6Addr, server_address: Ipv6Addr) -> Uuid {
+    let mut hasher = Sha256::new();
+    hasher.update(b"mobile-desk:shared-tunnel-host:v1:");
+    hasher.update(client_address.octets());
+    hasher.update(server_address.octets());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+impl ProxyTunnelInfo {
+    pub fn rsd_host_uuid(&self) -> Uuid {
+        shared_tunnel_host_uuid(self.client_address, self.server_address)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,11 +84,18 @@ impl AttachError {
             Self::Token => "attach_token".into(),
             Self::Transport(_) => "attach_transport".into(),
             Self::Header => "attach_header".into(),
-            Self::Rejected {
-                error,
-                owner: Some(owner),
-            } => format!("attach_{error}:{owner}"),
-            Self::Rejected { error, owner: None } => format!("attach_{error}"),
+            Self::Rejected { error, owner } => {
+                let code = match error.as_str() {
+                    "busy" | "unauthorized" | "inner_unavailable" | "control_paused"
+                    | "peer_not_allowed" | "bad_request" | "unknown_op" => error.as_str(),
+                    _ => "rejected",
+                };
+                match owner.as_deref() {
+                    Some("app") => format!("attach_{code}:app"),
+                    Some("mac") => format!("attach_{code}:mac"),
+                    _ => format!("attach_{code}"),
+                }
+            }
         }
     }
 }
