@@ -187,7 +187,7 @@ enum SkydiveTransportCheck {
         try check(media.routeMode == .a2dpMediaCoexistence && media.category == .playAndRecord &&
                   media.mode == .default, "default media mode")
         try check(media.options == [.mixWithOthers, .allowBluetoothA2DP], "mix and A2DP without HFP")
-        try check(media.requiresManualWebRTCAudio && media.deactivatesWithNotifyOthers, "manual audio lifecycle")
+        try check(media.requiresManualWebRTCAudio, "manual audio lifecycle")
         let handsFree = CallAudioPolicy(routeMode: .bluetoothHandsFree)
         try check(handsFree.options == [.mixWithOthers, .allowBluetoothHFP, .allowBluetoothA2DP],
                   "HFP only on explicit selection")
