@@ -746,6 +746,7 @@ enum CatchUpCardCheck {
         await store.refreshFromBridge()
         try check(store.engine.cards.count == 5, "refreshFromBridge maps all 5 bridge catchup items")
         try check(!store.ownerSessionReady, "ownerSessionReady propagated from bridge feed")
+        try check(store.partialErrors.isEmpty && store.bannerWarningMessage?.contains("DM") == true, "a feed without an owner session says that DM decisions are hidden")
         let mappedReq1 = store.engine.card(for: "decision:req-1")
         try check(mappedReq1?.status == .needsReply, "mapped needs_reply status")
         try check(mappedReq1?.sourceLabel == "알파 비서", "mapped Korean agent display name")
@@ -919,6 +920,16 @@ enum CatchUpCardCheck {
         try check(fixStore.loadErrorMessage == nil, "successful partial fetch clears loadErrorMessage")
         try check(fixStore.partialErrors.count == 1 && fixStore.partialErrorsNotice != nil, "partialErrors surfaced")
         try check(fixStore.showsBundleBanner, "0 items with partialErrors still shows banner")
+        try check(fixStore.bannerWarningMessage == CatchUpStore.partialErrorMessage, "a ready owner session hides nothing")
+        fixStore.ownerSessionReady = false
+        try check(
+            fixStore.bannerWarningMessage?.contains(CatchUpStore.partialErrorMessage) == true
+                && fixStore.bannerWarningMessage?.contains("DM") == true,
+            "a partial error does not replace the notice about hidden decisions")
+        fixStore.partialErrors = [CatchUpSourceError(source: "owner_session", reason: "upstream_unavailable")]
+        try check(fixStore.bannerWarningMessage == CatchUpStore.partialErrorMessage, "an unchecked session is not reported as missing")
+        fixStore.partialErrors = []
+        try check(fixStore.showsBundleBanner, "0 items without an owner session still shows banner")
 
         await fixMock.setEmptyCatchUpWithPartialError(false)
         await fixMock.setPartialErrorOnFetch(true)

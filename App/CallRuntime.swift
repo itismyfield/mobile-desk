@@ -175,6 +175,7 @@ final class CallRuntime: SkydiveCommandHost {
     private let loadMemories: @Sendable () async -> [CallInstructionAssembler.MemoryNote]?
     let saveMemory: @Sendable (MementoNote, String) async throws -> Void
     let recallQuery: @Sendable (String) async throws -> MementoQueryResult
+    @ObservationIgnored var agentActions: (any AgentActionHost)?
     private let memoryGraceTimeout: Duration
     let memoryNoticeDuration: Duration
     let networkMonitor: (any NetworkPathObserving)?
@@ -1003,7 +1004,7 @@ final class CallRuntime: SkydiveCommandHost {
                 recordKnownMemories(resolvedMemories)
                 try await coordinator.startCall(
                     route: screenControl ? .direct : .skydive, baseRules: Self.baseRules, profile: profile, memories: resolvedMemories,
-                    computerVideoSize: computerVideoSize
+                    computerVideoSize: computerVideoSize, agents: agentActions?.isConnected == true
                 )
                 if let prefetched = prefetchedMemories, let activeID = coordinator.connectionID {
                     injectedMemories = []
@@ -1033,7 +1034,7 @@ final class CallRuntime: SkydiveCommandHost {
                 recordKnownMemories(context.memories)
                 try await coordinator.startCall(
                     route: screenControl ? .direct : .skydive, baseRules: Self.baseRules, profile: context.profile, memories: context.memories,
-                    computerVideoSize: computerVideoSize
+                    computerVideoSize: computerVideoSize, agents: agentActions?.isConnected == true
                 )
                 let approved = context.memories.filter(\.approved)
                 injectedMemories = approved
@@ -1091,6 +1092,22 @@ final class CallRuntime: SkydiveCommandHost {
             idleMonitor.turnCompleted(connectionID: connectionID, token: responseToken)
         }
         return sent
+    }
+
+    private var unsentTextNotice: String {
+        CallLocalization.text(
+            ko: "보내지 못했습니다. 쓴 글은 입력칸에 다시 넣었습니다.",
+            en: "Couldn’t send. Your message is back in the text field.",
+            defaults: defaults
+        )
+    }
+
+    func noticeUnsentText() {
+        if setupNotice == nil || (activeBridgeCall == nil && hasSession) { setupNotice = unsentTextNotice }
+    }
+
+    func clearUnsentTextNotice() {
+        if setupNotice == unsentTextNotice { setupNotice = nil }
     }
 
     private func handleIdleTimeout(connectionID expected: Int) async {

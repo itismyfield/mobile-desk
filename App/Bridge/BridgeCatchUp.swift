@@ -106,6 +106,7 @@ extension BridgeClient {
         let decisionsFailedAll = failedSources.contains("decisions")
             || failedSources.contains("decisions_open")
             || failedSources.contains("decisions_selecting")
+            || failedSources.contains("owner_session")
         let decisionsClosedFailed = failedSources.contains("decisions_closed")
         let routinesFailed = failedSources.contains("routines")
             || failedSources.contains("routines_yesterday")

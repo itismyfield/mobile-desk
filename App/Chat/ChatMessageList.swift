@@ -8,6 +8,7 @@ struct ChatMessageList: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var openMessages: Set<String> = []
 
     let model: ChatModel
     let voice: Voice
@@ -61,6 +62,8 @@ struct ChatMessageList: View {
                     updateNearBottomFromGeometry()
                 }
                 .defaultScrollAnchor(.bottom)
+                .defaultScrollAnchor(openMessages.isEmpty ? .bottom : .top, for: .sizeChanges)
+                .onChange(of: model.currentConversationKey) { openMessages = [] }
                 .scrollDismissesKeyboard(.interactively)
                 .onAppear {
                     performPendingScroll(using: proxy)
@@ -68,6 +71,7 @@ struct ChatMessageList: View {
                 .onChange(of: model.scroll.requestToken) { _, _ in
                     performPendingScroll(using: proxy)
                 }
+                .id(model.currentConversationKey)
                 .onDisappear {
                     model.scroll.stopSettling()
                 }
@@ -159,6 +163,12 @@ struct ChatMessageList: View {
                 agent: model.selectedAgent,
                 locale: locale,
                 isSpeaking: voice.playing,
+                expanded: Binding(
+                    get: { openMessages.contains(message.id) },
+                    set: { open in
+                        if open { openMessages.insert(message.id) } else { openMessages.remove(message.id) }
+                    }
+                ),
                 onReadAloud: {
                     if voice.playing {
                         voice.stop()
@@ -204,8 +214,6 @@ struct ChatMessageList: View {
                 withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
                     proxy.scrollTo(resolvedID, anchor: .bottom)
                 }
-            } else {
-                proxy.scrollTo(resolvedID, anchor: .bottom)
             }
             model.scroll.settle {
                 for _ in 0..<3 {
@@ -271,7 +279,7 @@ struct ChatMessageList: View {
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(TintedButtonStyle())
             .disabled(model.loadingOlder || model.offlineCache)
             .accessibilityIdentifier("loadOlderMessages")
             Spacer()
@@ -292,7 +300,7 @@ struct ChatMessageList: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
-                .background(Color.accentColor, in: Capsule())
+                .background(.accentFill, in: Capsule())
                 .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
             } else {
                 Image(systemName: "arrow.down")

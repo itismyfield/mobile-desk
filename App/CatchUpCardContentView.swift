@@ -49,6 +49,7 @@ struct CatchUpCardContentView: View {
                 singleColumnBody
             }
         }
+        .opacity(isTopCard || !typeSize.isAccessibilitySize ? 1 : 0)
         .onChange(of: card.id) { _, _ in
             selectedOptionIDs = []
         }
@@ -121,7 +122,7 @@ struct CatchUpCardContentView: View {
                                 .foregroundStyle(.tint)
                             markdown(reply)
                         }
-                        .panel(.accentColor)
+                        .panel(.accentText)
                         .id(Anchor.answer)
                     }
                     if let summary = clean(card.summary) {
@@ -196,7 +197,7 @@ struct CatchUpCardContentView: View {
                         .background(.tint.opacity(0.12), in: Capsule())
                     Text("\(card.sourceLabel) · \(card.createdAtLabel)")
                         .font(CardFont.note)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -241,7 +242,7 @@ struct CatchUpCardContentView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.title).font(.subheadline.weight(.medium))
                     if let subtitle = clean(item.subtitle) {
-                        Text(subtitle).font(CardFont.note).foregroundStyle(.secondary)
+                        Text(subtitle).font(CardFont.note).foregroundStyle(.secondaryText)
                     }
                     if let metric = clean(item.metric) {
                         Text(metric).font(CardFont.body.monospacedDigit())
@@ -308,7 +309,7 @@ struct CatchUpCardContentView: View {
             Label("catchUpRetry", systemImage: "arrow.clockwise")
                 .frame(minWidth: 44, minHeight: 44)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(TintedButtonStyle())
         .disabled(sending)
     }
 
@@ -351,12 +352,12 @@ struct CatchUpCardContentView: View {
             if recording {
                 HStack {
                     Image(systemName: "waveform")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.dangerText)
                         .symbolEffect(.variableColor, isActive: voiceState.isListening && !reduceMotion)
                         .accessibilityHidden(true)
                     Text(voiceState.isFinishing ? "catchUpDictationFinishing" : "catchUpDictationListening")
                     if let partial = clean(voiceState.partialText) {
-                        Text(partial).foregroundStyle(.secondary).lineLimit(2)
+                        Text(partial).foregroundStyle(.secondaryText).lineLimit(2)
                     }
                 }
                 .font(.footnote)
@@ -365,9 +366,9 @@ struct CatchUpCardContentView: View {
                 TextField("catchUpOpinionPlaceholder", text: Binding(
                     get: { callbacks.draftText() },
                     set: { callbacks.setDraftText($0) }
-                ), axis: .vertical)
+                ), prompt: Text("catchUpOpinionPlaceholder").foregroundStyle(.secondaryText), axis: .vertical)
                 .font(CardFont.body)
-                .lineLimit(1...4)
+                .lineLimit((typeSize.isAccessibilitySize ? 2 : 1)...4)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .frame(minWidth: 44, minHeight: 44)
@@ -399,7 +400,7 @@ struct CatchUpCardContentView: View {
                     } label: {
                         Image(systemName: recording ? "stop.circle.fill" : "mic.fill")
                             .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(recording ? Color.red : Color.accentColor)
+                            .foregroundStyle(recording ? Color.dangerText : Color.accentText)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
@@ -458,7 +459,7 @@ private struct CatchUpChoices: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(option.label).font(.subheadline.weight(.medium))
                             if let detail = option.detail, !detail.isEmpty {
-                                Text(detail).font(CardFont.note).foregroundStyle(.secondary)
+                                Text(detail).font(CardFont.note).foregroundStyle(.secondaryText)
                             }
                             if question.isEffectiveRecommended(option) {
                                 Text(option.recommendationBadgeText)
@@ -470,12 +471,12 @@ private struct CatchUpChoices: View {
                         }
                         if !question.multiple {
                             Spacer(minLength: 0)
-                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").foregroundStyle(.secondaryText)
                         }
                     }
                     .multilineTextAlignment(.leading)
                     .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .panel(checked ? .accentColor : .secondary)
+                    .panel(checked ? .accentText : .secondary)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -491,6 +492,7 @@ private struct CatchUpChoices: View {
                         .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(.accentFill)
             } else if question.options.count >= 3 {
                 Button {
                     AppHaptics.shared.tapFeedback()
@@ -498,7 +500,7 @@ private struct CatchUpChoices: View {
                 } label: {
                     Text("catchUpActionRejectAll").frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(TintedButtonStyle())
             }
         }
     }
@@ -507,11 +509,11 @@ private struct CatchUpChoices: View {
 private extension EvidenceStatus {
     var color: Color {
         switch self {
-        case .neutral: .secondary
-        case .pending: .accentColor
-        case .warning: .orange
-        case .done: .green
-        case .failed: .red
+        case .neutral: .secondaryText
+        case .pending: .accentText
+        case .warning: .warningText
+        case .done: .successText
+        case .failed: .dangerText
         }
     }
 }

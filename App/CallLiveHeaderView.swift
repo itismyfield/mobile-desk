@@ -52,19 +52,19 @@ struct CallVoiceBubble: View {
 
             ZStack {
                 Circle()
-                    .fill(Color.accentColor.opacity(active ? (0.10 + 0.08 * Double(wave)) : 0.07))
+                    .fill(Color.accentText.opacity(active ? (0.10 + 0.08 * Double(wave)) : 0.07))
                     .frame(width: outerDiameter, height: outerDiameter)
                     .scaleEffect(outerScale)
 
                 Circle()
-                    .fill(Color.accentColor.opacity(speaking ? 0.28 : (active ? 0.20 : 0.12)))
+                    .fill(Color.accentText.opacity(speaking ? 0.28 : (active ? 0.20 : 0.12)))
                     .frame(width: middleDiameter, height: middleDiameter)
                     .scaleEffect(middleScale)
 
                 Circle()
                     .fill(
                         LinearGradient(
-                            colors: [Color.accentColor, Color.accentColor.opacity(0.76)],
+                            colors: [Color.accentFill, Color.accentFill.opacity(0.76)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -118,7 +118,7 @@ struct CallLiveStatusBanner: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.red)
+                .tint(.dangerFill)
                 .controlSize(.large)
                 .accessibilityIdentifier("controlStopButton")
             }

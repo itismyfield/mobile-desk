@@ -674,6 +674,8 @@ struct AutomationTriggerSheet: View {
                 } header: {
                     Text("autoTriggerSheetSubtitle")
                         .textCase(nil)
+                        .foregroundStyle(.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .listStyle(.insetGrouped)
@@ -684,11 +686,13 @@ struct AutomationTriggerSheet: View {
                     Button("cancel") {
                         dismiss()
                     }
+                    .tint(.primary)
                     .accessibilityIdentifier("triggerSheetClose")
                 }
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationBackground(Color(uiColor: .systemGroupedBackground))
         .presentationDragIndicator(.visible)
     }
 
@@ -699,7 +703,7 @@ struct AutomationTriggerSheet: View {
             HStack(spacing: 12) {
                 Image(systemName: kind.iconName())
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                     .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                     .frame(width: 26, alignment: .center)
                     .accessibilityHidden(true)
@@ -711,7 +715,7 @@ struct AutomationTriggerSheet: View {
                         .multilineTextAlignment(.leading)
                     Text(kind.subtitleKey)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -806,8 +810,10 @@ struct AutomationEditorSheet: View {
     @State private var isSaving = false
     @State private var errorMessage: EditorErrorMessage?
     @State private var confirmingDiscard = false
+    @State private var showsTimeWheel = false
     @State private var submissionFingerprint: Data?
     @State private var submissionOriginID: String?
+    @FocusState private var nameFocused: Bool
     @FocusState private var promptFocused: Bool
 
     init(
@@ -839,7 +845,7 @@ struct AutomationEditorSheet: View {
                     Section {
                         HStack(alignment: .top, spacing: 10) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.red)
+                                .foregroundStyle(.dangerText)
                                 .accessibilityHidden(true)
                             switch errorMessage {
                             case .key(let key):
@@ -880,11 +886,11 @@ struct AutomationEditorSheet: View {
                                     .foregroundStyle(.tertiary)
                                     .accessibilityHidden(true)
                             }
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
-                        .tint(.secondary)
+                        .tint(.secondaryText)
                         .accessibilityLabel("autoEditorTrigger")
                         .accessibilityValue(Text(draft.triggerKind.titleKey))
                         .accessibilityIdentifier("editorTriggerPicker")
@@ -900,7 +906,7 @@ struct AutomationEditorSheet: View {
                     if agents.isEmpty {
                         Text("autoEditorNoAgents")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                     } else {
                         Picker("autoEditorAgent", selection: $draft.agentID) {
                             ForEach(agents) { agent in
@@ -908,27 +914,36 @@ struct AutomationEditorSheet: View {
                                     .tag(agent.id)
                             }
                         }
+                        .tint(.secondaryText)
                         .accessibilityIdentifier("editorAgentPicker")
                     }
                 }
 
                 Section {
-                    TextField("autoEditorNamePlaceholder", text: $draft.name)
-                        .accessibilityLabel("autoEditorName")
+                    WrappingTextField(label: "autoEditorName", placeholder: "autoEditorNamePlaceholder", text: $draft.name, focused: $nameFocused)
+                        .background {
+                            Color.clear
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                                .onTapGesture { nameFocused = true }
+                        }
                         .accessibilityIdentifier("editorNameField")
 
-                    TextField("autoEditorPromptPlaceholder", text: $draft.prompt, axis: .vertical)
+                    TextField(
+                        "autoEditorPromptPlaceholder", text: $draft.prompt,
+                        prompt: Text("autoEditorPromptPlaceholder").foregroundStyle(.secondaryText), axis: .vertical
+                    )
                         .lineLimit(4...10)
                         .focused($promptFocused)
                         .accessibilityLabel("autoEditorPrompt")
                         .accessibilityIdentifier("editorPromptField")
                 } header: {
-                    Text("autoEditorPrompt")
+                    Text("autoEditorPrompt").foregroundStyle(.secondaryText)
                 } footer: {
                     if draft.promptByteCount > 7000 {
                         Text(verbatim: "\(draft.promptByteCount) / 8192 B")
                             .monospacedDigit()
-                            .foregroundStyle(draft.promptByteCount > 8192 ? .red : .secondary)
+                            .foregroundStyle(draft.promptByteCount > 8192 ? .dangerText : .secondaryText)
                     }
                 }
 
@@ -947,6 +962,7 @@ struct AutomationEditorSheet: View {
                         }
                     }
                     .disabled(isSaving)
+                    .tint(.primary)
                     .accessibilityIdentifier("editorCancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -959,6 +975,7 @@ struct AutomationEditorSheet: View {
                         }
                         .fontWeight(.semibold)
                         .disabled(agents.isEmpty)
+                        .tint(.primary)
                         .accessibilityIdentifier("editorSave")
                     }
                 }
@@ -1003,7 +1020,7 @@ struct AutomationEditorSheet: View {
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? 72 : 44)
                     .background(
-                        selected ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
+                        selected ? Color.accentFill : Color(uiColor: .tertiarySystemFill),
                         in: Circle()
                     )
                     .foregroundStyle(selected ? .white : .primary)
@@ -1016,15 +1033,44 @@ struct AutomationEditorSheet: View {
         }
     }
 
+    @ViewBuilder
+    private var timeOfDayRow: some View {
+        let style = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: AutomationDateFormat.kstTimeZone)
+        Button {
+            showsTimeWheel.toggle()
+        } label: {
+            AdaptiveAccessibilityStack(horizontalSpacing: 12, verticalSpacing: 6) {
+                Text("autoTimeOfDay").foregroundStyle(.primary)
+                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                Text(draft.timeOfDay, format: style)
+                    .foregroundStyle(showsTimeWheel ? .accentText : .primary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -8)
+        .accessibilityIdentifier("editorTimeOfDay")
+        if showsTimeWheel {
+            DatePicker("autoTimeOfDay", selection: $draft.timeOfDay, displayedComponents: .hourAndMinute)
+                .datePickerStyle(.wheel)
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+                .environment(\.timeZone, AutomationDateFormat.kstTimeZone)
+        }
+    }
+
     private var timeConfigSection: some View {
         let now = Date()
         let preview = draft.nextScheduledPreview(now: now, locale: locale)
         return Section {
-            Picker("autoTimeMode", selection: $draft.timeMode) {
-                Text("autoTimeRecurring").tag(AutomationTimeMode.recurring)
-                Text("autoTimeOneShot").tag(AutomationTimeMode.oneShot)
-            }
-            .pickerStyle(.segmented)
+            SegmentedChoice(title: Text("autoTimeMode"), selection: $draft.timeMode, options: [
+                (.recurring, Text("autoTimeRecurring")),
+                (.oneShot, Text("autoTimeOneShot"))
+            ])
             .onChange(of: draft.timeMode) { _, _ in
                 AppHaptics.shared.gestureModeChanged()
                 errorMessage = nil
@@ -1043,6 +1089,7 @@ struct AutomationEditorSheet: View {
                     AppHaptics.shared.gestureModeChanged()
                     errorMessage = nil
                 }
+                .tint(.secondaryText)
                 .accessibilityIdentifier("editorRepeatMode")
 
                 if draft.repeatMode == .weekly {
@@ -1065,6 +1112,7 @@ struct AutomationEditorSheet: View {
                             Text("autoDayOfMonthValue \(day)").tag(day)
                         }
                     }
+                    .tint(.secondaryText)
                     .accessibilityIdentifier("editorDayOfMonth")
                 }
 
@@ -1076,9 +1124,7 @@ struct AutomationEditorSheet: View {
                         .accessibilityLabel("autoCustomSchedule")
                         .accessibilityIdentifier("editorCustomSchedule")
                 } else {
-                    DatePicker("autoTimeOfDay", selection: $draft.timeOfDay, displayedComponents: .hourAndMinute)
-                        .environment(\.timeZone, AutomationDateFormat.kstTimeZone)
-                        .accessibilityIdentifier("editorTimeOfDay")
+                    timeOfDayRow
                 }
             } else {
                 DatePicker(
@@ -1093,21 +1139,23 @@ struct AutomationEditorSheet: View {
                 if draft.oneShotDate <= now {
                     Text("autoPastDateError")
                         .font(.footnote)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.dangerText)
                 }
             }
         } header: {
-            Text(draft.triggerKind.titleKey)
+            Text(draft.triggerKind.titleKey).foregroundStyle(.secondaryText)
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 if let preview {
                     Text("autoNextPreview \(preview)")
                         .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if draft.timeMode == .recurring && draft.repeatMode == .monthly && draft.dayOfMonth >= 29 {
                     Text("autoShortMonthNote")
                 }
             }
+            .foregroundStyle(.secondaryText)
         }
     }
 
@@ -1126,9 +1174,9 @@ struct AutomationEditorSheet: View {
 
             watchScheduleControls
         } header: {
-            Text(draft.triggerKind.titleKey)
+            Text(draft.triggerKind.titleKey).foregroundStyle(.secondaryText)
         } footer: {
-            Text("autoMailFooter")
+            Text("autoMailFooter").foregroundStyle(.secondaryText)
         }
     }
 
@@ -1152,6 +1200,7 @@ struct AutomationEditorSheet: View {
                     draft.watchOneShot = true
                 }
             }
+            .tint(.secondaryText)
             .accessibilityIdentifier("editorWebCondition")
 
             if draft.webCondition == .contains {
@@ -1171,12 +1220,12 @@ struct AutomationEditorSheet: View {
 
             watchScheduleControls
         } header: {
-            Text(draft.triggerKind.titleKey)
+            Text(draft.triggerKind.titleKey).foregroundStyle(.secondaryText)
         } footer: {
             if draft.webCondition == .changed || draft.watchOneShot {
-                Text("autoWatchOneShotNote")
+                Text("autoWatchOneShotNote").foregroundStyle(.secondaryText)
             } else {
-                Text("autoWatchRepeatingNote")
+                Text("autoWatchRepeatingNote").foregroundStyle(.secondaryText)
             }
         }
     }
@@ -1197,9 +1246,9 @@ struct AutomationEditorSheet: View {
 
             watchScheduleControls
         } header: {
-            Text(draft.triggerKind.titleKey)
+            Text(draft.triggerKind.titleKey).foregroundStyle(.secondaryText)
         } footer: {
-            Text("autoWatchOneShotNote")
+            Text("autoWatchOneShotNote").foregroundStyle(.secondaryText)
         }
     }
 
@@ -1221,7 +1270,7 @@ struct AutomationEditorSheet: View {
 
             watchScheduleControls
         } header: {
-            Text(draft.triggerKind.titleKey)
+            Text(draft.triggerKind.titleKey).foregroundStyle(.secondaryText)
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(draft.watchOneShot ? "autoWatchOneShotNote" : "autoWatchRepeatingNote")
@@ -1229,9 +1278,10 @@ struct AutomationEditorSheet: View {
                 if byteCount > 1500 {
                     Text(verbatim: "\(byteCount) / 2048 B")
                         .monospacedDigit()
-                        .foregroundStyle(byteCount > 2048 ? .red : .secondary)
+                        .foregroundStyle(byteCount > 2048 ? .dangerText : .secondaryText)
                 }
             }
+            .foregroundStyle(.secondaryText)
         }
     }
 
@@ -1242,6 +1292,7 @@ struct AutomationEditorSheet: View {
                 Text(option.labelKey).tag(option)
             }
         }
+        .tint(.secondaryText)
         .accessibilityIdentifier("editorCheckInterval")
 
         Toggle("autoExpiresToggle", isOn: $draft.hasExpiration)

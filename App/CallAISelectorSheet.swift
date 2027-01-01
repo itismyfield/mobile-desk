@@ -47,7 +47,7 @@ struct CallAISelectorSheet: View {
                 } else if draft.backend == .pcAgent {
                     pcAgentDetailSections
                 } else {
-                    Section("callChatGPTMode") {
+                    Section {
                         ForEach(ChatGPTCallMode.allCases, id: \.self) { mode in
                             Button {
                                 draft.chatGPTMode = mode
@@ -60,14 +60,14 @@ struct CallAISelectorSheet: View {
                                             .foregroundStyle(.primary)
                                         Text(mode == .skydive ? LocalizedStringKey("callModeHintSkydive") : LocalizedStringKey("callModeHintScreenControl"))
                                             .font(.footnote)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(.secondaryText)
                                     }
                                     .fixedSize(horizontal: false, vertical: true)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     if draft.chatGPTMode == mode {
                                         Image(systemName: "checkmark")
                                             .font(.body.weight(.semibold))
-                                            .foregroundStyle(Color.accentColor)
+                                            .foregroundStyle(Color.accentText)
                                             .accessibilityHidden(true)
                                     }
                                 }
@@ -77,6 +77,8 @@ struct CallAISelectorSheet: View {
                             .buttonStyle(.plain)
                             .accessibilityAddTraits(draft.chatGPTMode == mode ? .isSelected : [])
                         }
+                    } header: {
+                        Text("callChatGPTMode").foregroundStyle(.secondaryText)
                     }
                 }
                 if dynamicTypeSize.isAccessibilitySize {
@@ -95,6 +97,7 @@ struct CallAISelectorSheet: View {
                     Button(text("닫기", "Close")) {
                         dismiss()
                     }
+                    .tint(.primary)
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -127,6 +130,7 @@ struct CallAISelectorSheet: View {
                 "고른 AI는 다음 통화와 제어 센터 버튼에 그대로 적용됩니다.",
                 "Applies to your next call and the Control Center button."
             ))
+            .foregroundStyle(.secondaryText)
         }
     }
 
@@ -139,7 +143,7 @@ struct CallAISelectorSheet: View {
             HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 12) {
                 Image(systemName: iconName(for: backend))
                     .font(.system(size: 20, weight: .regular))
-                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    .foregroundStyle(isSelected ? Color.accentText : .secondaryText)
                     .frame(width: 28, alignment: .center)
                     .padding(.top, dynamicTypeSize.isAccessibilitySize ? 4 : 0)
                     .accessibilityHidden(true)
@@ -148,11 +152,10 @@ struct CallAISelectorSheet: View {
                     Text(verbatim: backend.title(locale: locale))
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(verbatim: backend.summary(locale: locale))
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -160,7 +163,7 @@ struct CallAISelectorSheet: View {
                 if isSelected {
                     Image(systemName: "checkmark")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Color.accentText)
                         .accessibilityHidden(true)
                 }
             }
@@ -183,7 +186,7 @@ struct CallAISelectorSheet: View {
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.warningText)
                 .accessibilityAddTraits(.isHeader)
 
                 Text(verbatim: text(
@@ -191,7 +194,7 @@ struct CallAISelectorSheet: View {
                     "Choose ChatGPT or PC Agent from the list above."
                 ))
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.vertical, 4)
@@ -211,7 +214,7 @@ struct CallAISelectorSheet: View {
                         "Checking Mac connection"
                     ))
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                 }
                 .frame(minHeight: 44)
             }
@@ -231,16 +234,17 @@ struct CallAISelectorSheet: View {
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.warningText)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("pcUnreachableTitle")
+                .fixedSize(horizontal: false, vertical: true)
 
                 Text(verbatim: text(
                     "Mac에 연결하지 못했습니다. Mac이 켜져 있는지 확인하거나 ChatGPT로 통화하세요.",
                     "Couldn’t reach your Mac. Check that it’s awake, or call with ChatGPT."
                 ))
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
 
                 if dynamicTypeSize.isAccessibilitySize {
@@ -269,6 +273,7 @@ struct CallAISelectorSheet: View {
                 .frame(maxWidth: .infinity, minHeight: 36)
         }
         .buttonStyle(.borderedProminent)
+        .tint(.accentFill)
         .accessibilityIdentifier("switchToChatGPTDirectButton")
 
         if runtime.hasPCBridgeProbe {
@@ -286,7 +291,7 @@ struct CallAISelectorSheet: View {
                 Text(verbatim: text("다시 확인", "Check Again"))
                     .frame(maxWidth: .infinity, minHeight: 36)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(TintedButtonStyle())
             .disabled(retryingBridge)
             .accessibilityIdentifier("retryPCBridgeButton")
         }
@@ -303,7 +308,7 @@ struct CallAISelectorSheet: View {
                     systemImage: "desktopcomputer"
                 )
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondaryText)
                 .padding(.vertical, 4)
             } else {
                 ForEach(agents) { agent in
@@ -318,14 +323,14 @@ struct CallAISelectorSheet: View {
 
     @ViewBuilder
     private var agentListHeader: some View {
-        let title = Text(verbatim: text("통화할 에이전트", "Agent for Calls"))
+        let title = Text(verbatim: text("통화할 에이전트", "Agent for Calls")).foregroundStyle(.secondaryText)
         let badge = HStack(spacing: 5) {
             Circle()
                 .fill(Color.green)
                 .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
             Text(verbatim: text("Mac 연결됨", "Mac connected"))
-                .foregroundStyle(.green)
+                .foregroundStyle(.successText)
         }
 
         if dynamicTypeSize.isAccessibilitySize {
@@ -361,7 +366,7 @@ struct CallAISelectorSheet: View {
                 if isSelected {
                     Image(systemName: "checkmark")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Color.accentText)
                         .accessibilityHidden(true)
                 }
             }
@@ -375,27 +380,26 @@ struct CallAISelectorSheet: View {
 
     private var pcModelPresetSection: some View {
         Section {
-            Picker(
-                text("기본 모델", "Default Model"),
+            SegmentedChoice(
+                title: Text(verbatim: text("기본 모델", "Default Model")),
                 selection: Binding(
                     get: { draft.pcModelPreset },
                     set: { next in
                         draft.pcModelPreset = next
                         AppHaptics.shared.selectionChanged()
                     }
-                )
-            ) {
-                ForEach(CallPCModelPreset.allCases) { preset in
-                    Text(verbatim: preset.title(locale: locale)).tag(preset)
-                }
-            }
-            .pickerStyle(.segmented)
+                ),
+                options: CallPCModelPreset.allCases.map { ($0, Text(verbatim: $0.title(locale: locale))) }
+            )
             .accessibilityIdentifier("pcModelPresetPicker")
         } header: {
             Text(verbatim: text("기본 모델", "Default Model"))
+                .foregroundStyle(.secondaryText)
         } footer: {
             Text(verbatim: "\(draft.pcModel) · \(draft.pcEffort)")
                 .font(.caption.monospaced())
+                .foregroundStyle(.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -421,7 +425,7 @@ struct CallAISelectorSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(TintedButtonStyle())
                 .controlSize(.large)
             } else {
                 Button {
@@ -433,6 +437,7 @@ struct CallAISelectorSheet: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(.accentFill)
                 .controlSize(.large)
             }
         }

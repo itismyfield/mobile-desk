@@ -51,6 +51,12 @@ final class CatchUpStore {
     static var partialErrorMessage: String {
         AppStrings.text("catchUpErrorPartialLoad", defaultValue: "일부 소식을 불러오지 못했습니다")
     }
+    static var hiddenDecisionsMessage: String {
+        AppStrings.text(
+            "catchUpHiddenDirectDecisions",
+            defaultValue: "DM으로만 온 결정은 숨겨져 있습니다. 보려면 Mac에서 Discord 연결이 필요합니다."
+        )
+    }
 
     private struct CardReplyTaskEntry {
         let id: UUID
@@ -163,12 +169,18 @@ final class CatchUpStore {
         partialErrors.isEmpty ? nil : Self.partialErrorMessage
     }
 
+    var hiddenDecisionsNotice: String? {
+        ownerSessionReady || partialErrors.contains { $0.source == "owner_session" } ? nil : Self.hiddenDecisionsMessage
+    }
+
     var bannerWarningMessage: String? {
-        loadErrorMessage ?? partialErrorsNotice
+        if let loadErrorMessage { return loadErrorMessage }
+        let notices = [partialErrorsNotice, hiddenDecisionsNotice].compactMap { $0 }
+        return notices.isEmpty ? nil : notices.joined(separator: "\n")
     }
 
     var showsBundleBanner: Bool {
-        engine.showsBundleBanner || loadErrorMessage != nil || !partialErrors.isEmpty
+        engine.showsBundleBanner || bannerWarningMessage != nil
     }
 
     func register(_ window: UUID, keeping windows: Set<UUID>) {
@@ -198,6 +210,13 @@ final class CatchUpStore {
                 await entry.task.value
             }
         }
+    }
+
+    func failure(ofReply exchangeID: String?, cardID: String) async -> String? {
+        await replyTasks[cardID]?.task.value
+        let exchange = engine.card(for: cardID)?.exchanges.first { $0.id == exchangeID }
+        guard let exchange, !exchange.isSending else { return Self.uncertainDeliveryMessage }
+        return exchange.failureReason
     }
 
     private func enqueueReplyTask(
@@ -235,7 +254,7 @@ final class CatchUpStore {
         graceTask = nil
         loadErrorMessage = nil
         partialErrors = []
-        ownerSessionReady = false
+        ownerSessionReady = true
         for task in noticeTasks.values { task.cancel() }
         noticeTasks.removeAll()
         let windows = Set(engine.decks.keys)
@@ -430,7 +449,8 @@ final class CatchUpStore {
         }
     }
 
-    func submitChoice(cardID: String, option: CatchUpChoiceOption, reduceMotion: Bool? = nil) {
+    @discardableResult
+    func submitChoice(cardID: String, option: CatchUpChoiceOption, reduceMotion: Bool? = nil) -> String? {
         submitInlineDecision(
             cardID: cardID,
             replyText: option.label,
@@ -443,11 +463,12 @@ final class CatchUpStore {
         )
     }
 
-    func submitMultipleChoices(cardID: String, options: [CatchUpChoiceOption], reduceMotion: Bool? = nil) {
+    @discardableResult
+    func submitMultipleChoices(cardID: String, options: [CatchUpChoiceOption], reduceMotion: Bool? = nil) -> String? {
         let label = options.isEmpty
             ? AppStrings.text("catchUpActionSelectNone", defaultValue: "모두 선택 안 함")
             : options.map(\.label).joined(separator: ", ")
-        submitInlineDecision(
+        return submitInlineDecision(
             cardID: cardID,
             replyText: label,
             submission: .selection(ordinals: options.map(\.ordinal), labels: options.map(\.label)),
@@ -497,6 +518,7 @@ final class CatchUpStore {
         )
     }
 
+    @discardableResult
     func submitFreeformReply(
         cardID: String,
         in window: UUID? = nil,
@@ -504,9 +526,9 @@ final class CatchUpStore {
         reusingIdempotencyKey: String? = nil,
         checkBeforeRetry: Bool = false,
         reduceMotion: Bool? = nil
-    ) {
+    ) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return nil }
         let useReduceMotion = reduceMotion ?? self.reduceMotion
         let matchedUncertain = reusingIdempotencyKey == nil
             ? engine.card(for: cardID)?.matchingUncertainExchange(for: .freeformReply(text: trimmed))
@@ -519,11 +541,13 @@ final class CatchUpStore {
             keepsDecisionOpen: true,
             reusingIdempotencyKey: resolvedKey,
             submission: .freeformReply(text: trimmed)
-        ) else { return }
+        ) else { return nil }
         let idempotencyKey = engine.card(for: cardID)?.exchanges.last(where: { $0.id == exchangeID })?.idempotencyKey
             ?? resolvedKey
             ?? UUID().uuidString.lowercased()
-        draftsByCardID.removeValue(forKey: cardID)
+        if draftText(for: cardID).trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
+            draftsByCardID.removeValue(forKey: cardID)
+        }
 
         if demoMode != nil {
             #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST || CATCHUP_CARD_CHECK
@@ -535,10 +559,10 @@ final class CatchUpStore {
                 useReduceMotion: useReduceMotion
             )
             #endif
-            return
+            return exchangeID
         }
 
-        guard let snapshotCard = engine.card(for: cardID) else { return }
+        guard let snapshotCard = engine.card(for: cardID) else { return nil }
         let targetID = snapshotCard.bridgeTargetID
         let isDecision = snapshotCard.isDecisionCard
         let cardTitle = snapshotCard.title
@@ -603,7 +627,7 @@ final class CatchUpStore {
                 return
             } catch {
                 let info = Self.failureInfo(for: error, card: snapshotCard)
-                self.draftsByCardID[cardID] = trimmed
+                if self.draftText(for: cardID).isEmpty { self.draftsByCardID[cardID] = trimmed }
                 self.applyAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: useReduceMotion)) {
                     self.engine.failInlineReply(
                         cardID: cardID,
@@ -616,6 +640,7 @@ final class CatchUpStore {
                 self.persistTriageState()
             }
         }
+        return exchangeID
     }
 
     private func advanceOpinion(cardID: String, exchangeID: String, in window: UUID?, reduceMotion: Bool) async {
@@ -735,6 +760,7 @@ final class CatchUpStore {
         }
     }
 
+    @discardableResult
     private func submitInlineDecision(
         cardID: String,
         replyText: String,
@@ -744,7 +770,7 @@ final class CatchUpStore {
         reusingIdempotencyKey: String?,
         checkBeforeRetry: Bool,
         reduceMotion: Bool?
-    ) {
+    ) -> String? {
         let useReduceMotion = reduceMotion ?? self.reduceMotion
         let matchedUncertain: CatchUpExchange?
         if reusingIdempotencyKey == nil, let submission {
@@ -760,7 +786,7 @@ final class CatchUpStore {
             keepsDecisionOpen: suppressDecisionLocally,
             reusingIdempotencyKey: resolvedKey,
             submission: submission
-        ) else { return }
+        ) else { return nil }
         let idempotencyKey = engine.card(for: cardID)?.exchanges.last(where: { $0.id == exchangeID })?.idempotencyKey
             ?? resolvedKey
             ?? UUID().uuidString.lowercased()
@@ -775,7 +801,7 @@ final class CatchUpStore {
                 useReduceMotion: useReduceMotion
             )
             #endif
-            return
+            return exchangeID
         }
 
         guard let snapshotCard = engine.card(for: cardID), let submission else {
@@ -786,7 +812,7 @@ final class CatchUpStore {
                 uncertainDelivery: false
             )
             haptics.replyFailed()
-            return
+            return exchangeID
         }
 
         let targetID = snapshotCard.bridgeTargetID
@@ -912,6 +938,7 @@ final class CatchUpStore {
                 self.persistTriageState()
             }
         }
+        return exchangeID
     }
 
     private func flushAndDispatchExpired(now: Date) {

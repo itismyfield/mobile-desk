@@ -24,10 +24,10 @@ struct AgentCardPicker: View {
                 } label: {
                     HStack {
                         Image(systemName: node.multiple ? (checked ? "checkmark.circle.fill" : "circle") : (checked ? "largecircle.fill.circle" : "circle"))
-                            .font(.title3).foregroundStyle(checked ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary)).accessibilityHidden(true)
+                            .font(.title3).foregroundStyle(checked ? AnyShapeStyle(Color.accentText) : AnyShapeStyle(.tertiary)).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(verbatim: card.resolve(option["label"]).text)
-                            if let detail = option.fields["description"] { Text(verbatim: card.resolve(detail).text).font(CardFont.note).foregroundStyle(.secondary) }
+                            if let detail = option.fields["description"] { Text(verbatim: card.resolve(detail).text).font(CardFont.note).foregroundStyle(.secondaryText) }
                         }
                     }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityAddTraits(checked ? .isSelected : [])
@@ -37,7 +37,7 @@ struct AgentCardPicker: View {
                     let values = selected
                     draft = nil
                     Task { await session.press(node, selection: values) }
-                }.buttonStyle(.borderedProminent).controlSize(.large).disabled(selected.isEmpty)
+                }.buttonStyle(.borderedProminent).tint(.accentFill).controlSize(.large).disabled(selected.isEmpty)
             }
         }
     }
@@ -81,7 +81,7 @@ struct AgentCardForm: View {
                             if !node["fields"].items.isEmpty {
                                 HStack {
                                     Text(verbatim: session.surface.label(menu))
-                                    if field.required && draft.choices[field.id]?.isEmpty != false { Text("card.required").foregroundStyle(.red) }
+                                    if field.required && draft.choices[field.id]?.isEmpty != false { Text("card.required").foregroundStyle(.dangerText) }
                                     if !field.required { Text("card.optional") }
                                 }
                             }
@@ -96,12 +96,12 @@ struct AgentCardForm: View {
                         TextField(name, text: Binding(get: { draft.inputs[field.id] ?? "" }, set: { draft.inputs[field.id] = $0 }), axis: multiline ? .vertical : .horizontal)
                             .lineLimit(multiline ? 3...12 : 1...1).keyboardType(numeric ? .numbersAndPunctuation : .default)
                         if numeric, let raw = draft.inputs[field.id], !raw.isEmpty, CardValue.decimal(raw) == nil {
-                            Text("card.number").font(.footnote).foregroundStyle(.red)
+                            Text("card.number").font(.footnote).foregroundStyle(.dangerText)
                         }
                     } header: {
                         HStack {
                             Text(verbatim: name)
-                            if field.required && draft.inputs[field.id]?.isEmpty != false { Text("card.required").foregroundStyle(.red) }
+                            if field.required && draft.inputs[field.id]?.isEmpty != false { Text("card.required").foregroundStyle(.dangerText) }
                             if !field.required { Text("card.optional") }
                         }
                     }
@@ -114,13 +114,13 @@ struct AgentCardForm: View {
             .onChange(of: session.card.revision) { dismiss() }
             .onChange(of: draft) { _, draft in session.drafts[node.id] = draft }
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("cancel") { dismiss() }.tint(.primary) }
                 ToolbarItem(placement: .confirmationAction) {
                     if !node["fields"].items.isEmpty {
                         Button("send") {
                             dismiss()
                             Task { await session.press(node, inputs: draft.inputs, choices: draft.choices) }
-                        }.disabled(session.phase != .live || !valid)
+                        }.tint(.primary).disabled(session.phase != .live || !valid)
                     }
                 }
             }

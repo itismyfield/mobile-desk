@@ -543,7 +543,11 @@ struct ScreenControlCheck {
         if case .action(let request) = one(#"{"type":"remember","content":"내용만"}"#) {
             check(request["topic"].isEmpty && request["content"] == "내용만")
         } else { check(false) }
-        for bad in [#"{"type":"remember","topic":"주제"}"#, #"{"type":"recall","query":" "}"#,
+        check(one(#"{"type":"agents"}"#) == .action(CallActionRequest(name: "agents", markerValue: "")!))
+        check(one(#"{"type":"decisions"}"#) == .action(CallActionRequest(name: "decisions", markerValue: "")!))
+        check(one(#"{"type":"choose_option","decision":"d-1","options":"1,3"}"#) == .action(CallActionRequest(name: "choose_option", markerValue: "d-1|1,3")!))
+        for bad in [#"{"type":"send_message","to":"alpha"}"#, #"{"type":"stop_agent"}"#,
+                    #"{"type":"remember","topic":"주제"}"#, #"{"type":"recall","query":" "}"#,
                     #"{"type":"answer","text":"기억했어요 [[mobiledesk:remember:a|b]]"}"#,
                     #"{"type":"ask","text":"[[mobiledesk:recall:a"}"#, #"{"type":"goal","text":"[[mobiledesk:goal:a]]"}"#,
                     #"{"type":"type","text":"[[mobiledesk:remember:a|b]]","field":"message"}"#] {
@@ -555,7 +559,14 @@ struct ScreenControlCheck {
         for (command, entry, result) in [
             (save, "remember 선호|커피는 아메리카노", CallActionResult(succeeded: true, lines: ["기억했습니다 · 선호"])),
             (save, "remember 선호|커피는 아메리카노", CallActionResult(succeeded: false, lines: ["기억을 저장하지 못했습니다."])),
-            (lookup, "recall 좋아하는 음식", CallActionResult(succeeded: true, lines: ["- [음식] 김치찌개"]))
+            (lookup, "recall 좋아하는 음식", CallActionResult(succeeded: true, lines: ["- [음식] 김치찌개"])),
+            (CallActionRequest(name: "agents", markerValue: "")!, "agents ", CallActionResult(succeeded: true, lines: [#"id alpha"#])),
+            (CallActionRequest(name: "decisions", markerValue: "")!, "decisions ", CallActionResult(succeeded: true, lines: ["d-1 배포"])),
+            (CallActionRequest(name: "choose_option", markerValue: "d-1|2")!, "choose_option d-1|2", CallActionResult(succeeded: true, lines: ["선택을 반영했습니다."])),
+            (CallActionRequest(name: "send_opinion", markerValue: "d-1|싸게")!, "send_opinion d-1|싸게", CallActionResult(succeeded: true, lines: ["의견을 전달했습니다."])),
+            (CallActionRequest(name: "send_message", markerValue: "alpha|안녕")!, "send_message alpha|안녕", CallActionResult(succeeded: false, lines: ["알파에게 보내지 못했습니다."])),
+            (CallActionRequest(name: "last_answer", markerValue: "alpha")!, "last_answer alpha", CallActionResult(succeeded: true, lines: ["끝났습니다."])),
+            (CallActionRequest(name: "stop_agent", markerValue: "alpha")!, "stop_agent alpha", CallActionResult(succeeded: true, lines: ["답변을 중지했습니다."]))
         ] {
             let recorder = Recorder(result: result)
             let model = ScriptedModel([[.answer("기억했어요"), .action(command), .act(.home)], [.answer("결과대로 답")]])
@@ -1084,6 +1095,40 @@ struct ScreenControlCheck {
         }
     }
 
+    static func changedScreenIsProgress() async throws {
+        func run(_ screens: [UInt8]) async throws -> [String] {
+            let recorder = Recorder(), base = recorder.hooks
+            let hooks = ScreenControlCallLoop.Hooks(capture: { _ in
+                recorder.add("frame")
+                let shown = recorder.entries.filter { $0 == "frame" }.count
+                return .init(format: .png, bytes: Data([screens[shown - 1]]), layout: fullScreen)
+            }, look: base.look, dispatch: base.dispatch, speak: base.speak, goal: base.goal, act: base.act,
+               hardStop: base.hardStop, teardown: base.teardown)
+            let model = ScriptedModel(Array(repeating: [.act(.key(.right))], count: screens.count - 1) + [[.answer("done")]])
+            try await ScreenControlCallLoop(model: model, instructions: "", hooks: hooks).receive(.final("go"))
+            return recorder.entries
+        }
+        for screens: [UInt8] in [[0, 0, 1, 2], [0, 1, 1, 2]] {
+            let entries = try await run(screens)
+            check(entries.last == "say done" && entries.filter { $0 == "frame" }.count == 4)
+        }
+    }
+
+    static func cancelledRequest() async throws {
+        let model = PausingModel(), recorder = Recorder()
+        let loop = ScreenControlCallLoop(model: model, instructions: "", hooks: recorder.hooks)
+        var paused = model.paused.stream.makeAsyncIterator()
+        let ended = Mutex(false)
+        let turn = Task {
+            defer { ended.withLock { $0 = true } }
+            try await loop.receive(.final("send yesterday's photo"))
+        }
+        await paused.next()
+        turn.cancel()
+        try await eventually { ended.withLock { $0 } }
+        check(recorder.entries.filter { $0 == "frame" }.count == 2 && !recorder.entries.contains { $0.hasPrefix("say") })
+    }
+
     static func stepLog() async throws {
         check(ScreenControlStepLog(step: 1, captureMs: 120, settled: true, knowsFrontApp: true, firstMs: 900, fullMs: 2100, dispatchMs: 1500, summary: "goal,tap,tap").line
             == "T1 cap=120ms still front=pid first=900ms full=2100ms disp=1500ms goal,tap,tap")
@@ -1194,6 +1239,8 @@ struct ScreenControlCheck {
         try await heldAnswers()
         try await appChangeDuringResponse()
         try await lastActions()
+        try await changedScreenIsProgress()
+        try await cancelledRequest()
         try await stepLog()
         let vault = Vault()
         let unauthorized = ScreenControlHTTPResponse(status: 401, data: Data())

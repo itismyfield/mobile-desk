@@ -42,7 +42,8 @@ enum ChatTimeline {
 
 extension BridgeMessage {
     var isDecisionReceipt: Bool {
-        role == "user" && text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[사용자 결정 ref=")
+        role == "user"
+            && (origin == .decision || text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[사용자 결정 ref="))
     }
 }
 

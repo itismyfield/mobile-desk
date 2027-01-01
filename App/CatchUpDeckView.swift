@@ -25,12 +25,12 @@ struct CatchUpBundleBanner: View {
 
     private var badgeTint: Color {
         if store.engine.arrivedAgentReplyCount > 0 {
-            return .blue
+            return .accentText
         }
         if store.engine.summary.unansweredReplyCount > 0 {
-            return .orange
+            return .warningText
         }
-        return .green
+        return .successText
     }
 
     var body: some View {
@@ -45,7 +45,7 @@ struct CatchUpBundleBanner: View {
                         warning(message)
                         Text("catchUpReload")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                     }
                     Spacer()
                     if store.isRefreshingFromBridge {
@@ -71,7 +71,7 @@ struct CatchUpBundleBanner: View {
                 .multilineTextAlignment(.leading)
         } icon: {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(store.loadErrorMessage == nil ? Color.orange : Color.red)
+                .foregroundStyle(store.loadErrorMessage == nil ? Color.warningText : Color.dangerText)
         }
         .font(.footnote.weight(.medium))
         .accessibilityIdentifier("catchUpBannerWarning")
@@ -121,13 +121,12 @@ struct CatchUpBundleBanner: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                             .multilineTextAlignment(.leading)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
 
                         if !store.engine.bundleSubtitle.isEmpty {
                             Text(verbatim: store.engine.bundleSubtitle)
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                                .foregroundStyle(.secondaryText)
+                                .multilineTextAlignment(.leading)
                         }
                         if let message = store.bannerWarningMessage {
                             warning(message)
@@ -426,8 +425,7 @@ struct CatchUpDeckOverlay: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.primary)
                     .monospacedDigit()
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -443,8 +441,7 @@ struct CatchUpDeckOverlay: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    .minimumScaleFactor(0.8)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if store.engine.card(in: window.id) != nil {
                     HStack(spacing: 8) {
@@ -453,7 +450,7 @@ struct CatchUpDeckOverlay: View {
                         }
                         Text(verbatim: "\(store.engine[window.id].progressCurrentPosition)/\(max(1, store.engine[window.id].passTotal))")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                             .monospacedDigit()
                             .accessibilityIdentifier("catchUpProgressCounter")
 
@@ -465,7 +462,7 @@ struct CatchUpDeckOverlay: View {
                                     .accessibilityHidden(true)
                                 Text("catchUpAwaitingCount \(store.engine.awaitingAgentReplyCount)")
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.blue)
+                                    .foregroundStyle(.accentText)
                                     .monospacedDigit()
                             }
                             .accessibilityIdentifier("catchUpAwaitingReplyIndicator")
@@ -558,12 +555,11 @@ struct CatchUpDeckOverlay: View {
     private func blockedNoticeCapsule(_ notice: String) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(.warningText)
                 .accessibilityHidden(true)
             Text(verbatim: notice)
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.primary)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
@@ -596,10 +592,9 @@ struct CatchUpDeckOverlay: View {
                             .accessibilityHidden(true)
                         Text(verbatim: leftAction.hintLabel)
                             .font(.caption2.weight(.semibold))
-                            .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warningText)
                     .opacity(hintOpacity(direction: .left, active: activeDirection))
                 }
                 if let upAction {
@@ -617,10 +612,9 @@ struct CatchUpDeckOverlay: View {
                                 .accessibilityHidden(true)
                             Text(verbatim: upAction.hintLabel)
                                 .font(.caption2.weight(.semibold))
-                                .lineLimit(2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(.accentText)
                         .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
                     }
@@ -635,10 +629,9 @@ struct CatchUpDeckOverlay: View {
                             .accessibilityHidden(true)
                         Text(verbatim: rightAction.hintLabel)
                             .font(.caption2.weight(.semibold))
-                            .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .foregroundStyle(.green)
+                    .foregroundStyle(.successText)
                     .opacity(hintOpacity(direction: .right, active: activeDirection))
                 }
             }
@@ -656,9 +649,8 @@ struct CatchUpDeckOverlay: View {
                                 .accessibilityHidden(true)
                             Text(verbatim: leftAction.hintLabel)
                                 .font(.caption.weight(.semibold))
-                                .lineLimit(2)
                         }
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.warningText)
                         .opacity(hintOpacity(direction: .left, active: activeDirection))
                         .scaleEffect(activeDirection == .left && !reduceMotion ? 1.06 : 1.0)
                     }
@@ -680,9 +672,8 @@ struct CatchUpDeckOverlay: View {
                                 .accessibilityHidden(true)
                             Text(verbatim: upAction.hintLabel)
                                 .font(.caption.weight(.semibold))
-                                .lineLimit(1)
                         }
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(.accentText)
                         .padding(.horizontal, 12)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
@@ -699,12 +690,11 @@ struct CatchUpDeckOverlay: View {
                             Text(verbatim: rightAction.hintLabel)
                                 .font(.caption.weight(.semibold))
                                 .multilineTextAlignment(.trailing)
-                                .lineLimit(2)
                             Image(systemName: "arrow.right")
                                 .font(.caption.weight(.semibold))
                                 .accessibilityHidden(true)
                         }
-                        .foregroundStyle(.green)
+                        .foregroundStyle(.successText)
                         .opacity(hintOpacity(direction: .right, active: activeDirection))
                         .scaleEffect(activeDirection == .right && !reduceMotion ? 1.06 : 1.0)
                     }
@@ -712,14 +702,15 @@ struct CatchUpDeckOverlay: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .padding(.horizontal, 18)
-            .frame(width: cardWidth, height: 44)
+            .frame(width: cardWidth)
+            .frame(minHeight: 44)
             .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: activeDirection)
             .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: hintPulseActive)
         }
     }
 
     private func hintOpacity(direction: CatchUpSwipeDirection, active: CatchUpSwipeDirection?) -> Double {
-        guard let active else { return 0.90 }
+        guard let active else { return 1.0 }
         return active == direction ? 1.0 : 0.32
     }
 
@@ -1476,16 +1467,16 @@ private struct CatchUpSummaryView: View {
     private var summaryRows: [SummaryRow] {
         var rows: [SummaryRow] = []
         if summary.arrivedAgentReplyCount > 0 {
-            rows.append(SummaryRow(id: "arrived", icon: "envelope.badge.fill", tint: .blue, labelKey: "catchUpNewReplyArrived", count: summary.arrivedAgentReplyCount))
+            rows.append(SummaryRow(id: "arrived", icon: "envelope.badge.fill", tint: .accentText, labelKey: "catchUpNewReplyArrived", count: summary.arrivedAgentReplyCount))
         }
         if summary.awaitingAgentReplyCount > 0 {
-            rows.append(SummaryRow(id: "awaiting", icon: "clock.fill", tint: .blue, labelKey: "catchUpAwaitingReply", count: summary.awaitingAgentReplyCount))
+            rows.append(SummaryRow(id: "awaiting", icon: "clock.fill", tint: .accentText, labelKey: "catchUpAwaitingReply", count: summary.awaitingAgentReplyCount))
         }
         if summary.unansweredReplyCount > 0 {
-            rows.append(SummaryRow(id: "unanswered", icon: "questionmark.bubble.fill", tint: .orange, labelKey: "catchUpSummaryUnansweredRow", count: summary.unansweredReplyCount))
+            rows.append(SummaryRow(id: "unanswered", icon: "questionmark.bubble.fill", tint: .warningText, labelKey: "catchUpSummaryUnansweredRow", count: summary.unansweredReplyCount))
         }
         if summary.snoozedCount > 0 {
-            rows.append(SummaryRow(id: "snoozed", icon: "bookmark.fill", tint: .orange, labelKey: "catchUpSummarySnoozedRow", count: summary.snoozedCount))
+            rows.append(SummaryRow(id: "snoozed", icon: "bookmark.fill", tint: .warningText, labelKey: "catchUpSummarySnoozedRow", count: summary.snoozedCount))
         }
         return rows
     }
@@ -1513,7 +1504,7 @@ private struct CatchUpSummaryView: View {
         VStack(spacing: 18) {
                 Image(systemName: summary.isAllClear ? "checkmark" : "tray.full.fill")
                     .font(.system(size: 26, weight: .bold))
-                    .foregroundStyle(summary.isAllClear ? .green : .blue)
+                    .foregroundStyle(summary.isAllClear ? .successText : .accentText)
                     .frame(width: 64, height: 64)
                     .background((summary.isAllClear ? Color.green : Color.blue).opacity(0.14), in: Circle())
                     .accessibilityHidden(true)
@@ -1533,7 +1524,7 @@ private struct CatchUpSummaryView: View {
                         }
                     }
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1586,6 +1577,7 @@ private struct CatchUpSummaryView: View {
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(.accentFill)
                         .controlSize(.large)
                         .accessibilityIdentifier("catchUpReopenRemainingButton")
 
@@ -1596,7 +1588,7 @@ private struct CatchUpSummaryView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(TintedButtonStyle())
                         .controlSize(.large)
                         .accessibilityIdentifier("catchUpBackToChatButton")
                     } else {
@@ -1608,6 +1600,7 @@ private struct CatchUpSummaryView: View {
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(.accentFill)
                         .controlSize(.large)
                         .accessibilityIdentifier("catchUpBackToChatButton")
                     }

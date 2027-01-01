@@ -54,7 +54,7 @@ struct MessageAttachmentsView: View {
                         if let size = item.sizeBytes {
                             Text(verbatim: AttachmentFormatting.byteCount(size))
                                 .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.secondaryText)
                         }
                     }
                 }
@@ -129,7 +129,7 @@ struct ImageAttachmentPreviewSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("chatPreviewClose") { dismiss() }
+                    Button("chatPreviewClose") { dismiss() }.tint(.primary)
                 }
                 ToolbarItem(placement: .primaryAction) {
                     #if canImport(UIKit)
@@ -140,6 +140,7 @@ struct ImageAttachmentPreviewSheet: View {
                         ) {
                             Image(systemName: "square.and.arrow.up")
                         }
+                        .tint(.primary)
                     }
                     #endif
                 }

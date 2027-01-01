@@ -168,7 +168,7 @@ actor ScreenControlCallLoop {
         working != nil && CallAcknowledgement.matches(text)
     }
 
-    func receive(_ event: DictationEvent) async throws {
+    func receive(_ event: DictationEvent, onSent: @escaping @Sendable () -> Void = {}) async throws {
         guard !closed else { return }
         if let text = event.draftText, BridgeCallStopDetector.isStopUtterance(text) {
             stop()
@@ -185,7 +185,7 @@ actor ScreenControlCallLoop {
         let task = Task {
             defer { endWork(id) }
             do {
-                try await run(prompt, after: prior, id: id)
+                try await run(prompt, after: prior, id: id, onSent: onSent)
             } catch let error where !(error is CancellationError) {
                 if let working, working.id == id { pending = working.failed }
                 throw error
@@ -252,7 +252,7 @@ actor ScreenControlCallLoop {
         return last.starts(with: actions)
     }
 
-    private func run(_ prompt: String, after prior: Context, id: UUID) async throws {
+    private func run(_ prompt: String, after prior: Context, id: UUID, onSent: @Sendable () -> Void) async throws {
         var completed = prior.completed
         var actions = prior.actions
         var failure = prior.failure
@@ -279,7 +279,7 @@ actor ScreenControlCallLoop {
                 outcome = try await respond(to: .init(instructions: instructions, prompt: prompt, frame: frame,
                                                       completed: completed, actions: actions, dialogue: prior.dialogue,
                                                       failure: failure,
-                                                      lateMemories: lateMemories), in: &turn, id: id)
+                                                      lateMemories: lateMemories), in: &turn, id: id, onSent: onSent)
             } catch {
                 try Task.checkCancellation()
                 await hooks.onTurn?(turn.log())
@@ -318,8 +318,11 @@ actor ScreenControlCallLoop {
         }
     }
 
-    private func respond(to input: ScreenControlTurn, in turn: inout Turn, id: UUID) async throws -> Outcome {
-        for try await event in try await model.turn(input) {
+    private func respond(to input: ScreenControlTurn, in turn: inout Turn, id: UUID,
+                         onSent: @Sendable () -> Void) async throws -> Outcome {
+        let events = try await model.turn(input)
+        onSent()
+        for try await event in events {
             try Task.checkCancellation()
             switch event {
             case .command(let command): turn.commands.append(command)

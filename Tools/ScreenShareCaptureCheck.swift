@@ -53,6 +53,8 @@ private enum ScreenShareCaptureCheck {
     static func main() async throws {
         try layoutChecks()
         try pictureChecks()
+        try frontAppChecks()
+        try deviceClockChecks()
         try await settleChecks()
         try bufferChecks()
         try streamChecks()
@@ -74,6 +76,20 @@ private enum ScreenShareCaptureCheck {
         try check(ScreenPicture(cells: [8]).changedCells(from: .init(cells: [0])) == 0)
         try check(ScreenPicture(cells: [9]).changedCells(from: .init(cells: [0])) == 1)
         try check(lit.changedCells(from: .init(cells: [1])) == 6)
+    }
+
+    private static func frontAppChecks() throws {
+        let maps = FrontApp(pid: 20, isMobileDesk: false), mail = FrontApp(pid: 30, isMobileDesk: false)
+        try check(maps.isSame(as: maps) && !maps.isSame(as: mail))
+        let picture = MovingScreen.screen(20)
+        try check(ScreenLook(front: maps, picture: picture).isStill(since: .init(front: maps, picture: picture)))
+        try check(!ScreenLook(front: mail, picture: picture).isStill(since: .init(front: maps, picture: picture)))
+    }
+
+    private static func deviceClockChecks() throws {
+        let arrival = ContinuousClock.now
+        try check(ScreenFrameClock.capturedInstant(displayTicks: 1_000, nowTicks: 24_001_000, numer: 125, denom: 3, at: arrival)
+            == arrival - .seconds(1))
     }
 
     private static func settleChecks() async throws {

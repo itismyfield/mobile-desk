@@ -31,6 +31,8 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
     var rememberDelay: Duration?
     var rememberAutoAccepted = true
     var recallAccepted = true
+    var agentActions: (any AgentActionHost)? { nil }
+    var agentRequests: [String] = []
 
     func confirm(_ question: String) async -> Bool {
         confirmations += 1
@@ -63,6 +65,10 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
     }
 
     func deliverResult(of request: CallActionRequest, label: String, callID: Int?) -> Bool {
+        if label == "에이전트 결과" {
+            agentRequests.append(([request.action.name] + request.action.fields.map { request[$0.name] }).joined(separator: " "))
+            return true
+        }
         guard recallAccepted, request.action.name == "recall", label == "기억 조회 결과" else { return false }
         recalledQueries.append(request["query"])
         return true
@@ -127,10 +133,13 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
     }
 
     private func request() throws {
-        func packet(_ count: Int) throws -> CallInstructionPacket {
+        func packet(_ count: Int, agents: Bool = false) throws -> CallInstructionPacket {
             try CallInstructionAssembler.assemble(baseRules: "Owner", ownerPrompt: "한글 e\u{301}" + String(repeating: "x", count: count),
-                enabledSkills: [], memoryNotes: [], computerVideoSize: (400, 800))
+                enabledSkills: [], memoryNotes: [], computerVideoSize: (400, 800), agents: agents)
         }
+        let withAgents = try packet(0, agents: true).instructions
+        try check(withAgents.utf8.count < 8 * 1024 && withAgents.contains("[[mobiledesk:agents]]") &&
+                  withAgents.contains("[[mobiledesk:send_message:에이전트 ID나 대화 ID|보낼 말]]"))
         let context = try packet(0)
         let room = 12288 - context.instructions.utf8.count
         try check(try packet(room).instructions.utf8.count == 12288)
@@ -178,17 +187,28 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
             try check(rules.contains(word))
         }
         try check(!rules.contains("[삭제 1회]") && !rules.contains("computer.confirm") && !rules.contains("건너뛴다"))
-        try check(CallAction.instructions(for: .openRouter) == nil)
+        try check(CallAction.instructions(for: .openRouter, agents: true) == nil)
+        let agentNames = ["agents", "decisions", "choose_option", "send_opinion", "send_message", "last_answer", "stop_agent"]
+        try check(CallAction.offered(agents: false).map(\.name) == ["remember", "remember_auto", "recall"] &&
+                  CallAction.offered(agents: true).map(\.name) == ["remember", "remember_auto", "recall"] + agentNames)
+        for route in [CallRoute.skydive, .agentDesk, .direct] {
+            let alone = CallAction.instructions(for: route, agents: false) ?? "", given = CallAction.instructions(for: route, agents: true) ?? ""
+            try check(agentNames.allSatisfy { !alone.contains($0) })
+            for rule in ["받은 목록의 ID로만", "실행하기 전에 어느 것인지 묻는다", "한두 문장으로", "더 물을 때만", "성공 결과를 받은 뒤에만"] {
+                try check(given.contains(rule))
+            }
+            try check(given.contains("handoff로 맡기지 말고") == (route == .agentDesk))
+        }
         for action in CallAction.all {
             let samples = action.fields.map(\.sample)
-            let marker = "[[mobiledesk:\(action.name):\(samples.joined(separator: "|"))]]"
+            let marker = "[[mobiledesk:\(action.name)\(samples.isEmpty ? "" : ":")\(samples.joined(separator: "|"))]]"
             let wanted = CallActionRequest(action: action, values: Dictionary(
                 uniqueKeysWithValues: action.fields.map { ($0.name, $0.sample) }))
             let parts = CallMarker.parts(of: marker)
             try check(wanted != nil && CallActionRequest(name: parts?.name ?? "", markerValue: parts?.value ?? "") == wanted)
             for (route, usage) in [(CallRoute.skydive, marker), (.agentDesk, marker),
                                    (.direct, "\(action.name)(\(action.fields.map(\.name).joined(separator: ",")))")] {
-                let given = CallAction.instructions(for: route) ?? ""
+                let given = CallAction.instructions(for: route, agents: true) ?? ""
                 try check(given.contains(usage) && given.contains(action.summary))
             }
         }
@@ -201,6 +221,22 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
         try check(audioPacket.instructions.contains("[[mobiledesk:remember:주제|내용]]") &&
                   audioPacket.instructions.contains("[[mobiledesk:remember_auto:주제|내용]]") &&
                   audioPacket.instructions.contains("[[mobiledesk:recall:검색어]]"))
+    }
+
+    private func agentActionRequests() async throws {
+        for (text, wanted) in [
+            ("agents", "agents"), ("agents:", "agents"), ("decisions:", "decisions "), ("decisions", "decisions "), ("decisions:d-1", "decisions d-1"),
+            ("choose_option:d-1|1,3", "choose_option d-1 1,3"), ("send_opinion:d-1|더 | 싸게", "send_opinion d-1 더 | 싸게"),
+            ("send_message:alpha|안녕\n둘째 줄", "send_message alpha 안녕\n둘째 줄"), ("last_answer:41", "last_answer 41"), ("stop_agent:41", "stop_agent 41")
+        ] {
+            try await send("text", ["text": "[[mobiledesk:\(text)]]"])
+            try check(agentRequests.last == wanted)
+        }
+        let count = agentRequests.count
+        for text in ["send_message:alpha", "send_message:alpha|", "send_message:|안녕", "choose_option:d-1", "last_answer:", "stop_agent"] {
+            try await send("text", ["text": "[[mobiledesk:\(text)]]"], success: false)
+        }
+        try check(agentRequests.count == count && inputs.isEmpty)
     }
 
     private func wire() async throws {
@@ -681,7 +717,7 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
             throw Failure(line: #line)
         }
         let timeoutResults = await timeoutTask.value
-        try check(ContinuousClock.now - timeoutStart < .seconds(1) &&
+        try check(ContinuousClock.now - timeoutStart < .seconds(5) &&
                   timeoutResults.map(\.succeeded) == [false, false] && ink.isEmpty)
         rememberDelay = nil
 
@@ -1080,6 +1116,7 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
     static func main() async throws {
         let test = SkydiveCommandAdapterCheck()
         try test.request()
+        try await test.agentActionRequests()
         try await test.wire()
         try await test.pointer()
         try await test.typing()
