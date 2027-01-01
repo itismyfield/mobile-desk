@@ -81,7 +81,7 @@ enum CallContextLoader {
 
     static func load(
         baseRules: String, profile: CallProfile, memories: [CallInstructionAssembler.MemoryNote],
-        computerVideoSize: (width: Int, height: Int)? = nil, route: CallRoute = .skydive
+        computerVideoSize: (width: Int, height: Int)? = nil, route: CallRoute = .skydive, agents: Bool = false
     ) throws -> CallInstructionPacket {
         try profile.validate()
         do {
@@ -90,12 +90,12 @@ enum CallContextLoader {
                 enabledSkills: profile.skills.map {
                     .init(title: $0.title, steps: $0.steps, enabled: $0.enabled)
                 },
-                memoryNotes: memories, computerVideoSize: computerVideoSize, route: route
+                memoryNotes: memories, computerVideoSize: computerVideoSize, route: route, agents: agents
             )
         } catch CallInstructionError.tooLong {
             let template = try CallInstructionAssembler.assemble(
                 baseRules: "", ownerPrompt: "", enabledSkills: [], memoryNotes: [],
-                computerVideoSize: computerVideoSize, route: route
+                computerVideoSize: computerVideoSize, route: route, agents: agents
             )
             return try CallInstructionPacket(template: template, baseRules: baseRules, profile: profile, memories: memories)
         }

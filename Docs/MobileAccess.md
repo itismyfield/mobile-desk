@@ -19,6 +19,8 @@ The [shared fixture](../Bridge/tests/fixtures/mobile_v1_contract.json) covers ag
 
 The app sends `actions` with `instructions`, a text for the AI, and `waits`, which maps each action name to whether its result is awaited. Both come from the list in [CallAction.swift](../App/CallAction.swift). To add an action, add it to that list with the function that runs it.
 
+Actions for agents take an agent, conversation or decision ID exactly as `GET /agents` and `GET /catchup` give it. The AI matches what the owner said to an ID and asks when it is not clear. The app sends nothing for an ID that it does not know. These actions use the same endpoints as the chat and Catch-Up screens.
+
 1. The AI writes `[[mobiledesk:<name>:<value>]]`. The bridge removes it from the text and sends an `action` event with `action_id`, `name` and `value`. A marker that is not closed is removed to the end of the text and sent with an empty `value`, so the app reports it as failed.
 2. The app runs the action and, if the result is awaited, sends `POST /calls/{call_id}/actions/{action_id}` with `succeeded` and `text`. `accepted` is false when the bridge no longer waits for that action.
 3. What the AI wrote is not spoken until every awaited result is in. The AI then gets the results as `<action_result_data>` and answers once, in the same turn.

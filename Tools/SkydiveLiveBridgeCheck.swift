@@ -164,6 +164,7 @@ private final class Events: SkydiveTransportEvents, SkydiveCommandHost {
     func stopControl() async { await call?.stopControl() }
     func showInk(_ text: String?) async {}
     func clearAnnotations() {}
+    var agentActions: (any AgentActionHost)? { nil }
     private let unused = CallActionResult(succeeded: false, lines: [])
     func rememberMemory(topic: String, content: String, callID: Int?) async -> CallActionResult { unused }
     func rememberMemoryAuto(topic: String, content: String, callID: Int?) -> CallActionResult { unused }

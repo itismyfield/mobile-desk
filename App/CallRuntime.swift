@@ -176,6 +176,7 @@ final class CallRuntime: SkydiveCommandHost {
     private let loadMemories: @Sendable () async -> [CallInstructionAssembler.MemoryNote]?
     let saveMemory: @Sendable (MementoNote, String) async throws -> Void
     let recallQuery: @Sendable (String) async throws -> MementoQueryResult
+    @ObservationIgnored var agentActions: (any AgentActionHost)?
     private let memoryGraceTimeout: Duration
     let memoryNoticeDuration: Duration
     let networkMonitor: (any NetworkPathObserving)?
@@ -1008,7 +1009,7 @@ final class CallRuntime: SkydiveCommandHost {
                 recordKnownMemories(resolvedMemories)
                 try await coordinator.startCall(
                     route: screenControl ? .direct : .skydive, baseRules: Self.baseRules, profile: profile, memories: resolvedMemories,
-                    computerVideoSize: computerVideoSize
+                    computerVideoSize: computerVideoSize, agents: agentActions?.isConnected == true
                 )
                 if let prefetched = prefetchedMemories, let activeID = coordinator.connectionID {
                     injectedMemories = []
@@ -1038,7 +1039,7 @@ final class CallRuntime: SkydiveCommandHost {
                 recordKnownMemories(context.memories)
                 try await coordinator.startCall(
                     route: screenControl ? .direct : .skydive, baseRules: Self.baseRules, profile: context.profile, memories: context.memories,
-                    computerVideoSize: computerVideoSize
+                    computerVideoSize: computerVideoSize, agents: agentActions?.isConnected == true
                 )
                 let approved = context.memories.filter(\.approved)
                 injectedMemories = approved

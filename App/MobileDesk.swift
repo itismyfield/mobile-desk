@@ -311,13 +311,10 @@ struct MobileDesk: App {
     @State private var showingEnrollmentSheet = false
     @State private var callRuntime: CallRuntime
     @State private var callLifecycle = CallLifecycle()
-    @State private var catchUpStore = CatchUpStore()
+    @State private var catchUpStore: CatchUpStore
     @State private var chatNavigationRouter = ChatNavigationRouter()
-    @State private var conversations = Conversations(
-        client: .shared, isDemo: Chat.isDemo,
-        inbox: CardInbox { await CrateDeviceSession.configured?.send($0) ?? .unsent }
-    )
-    @State private var sharedInbox = SharedHandoffInbox()
+    @State private var conversations: Conversations
+    @State private var sharedInbox: SharedHandoffInbox
     private let bridgeClient: BridgeClient = .shared
 
     init() {
@@ -325,6 +322,19 @@ struct MobileDesk: App {
             await TunnelProxyProvisioner.clearProxyIfConnected()
         }
         let runtime = CallRuntime()
+        let catchUp = CatchUpStore(), sharedInbox = SharedHandoffInbox()
+        let conversations = Conversations(
+            client: .shared, isDemo: Chat.isDemo,
+            inbox: CardInbox { await CrateDeviceSession.configured?.send($0) ?? .unsent }
+        )
+        runtime.agentActions = AgentActions(conversations: conversations, catchUp: catchUp) {
+            if catchUp.lastSyncedAt == nil { await catchUp.refreshFromBridge() }
+            let language = UserDefaults.standard.string(forKey: "language") ?? "auto"
+            await sharedInbox.publish(catchUp: catchUp, client: .shared, locale: Self.locale(for: language))
+        }
+        _catchUpStore = State(initialValue: catchUp)
+        _conversations = State(initialValue: conversations)
+        _sharedInbox = State(initialValue: sharedInbox)
         #if DEBUG
         if let log = ProcessInfo.processInfo.environment["HAPTIC_LOG"] {
             AppHaptics.shared.onEvent = { _ in
@@ -347,7 +357,9 @@ struct MobileDesk: App {
         _callRuntime = State(initialValue: runtime)
     }
 
-    private var resolvedLocale: Locale {
+    private var resolvedLocale: Locale { Self.locale(for: language) }
+
+    private static func locale(for language: String) -> Locale {
         language == "auto" ? .autoupdatingCurrent : Locale(identifier: language)
     }
 
