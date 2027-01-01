@@ -281,7 +281,7 @@ private struct AgentPickerRow: View {
                                     Capsule()
                                         .fill(
                                             selectedChannel
-                                                ? Color.accentText
+                                                ? Color.accentFill
                                                 : Color(uiColor: .tertiarySystemFill)
                                         )
                                 )

@@ -23,6 +23,31 @@ final class AccessibilityAuditTests: XCTestCase {
         let message: String
     }
 
+    private struct ElementKey: Hashable {
+        let type: XCUIElement.ElementType.RawValue
+        let identifier: String
+        let label: String
+        let frame: String
+
+        @MainActor init(_ element: any XCUIElementAttributes) {
+            type = element.elementType.rawValue
+            identifier = element.identifier
+            label = element.label
+            frame = "\(element.frame.integral)"
+        }
+    }
+
+    private struct Pixels {
+        let width: Int
+        let height: Int
+        let colors: [UInt32]
+    }
+
+    private struct Area: Equatable {
+        let x: Range<Int>
+        let y: Range<Int>
+    }
+
     private struct Accepted {
         let audit: XCUIAccessibilityAuditType
         let screens: [String]
@@ -42,6 +67,9 @@ final class AccessibilityAuditTests: XCTestCase {
         screens: ["auto-editor", "auto-trigger"],
         reason: "The text size audits often passed their 15-second limit on these sheets on iPadOS 26.2, also before #60. The iPhone run covers them."
     )
+
+    private static let behindDeckReason =
+        "XCUITest still lists the screen behind the open deck, which is hidden from VoiceOver. Findings inside the deck, without a name or from an unknown place still fail."
 
     private static let pinned = ["draft", "catchUpReplyTextField", "automationsCreateButton", "callAISelectorConfirmButton"]
 
@@ -118,6 +146,9 @@ final class AccessibilityAuditTests: XCTestCase {
     }
 
     @MainActor func testChat() throws { try audit("chat", ["-chat-demo"]) { $0.buttons["selectAgent"] } }
+    @MainActor func testAgentPicker() throws { try audit("agent-picker", ["-chat-demo"], tab: ["selectAgent"]) {
+        $0.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'agent.'")).firstMatch
+    } }
     @MainActor func testCardNeedsReply() throws { try auditDeck("needs-reply") }
     @MainActor func testCardDone() throws { try auditDeck("done") }
     @MainActor func testCardSkipped() throws { try auditDeck("skipped") }
@@ -165,7 +196,7 @@ final class AccessibilityAuditTests: XCTestCase {
             app.launch()
             defer { app.terminate() }
             if !tab.isEmpty {
-                let item = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", tab)).firstMatch
+                let item = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@ OR identifier IN %@", tab, tab)).firstMatch
                 XCTAssertTrue(item.waitForExistence(timeout: 10), "\(screen) \(look.name)")
                 item.tap()
             }
@@ -201,7 +232,8 @@ final class AccessibilityAuditTests: XCTestCase {
                 try checkContrast(texts, in: clearArea(of: app), on: screenshot, place: place)
                 if !look.dark {
                     fixedText += try runAudit(
-                        on: app, screen: screen, look: look, place: place, within: deck.exists ? texts : nil
+                        on: app, screen: screen, look: look, place: place,
+                        behindDeck: deck.exists ? elementsBehindDeck(in: try app.snapshot()) : []
                     )
                 }
             }
@@ -214,12 +246,13 @@ final class AccessibilityAuditTests: XCTestCase {
 
     @MainActor
     private func runAudit(
-        on app: XCUIApplication, screen: String, look: Look, place: String, within texts: [TextItem]?
+        on app: XCUIApplication, screen: String, look: Look, place: String, behindDeck: Set<ElementKey>
     ) throws -> [FixedText] {
         var fixedText: [FixedText] = []
         let skipsResizing = look.largestText
             || UIDevice.current.userInterfaceIdiom == .pad && Self.unfinishedOnPad.screens.contains(screen)
-        for audit in Self.audits where !skipsResizing || !Self.resizingAudits.contains(audit) {
+        let probe = ProcessInfo.processInfo.environment["A11Y_PROBE"]
+        for audit in Self.audits + (probe == nil ? [] : [.contrast]) where probe != nil || !skipsResizing || !Self.resizingAudits.contains(audit) {
             try app.performAccessibilityAudit(for: audit) { issue in
                 let element = issue.element
                 let label = element?.label ?? ""
@@ -230,7 +263,10 @@ final class AccessibilityAuditTests: XCTestCase {
                         $0.isEmpty ? name.isEmpty : (name.isEmpty ? issue.detailedDescription : name).contains($0)
                     }
                 }) { return true }
-                if let texts, let element, !texts.contains(where: { $0.frame == element.frame }) { return true }
+                if let element, behindDeck.contains(ElementKey(element)) {
+                    print("\(message)\tSkipped: \(Self.behindDeckReason)")
+                    return true
+                }
                 if issue.auditType == .dynamicType, let element, !label.isEmpty {
                     fixedText.append(FixedText(label: label, height: element.frame.height, message: message))
                 } else {
@@ -247,48 +283,93 @@ final class AccessibilityAuditTests: XCTestCase {
         let image = try XCTUnwrap(screenshot.image.cgImage)
         let scale = CGFloat(image.width) / area.width
         for text in texts where text.enabled && text.clip.contains(text.frame) && (text.inBar || area.contains(text.frame)) {
-            let pixels = text.frame.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
-            guard let crop = image.cropping(to: pixels) else { continue }
-            let ratio = try contrast(of: crop)
-            if ratio < 4.5 {
-                XCTFail("\(place)\tContrast \(String(format: "%.2f", ratio))\t\(text.label)\t\(text.frame)")
+            let frame = text.frame.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+            guard let crop = image.cropping(to: frame) else { continue }
+            let pixels = try self.pixels(of: crop)
+            let whole = Area(x: 0..<pixels.width, y: 0..<pixels.height)
+            let lines = pieces(of: pixels, in: whole, scale: scale).filter {
+                CGFloat($0.y.count) >= 6 * scale && Double($0.x.count) > 1.5 * Double($0.y.count)
+            }
+            for line in lines.isEmpty ? [whole] : lines {
+                let ratio = contrast(of: pixels, in: line)
+                guard ratio < 4.5 else { continue }
+                let frame = CGRect(
+                    x: text.frame.minX + CGFloat(line.x.lowerBound) / scale, y: text.frame.minY + CGFloat(line.y.lowerBound) / scale,
+                    width: CGFloat(line.x.count) / scale, height: CGFloat(line.y.count) / scale
+                )
+                XCTFail("\(place)\tContrast \(String(format: "%.2f", ratio))\t\(text.label)\t\(frame)")
             }
         }
     }
 
     @MainActor
     private func isDark(_ screenshot: XCUIScreenshot) throws -> Bool {
-        let counts = try colors(in: XCTUnwrap(screenshot.image.cgImage))
-        return luminance(counts.max { $0.value < $1.value }?.key ?? 0) < 0.2
+        let pixels = try pixels(of: XCTUnwrap(screenshot.image.cgImage))
+        return luminance(background(of: counts(of: pixels, in: Area(x: 0..<pixels.width, y: 0..<pixels.height)))) < 0.2
     }
 
-    private func colors(in image: CGImage) throws -> [UInt32: Int] {
+    private func pixels(of image: CGImage) throws -> Pixels {
         var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
         let context = try XCTUnwrap(CGContext(
             data: &bytes, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
             space: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        var counts: [UInt32: Int] = [:]
-        for index in stride(from: 0, to: bytes.count, by: 4) {
-            counts[UInt32(bytes[index]) << 16 | UInt32(bytes[index + 1]) << 8 | UInt32(bytes[index + 2]), default: 0] += 1
+        let colors = stride(from: 0, to: bytes.count, by: 4).map {
+            UInt32(bytes[$0]) << 16 | UInt32(bytes[$0 + 1]) << 8 | UInt32(bytes[$0 + 2])
         }
+        return Pixels(width: image.width, height: image.height, colors: colors)
+    }
+
+    private func counts(of pixels: Pixels, in area: Area) -> [UInt32: Int] {
+        var counts: [UInt32: Int] = [:]
+        for y in area.y { for x in area.x { counts[pixels.colors[y * pixels.width + x], default: 0] += 1 } }
         return counts
     }
 
-    private func contrast(of image: CGImage) throws -> Double {
-        let counts = try colors(in: image)
-        let background = luminance(counts.max { $0.value < $1.value }?.key ?? 0)
-        let ratios = counts.map { color, count -> (ratio: Double, count: Int) in
-            let value = luminance(color)
-            return ((max(value, background) + 0.05) / (min(value, background) + 0.05), count)
-        }.sorted { $0.ratio > $1.ratio }
+    private func background(of counts: [UInt32: Int]) -> UInt32 {
+        counts.max { ($0.value, $0.key) < ($1.value, $1.key) }?.key ?? 0
+    }
+
+    private func pieces(of pixels: Pixels, in area: Area, scale: CGFloat) -> [Area] {
+        let counts = counts(of: pixels, in: area)
+        let background = luminance(background(of: counts))
+        let drawn = Set(counts.keys.filter { ratio(luminance($0), background) > 1.1 })
+        func isDrawn(_ x: Int, _ y: Int) -> Bool { drawn.contains(pixels.colors[y * pixels.width + x]) }
+
+        let rows = runs(in: area.y, gap: Int(2 * scale)) { y in area.x.contains { isDrawn($0, y) } }
+        if rows.count > 1 { return rows.flatMap { pieces(of: pixels, in: Area(x: area.x, y: $0), scale: scale) } }
+        guard let row = rows.first else { return [] }
+        let columns = runs(in: area.x, gap: max(Int(5 * scale), row.count * 3 / 5)) { x in row.contains { isDrawn(x, $0) } }
+        let found = columns.map { Area(x: $0, y: row) }
+        return found == [area] ? found : found.flatMap { pieces(of: pixels, in: $0, scale: scale) }
+    }
+
+    private func runs(in range: Range<Int>, gap: Int, where isDrawn: (Int) -> Bool) -> [Range<Int>] {
+        var runs: [Range<Int>] = []
+        for index in range where isDrawn(index) {
+            if let last = runs.last, index - last.upperBound < gap {
+                runs[runs.count - 1] = last.lowerBound..<index + 1
+            } else {
+                runs.append(index..<index + 1)
+            }
+        }
+        return runs
+    }
+
+    private func contrast(of pixels: Pixels, in area: Area) -> Double {
+        let counts = counts(of: pixels, in: area)
+        let background = luminance(background(of: counts))
         var remaining = 6
-        for entry in ratios {
+        for entry in counts.map({ (ratio: ratio(luminance($0.key), background), count: $0.value) }).sorted(by: { $0.ratio > $1.ratio }) {
             remaining -= entry.count
             if remaining <= 0 { return entry.ratio }
         }
         return 1
+    }
+
+    private func ratio(_ first: Double, _ second: Double) -> Double {
+        (max(first, second) + 0.05) / (min(first, second) + 0.05)
     }
 
     private func luminance(_ color: UInt32) -> Double {
@@ -306,6 +387,24 @@ final class AccessibilityAuditTests: XCTestCase {
         let pinned = Self.pinned.map { app.descendants(matching: .any)[$0].firstMatch } + [app.tabBars.firstMatch]
         let bottom = pinned.filter(\.exists).map(\.frame.minY).filter { $0 > window.midY }.min() ?? window.maxY
         return CGRect(x: window.minX, y: top + 12, width: window.width, height: max(0, bottom - top - 24))
+    }
+
+    @MainActor
+    private func elementsBehindDeck(in element: any XCUIElementSnapshot) -> Set<ElementKey> {
+        func all(_ element: any XCUIElementSnapshot) -> [any XCUIElementSnapshot] { [element] + element.children.flatMap(all) }
+        var behind: Set<ElementKey> = []
+        var deck: Set<ElementKey> = []
+        func visit(_ element: any XCUIElementSnapshot) {
+            if element.identifier == "catchUpDeck" {
+                deck.formUnion(all(element).map { ElementKey($0) })
+            } else if all(element).contains(where: { $0.identifier == "catchUpDeck" }) {
+                element.children.forEach(visit)
+            } else {
+                behind.formUnion(all(element).map { ElementKey($0) })
+            }
+        }
+        visit(element)
+        return behind.subtracting(deck)
     }
 
     @MainActor

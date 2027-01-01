@@ -451,6 +451,7 @@ struct MobileDesk: App {
             }
             .environment(chatNavigationRouter)
             .toggleStyle(TouchTargetToggleStyle())
+            .labeledContentStyle(ReadableLabeledContentStyle())
             .tint(.accentText)
             .task(id: phase == .active ? CrateDeviceSession.configured?.revision : nil) {
                 guard phase == .active else { return }

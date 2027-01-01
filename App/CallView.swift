@@ -481,6 +481,7 @@ struct CallView: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
+                        .tint(.dangerFill)
                         .accessibilityIdentifier("callStopButton")
                         if case .live = runtime.state {
                             if dynamicTypeSize.isAccessibilitySize {

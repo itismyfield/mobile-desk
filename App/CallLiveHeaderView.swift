@@ -64,7 +64,7 @@ struct CallVoiceBubble: View {
                 Circle()
                     .fill(
                         LinearGradient(
-                            colors: [Color.accentText, Color.accentText.opacity(0.76)],
+                            colors: [Color.accentFill, Color.accentFill.opacity(0.76)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
