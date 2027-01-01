@@ -78,7 +78,8 @@ extension ChatModel {
                     text: text,
                     originID: retryRecord.originID,
                     channelID: ids.channelID,
-                    attachments: attachmentsToSend
+                    attachments: attachmentsToSend,
+                    awaitingReplyAfter: priorAssistantIDs
                 )
             } catch BridgeError.unauthorized {
                 onEvent(.sendFailed)
@@ -160,55 +161,30 @@ extension ChatModel {
             }
             await client.setPendingRetry(nil, agentID: ids.agentID, channelID: ids.channelID)
 
-            let resolvedTurnID = receipt.turnID.flatMap { $0.isEmpty ? nil : $0 }
-            let bubbleTurnID = resolvedTurnID ?? receipt.originID
-            let displayAttachments = attachmentsToSend.map { item in
-                BridgeMessageAttachment(
-                    id: item.id,
-                    filename: item.filename,
-                    mimeType: item.mimeType,
-                    sizeBytes: item.sizeBytes,
-                    url: nil,
-                    thumbnailBase64: item.thumbnailBase64
-                )
-            }
-            let userMessage = BridgeMessage(
-                id: "\(bubbleTurnID):user",
-                turnID: bubbleTurnID,
-                role: "user",
-                text: text,
-                createdAt: ISO8601DateFormatter().string(from: Date()),
-                channelID: ids.channelID,
-                model: nil,
-                attachments: displayAttachments
-            )
-            let pending = PendingTurn(
-                agentID: ids.agentID,
-                channelID: ids.channelID,
-                originID: receipt.originID,
-                turnID: resolvedTurnID,
-                userMessage: userMessage,
-                priorAssistantIDs: priorAssistantIDs
-            )
             guard !Task.isCancelled,
                   grantVersion != nil,
                   grantVersion == sendGrantVersion,
                   conversationControlTokens[conversationKey, default: 0] == sendControlToken else {
+                await client.removePendingTurns(originIDs: [receipt.originID])
                 return
             }
-            pendingTurns.append(pending)
             if currentConversationKey == conversationKey {
                 scroll.isNearBottom = true
                 scroll.hasUnreadBelow = false
                 messages = mergeMessages(messages, agentID: ids.agentID, channelID: ids.channelID)
                 scroll.request(to: ChatScroll.bottomID, anchor: .bottom, animated: true)
-                startReplyPolling(agentID: ids.agentID, channelID: ids.channelID, pending: pending)
+                waitForPendingReply(agentID: ids.agentID, channelID: ids.channelID)
             }
         }
     }
 
-    func startReplyPolling(agentID: String, channelID: String?, pending: PendingTurn) {
+    func waitForPendingReply(agentID: String, channelID: String?) {
         pollTask?.cancel()
+        guard let pending = pendingTurns(agentID: agentID, channelID: channelID).last else {
+            pollTask = nil
+            waitingForReply = false
+            return
+        }
         waitingForReply = true
         let token = conversationSwitchToken
         pollTask = Task {
@@ -254,18 +230,8 @@ extension ChatModel {
                     }
                     offlineCache = false
                     nextBefore = page.nextBefore
-                    if let reply = findNewAssistantReply(in: page.messages, pending: pending) {
-                        let merged = mergeMessages(
-                            page.messages,
-                            preservingOlderFrom: messages,
-                            agentID: agentID,
-                            channelID: channelID
-                        )
-                        applyUpdatedMessages(merged, preserveReadingPosition: true)
-                        notice = nil
-                        onEvent(.replyArrived(reply.text))
-                        return
-                    }
+                    let reply = pending.reply(in: page.messages)
+                    let alreadyShown = messages.contains { $0.id == reply?.id }
                     let merged = mergeMessages(
                         page.messages,
                         preservingOlderFrom: messages,
@@ -273,6 +239,14 @@ extension ChatModel {
                         channelID: channelID
                     )
                     applyUpdatedMessages(merged, preserveReadingPosition: true)
+                    if let reply {
+                        notice = nil
+                        if !alreadyShown {
+                            onEvent(.replyArrived(reply.text))
+                        }
+                        return
+                    }
+                    guard pendingTurns(agentID: agentID, channelID: channelID).contains(pending) else { return }
                 } catch BridgeError.unauthorized {
                     await clearLocalState(clearStore: true)
                     notice = "deviceDenied"
@@ -466,11 +440,7 @@ extension ChatModel {
         let startGrant = grantVersion
         let requestID = UUID()
         let conversationKey = BridgeClient.conversationKey(agentID: ids.agentID, channelID: ids.channelID)
-        let originsToStop = Set(
-            pendingTurns
-                .filter { $0.agentID == ids.agentID && $0.channelID == ids.channelID }
-                .map(\.originID)
-        )
+        let originsToStop = Set(pendingTurns(agentID: ids.agentID, channelID: ids.channelID).map(\.originID))
         activeStopRequestID = requestID
         stoppingReply = true
         defer {
@@ -483,12 +453,9 @@ extension ChatModel {
             let result = try await client.stopAgentReply(agentID: ids.agentID, channelID: ids.channelID)
             guard grantVersion == startGrant else { return false }
             conversationControlTokens[conversationKey, default: 0] += 1
-            pendingTurns.removeAll {
-                $0.agentID == ids.agentID && $0.channelID == ids.channelID && originsToStop.contains($0.originID)
-            }
+            await client.removePendingTurns(originIDs: originsToStop)
             guard conversationSwitchToken == token else { return true }
-            let stillHasPending = pendingTurns.contains { $0.agentID == ids.agentID && $0.channelID == ids.channelID }
-            if !stillHasPending {
+            if pendingTurns(agentID: ids.agentID, channelID: ids.channelID).isEmpty {
                 pollTask?.cancel()
                 pollTask = nil
                 waitingForReply = false
@@ -543,11 +510,7 @@ extension ChatModel {
         let startGrant = grantVersion
         let requestID = UUID()
         let conversationKey = BridgeClient.conversationKey(agentID: ids.agentID, channelID: ids.channelID)
-        let originsToClear = Set(
-            pendingTurns
-                .filter { $0.agentID == ids.agentID && $0.channelID == ids.channelID }
-                .map(\.originID)
-        )
+        let originsToClear = Set(pendingTurns(agentID: ids.agentID, channelID: ids.channelID).map(\.originID))
         activeNewConversationRequestID = requestID
         startingNewConversation = true
         defer {
@@ -566,12 +529,9 @@ extension ChatModel {
                 return false
             }
             conversationControlTokens[conversationKey, default: 0] += 1
-            pendingTurns.removeAll {
-                $0.agentID == ids.agentID && $0.channelID == ids.channelID && originsToClear.contains($0.originID)
-            }
+            await client.removePendingTurns(originIDs: originsToClear)
             guard conversationSwitchToken == token else { return true }
-            let stillHasPending = pendingTurns.contains { $0.agentID == ids.agentID && $0.channelID == ids.channelID }
-            if !stillHasPending {
+            if pendingTurns(agentID: ids.agentID, channelID: ids.channelID).isEmpty {
                 pollTask?.cancel()
                 pollTask = nil
                 waitingForReply = false
