@@ -398,6 +398,8 @@ final class CallRuntime: SkydiveCommandHost {
         registerIntents: Bool = false,
         screenShareReconnectDelays: [Duration] = CallReconnectController.defaultDelays,
         callReconnectWindow: Duration? = nil,
+        callSilenceLimit: Duration = CallReconnectController.defaultSilenceLimit,
+        callWatchWindow: Duration = CallReconnectController.defaultWatchWindow,
         initialPCBridgeStatus: CallPCBridgeStatus = .unreachable,
         pcBridgeProbe: (@Sendable (Bool) async -> CallPCBridgeStatus)? = nil,
         readPCAgents: @escaping @MainActor () -> [BridgeAgent] = { [] },
@@ -426,7 +428,10 @@ final class CallRuntime: SkydiveCommandHost {
         self.screenControlModel = screenControlCredentials.map {
             OpenAIResponsesScreenControlClient(keychain: $0, send: screenControlSend)
         }
-        self.reconnect = CallReconnectController(delays: screenShareReconnectDelays, window: callReconnectWindow)
+        self.reconnect = CallReconnectController(
+            delays: screenShareReconnectDelays, window: callReconnectWindow,
+            silenceLimit: callSilenceLimit, watchWindow: callWatchWindow
+        )
         self.callAISelection = CallAISelectionStore.load(from: defaults)
         self.pcBridgeStatus = initialPCBridgeStatus
         self.pcBridgeProbe = pcBridgeProbe
@@ -897,6 +902,7 @@ final class CallRuntime: SkydiveCommandHost {
             }
             guard canUpgrade else { throw Failure.busy }
         }
+        ensureNetworkObservation()
         if !reconnect.isAttemptInFlight {
             reconnect.cancel(resetTimedOut: true)
         }

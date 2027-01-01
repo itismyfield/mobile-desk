@@ -21,13 +21,22 @@ final class CallReconnectController {
         .seconds(1), .seconds(2), .seconds(3), .seconds(4), .seconds(4), .seconds(4)
     ]
     static let defaultWindow: Duration = .seconds(20)
+    static let defaultSilenceLimit: Duration = .seconds(3)
+    static let defaultWatchWindow: Duration = .seconds(10)
+    private static let watchInterval: Duration = .milliseconds(250)
 
     let delays: [Duration]
     let window: Duration
+    private let silenceLimit: Duration
+    private let watchWindow: Duration
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private let now: @Sendable () -> ContinuousClock.Instant
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var activeTaskID: UUID?
+    @ObservationIgnored private var waitTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var networkChangePending = false
+    @ObservationIgnored private var watch: (connectionID: Int, task: Task<Void, Never>)?
+    @ObservationIgnored private var watchUntil = ContinuousClock.now
 
     private(set) var isWaiting = false
     private(set) var isAttemptInFlight = false
@@ -42,10 +51,14 @@ final class CallReconnectController {
     init(
         delays: [Duration] = CallReconnectController.defaultDelays,
         window: Duration? = nil,
+        silenceLimit: Duration = CallReconnectController.defaultSilenceLimit,
+        watchWindow: Duration = CallReconnectController.defaultWatchWindow,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) {
         self.delays = delays
+        self.silenceLimit = silenceLimit
+        self.watchWindow = watchWindow
         let summed = delays.reduce(.zero, +)
         if let window {
             self.window = window
@@ -87,6 +100,48 @@ final class CallReconnectController {
         if resetTimedOut {
             timedOut = false
         }
+    }
+
+    func networkChanged() {
+        guard task != nil else { return }
+        networkChangePending = true
+        waitTask?.cancel()
+    }
+
+    func watchAfterNetworkChange(
+        connectionID: Int,
+        received: @escaping @MainActor () async -> Int?,
+        onSilent: @escaping @MainActor () async -> Void
+    ) {
+        watchUntil = now() + watchWindow
+        guard watch?.connectionID != connectionID else { return }
+        stopWatching()
+        watch = (connectionID, Task { @MainActor [weak self] in
+            guard let silent = await self?.goesSilent(received), !Task.isCancelled else { return }
+            self?.watch = nil
+            if silent { await onSilent() }
+        })
+    }
+
+    func stopWatching() {
+        watch?.task.cancel()
+        watch = nil
+    }
+
+    private func goesSilent(_ received: @MainActor () async -> Int?) async -> Bool {
+        var lastReceivedAt = now()
+        guard var count = await received() else { return false }
+        while now() < watchUntil {
+            do { try await sleep(Self.watchInterval) } catch { return false }
+            guard let next = await received() else { return false }
+            if next > count {
+                lastReceivedAt = now()
+            } else if now() - lastReceivedAt >= silenceLimit {
+                return true
+            }
+            count = next
+        }
+        return false
     }
 
     func syncPhase(sessionState: CallSessionState) -> Announcement? {
@@ -142,6 +197,7 @@ final class CallReconnectController {
         activeTaskID = taskID
         isWaiting = true
         timedOut = false
+        networkChangePending = false
         task = Task { @MainActor [weak self] in
             defer {
                 if self?.activeTaskID == taskID {
@@ -151,24 +207,26 @@ final class CallReconnectController {
                 }
             }
             var scheduledOffset: Duration = .zero
-            for delay in delays {
-                guard let self else { return }
+            var targets = delays.map { delay in
                 scheduledOffset += delay
-                let target = startedAt + scheduledOffset
+                return startedAt + scheduledOffset
+            }[...]
+            while let self, let target = targets.first ?? (self.networkChangePending ? deadline : nil) {
                 let current = self.now()
                 let remainingBeforeSleep = deadline - current
                 guard remainingBeforeSleep > .zero else { break }
                 let wait = target - current
-                if wait > .zero {
-                    do {
-                        try await self.sleep(min(wait, remainingBeforeSleep))
-                    } catch {
-                        return
-                    }
+                if wait > .zero, !self.networkChangePending {
+                    let sleep = self.sleep
+                    let waiting = Task { _ = try? await sleep(min(wait, remainingBeforeSleep)) }
+                    self.waitTask = waiting
+                    await withTaskCancellationHandler { await waiting.value } onCancel: { waiting.cancel() }
                 }
                 guard !Task.isCancelled, self.activeTaskID == taskID, canContinue() else {
                     return
                 }
+                if !self.networkChangePending || self.now() >= target { targets = targets.dropFirst() }
+                self.networkChangePending = false
                 let remainingBeforeAttempt = deadline - self.now()
                 guard remainingBeforeAttempt > .zero else { break }
                 enum RaceOutcome: Sendable {
@@ -244,15 +302,9 @@ final class CallReconnectController {
                     return
                 case .timedOut:
                     await onAttemptTimedOut()
-                case .retryable:
+                case .retryable, .failed:
                     if Task.isCancelled || self.activeTaskID != taskID || !canContinue() { return }
-                    if self.now() >= deadline { break }
-                case .failed(let error):
-                    if Task.isCancelled || self.activeTaskID != taskID || !canContinue() { return }
-                    if Self.isTerminalSignInFailure(error) {
-                        return
-                    }
-                    if self.now() >= deadline { break }
+                    if case .failed(let error) = outcome, Self.isTerminalSignInFailure(error) { return }
                 }
                 if case .timedOut = outcome { break }
             }
