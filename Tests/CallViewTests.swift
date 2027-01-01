@@ -27,18 +27,19 @@ final class CallViewTests: XCTestCase {
                 let status = app.staticTexts["callStatus"]
                 open(korean ? "통화" : "Call", showing: status)
                 XCTAssertEqual(status.label, korean ? "WebRTC 미연결 · 오프라인 미리보기" : "WebRTC not linked · Offline preview")
+                let start = app.buttons["callStartButton"]
+                XCTAssertTrue(start.waitForExistence(timeout: 5))
+                XCTAssertEqual(start.label, korean ? "통화 시작" : "Start call")
+                XCTAssertFalse(start.isEnabled)
+                XCTAssertFalse(app.buttons["callStopButton"].exists)
                 let account = app.staticTexts["callSignInRequired"]
+                if !account.exists { app.swipeUp(velocity: .slow) }
                 XCTAssertTrue(account.waitForExistence(timeout: 5))
                 XCTAssertEqual(account.label, korean ? "ChatGPT 로그인 필요" : "ChatGPT sign-in required")
                 let login = app.buttons["callSignInButton"]
                 XCTAssertTrue(login.waitForExistence(timeout: 5))
                 XCTAssertEqual(login.label, korean ? "로그인" : "Sign in")
                 XCTAssertFalse(app.buttons["callSignOutButton"].exists)
-                let start = app.buttons["callStartButton"]
-                XCTAssertTrue(start.waitForExistence(timeout: 5))
-                XCTAssertEqual(start.label, korean ? "통화 시작" : "Start call")
-                XCTAssertFalse(start.isEnabled)
-                XCTAssertFalse(app.buttons["callStopButton"].exists)
 
                 func row(_ identifier: String) -> String {
                     let element = app.descendants(matching: .any)[identifier].firstMatch
@@ -49,12 +50,13 @@ final class CallViewTests: XCTestCase {
 
                 XCTAssertTrue(row("callAudioMode").contains("A2DP"))
                 XCTAssertTrue(row("callSkillCount").contains(korean ? "활성 스킬" : "Active skills"))
-                if !status.isHittable { app.swipeDown() }
+                for _ in 0..<3 where !status.isHittable { app.swipeDown() }
+                XCTAssertTrue(status.isHittable)
                 XCTAssertEqual(app.state, .runningForeground)
             }
 
             checkCall()
-            open(korean ? "대화" : "Chat", showing: app.descendants(matching: .any)["server"])
+            open(korean ? "대화" : "Chat", showing: app.textFields["bridgeAddress"])
             checkCall()
             open(korean ? "스킬" : "Skills", showing: app.buttons["profilePrompt"])
             checkCall()

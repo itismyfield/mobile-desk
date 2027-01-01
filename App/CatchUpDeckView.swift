@@ -6,6 +6,7 @@ struct CatchUpBundleBanner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    @Environment(DeskWindowState.self) private var window
     let store: CatchUpStore
 
     private var stackedCount: Int {
@@ -78,7 +79,7 @@ struct CatchUpBundleBanner: View {
 
     private var deckButton: some View {
         Button {
-            store.openDeck(reduceMotion: reduceMotion)
+            store.openDeck(in: window.id, reduceMotion: reduceMotion)
         } label: {
             ZStack(alignment: .bottom) {
                 if stackedCount >= 3 {
@@ -255,6 +256,7 @@ struct CatchUpDeckOverlay: View {
     @AppStorage("speechLocale") private var speechLocale = ""
     @AppStorage("finishOnPause") private var finishOnPause = false
 
+    @Environment(DeskWindowState.self) private var window
     let store: CatchUpStore
 
     @GestureState private var isDraggingCard = false
@@ -274,7 +276,7 @@ struct CatchUpDeckOverlay: View {
     @State private var isComposerFocused = false
 
     private var isOpinionSlidingOut: Bool {
-        store.syntheticSlideAsideOffset != .zero
+        store.engine[window.id].slideAsideOffset != .zero
     }
 
     private var isInputBlocked: Bool {
@@ -302,7 +304,7 @@ struct CatchUpDeckOverlay: View {
                     headerBar(cardWidth: cardWidth)
                         .zIndex(20)
 
-                    if let currentCard = store.engine.currentCard,
+                    if let currentCard = store.engine.card(in: window.id),
                        !(isComposerFocused && (dynamicTypeSize.isAccessibilitySize || verticalSizeClass == .compact)) {
                         swipeHintBar(
                             card: currentCard,
@@ -324,7 +326,7 @@ struct CatchUpDeckOverlay: View {
                 .padding(.top, isCompactHeight ? 4 : 8)
                 .padding(.bottom, isCompactHeight ? 8 : 16)
                 .overlay(alignment: .top) {
-                    if let notice = store.blockedSwipeNotice {
+                    if let notice = store.engine[window.id].blockedSwipeNotice {
                         blockedNoticeCapsule(notice)
                             .padding(.top, 54)
                             .transition(.opacity)
@@ -334,7 +336,7 @@ struct CatchUpDeckOverlay: View {
                 }
             }
             .onAppear {
-                previousCardSnapshot = store.engine.currentCard
+                previousCardSnapshot = store.engine.card(in: window.id)
                 handleDemoChoreographyChange(
                     store.activeDemoChoreography,
                     referenceWidth: referenceWidth,
@@ -348,8 +350,8 @@ struct CatchUpDeckOverlay: View {
                     screenHeight: screenHeight
                 )
             }
-            .onChange(of: store.engine.currentCard?.id) { _, _ in
-                let nextCard = store.engine.currentCard
+            .onChange(of: store.engine.card(in: window.id)?.id) { _, _ in
+                let nextCard = store.engine.card(in: window.id)
                 if CatchUpDeckEngine.didGestureCategoryChange(from: previousCardSnapshot, to: nextCard) {
                     store.triggerGestureModeChangedHaptic()
                     triggerHintPulse()
@@ -384,7 +386,7 @@ struct CatchUpDeckOverlay: View {
         HStack(spacing: 10) {
             Button {
                 stopDictation()
-                store.closeDeck(reduceMotion: reduceMotion)
+                store.closeDeck(in: window.id, reduceMotion: reduceMotion)
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 16, weight: .semibold))
@@ -403,7 +405,7 @@ struct CatchUpDeckOverlay: View {
             Spacer(minLength: 4)
 
             headerCenterStatus
-                .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: store.activePendingDispatch?.id)
+                .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: store.engine.activePendingDispatch(in: window.id)?.id)
 
             Spacer(minLength: 4)
 
@@ -414,7 +416,7 @@ struct CatchUpDeckOverlay: View {
 
     @ViewBuilder
     private var headerCenterStatus: some View {
-        if let pending = store.activePendingDispatch {
+        if let pending = store.engine.activePendingDispatch(in: window.id) {
             HStack(spacing: 8) {
                 Circle()
                     .fill(tintColor(for: pending.action?.tint ?? .positive))
@@ -444,12 +446,12 @@ struct CatchUpDeckOverlay: View {
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     .minimumScaleFactor(0.8)
 
-                if store.engine.currentCard != nil {
+                if store.engine.card(in: window.id) != nil {
                     HStack(spacing: 8) {
                         if !dynamicTypeSize.isAccessibilitySize {
                             progressDots
                         }
-                        Text(verbatim: "\(store.engine.progressCurrentPosition)/\(max(1, store.engine.passTotal))")
+                        Text(verbatim: "\(store.engine[window.id].progressCurrentPosition)/\(max(1, store.engine[window.id].passTotal))")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
@@ -476,7 +478,7 @@ struct CatchUpDeckOverlay: View {
 
     private var progressDots: some View {
         let visibleCards = Array(store.engine.cards.prefix(12))
-        let currentID = store.engine.currentCard?.id
+        let currentID = store.engine.card(in: window.id)?.id
         return HStack(spacing: 4) {
             ForEach(visibleCards) { card in
                 let isCurrent = card.id == currentID
@@ -506,10 +508,10 @@ struct CatchUpDeckOverlay: View {
     }
 
     private var undoRingButton: some View {
-        let pending = store.activePendingDispatch
+        let pending = store.engine.activePendingDispatch(in: window.id)
         let remaining = pending?.remainingFraction(at: store.now, graceInterval: store.engine.graceInterval) ?? 0
         let ringTint = tintColor(for: pending?.action?.tint ?? .positive)
-        let enabled = store.canUndo
+        let enabled = store.engine.canUndo(at: store.now, in: window.id)
 
         return Button {
             choreographyTask?.cancel()
@@ -517,11 +519,11 @@ struct CatchUpDeckOverlay: View {
             resetInteractiveDrag()
             if let pending {
                 withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-                    store.undoPending(id: pending.id)
+                    store.undoPending(id: pending.id, in: window.id)
                 }
             } else {
                 withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-                    store.undoLastSwipe()
+                    store.undoLastSwipe(in: window.id)
                 }
             }
         } label: {
@@ -757,22 +759,22 @@ struct CatchUpDeckOverlay: View {
         screenHeight: Double
     ) -> some View {
         ZStack {
-            if store.engine.currentCard == nil && exitingGhost == nil {
+            if store.engine.card(in: window.id) == nil && exitingGhost == nil {
                 CatchUpSummaryView(
                     summary: store.engine.summary,
                     onReopen: {
                         withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-                            store.reopenRemaining()
+                            store.reopenRemaining(in: window.id)
                         }
                     },
                     onClose: {
                         stopDictation()
-                        store.closeDeck(reduceMotion: reduceMotion)
+                        store.closeDeck(in: window.id, reduceMotion: reduceMotion)
                     }
                 )
                 .frame(width: min(cardWidth, Self.cardMaxWidth))
             } else {
-                if !reduceMotion, let third = store.engine.thirdCard {
+                if !reduceMotion, let third = store.engine.card(at: 2, in: window.id) {
                     cardFrame(card: third, isTopCard: false, cardWidth: cardWidth, prefersSideBySide: prefersSideBySide)
                         .scaleEffect(0.92)
                         .offset(y: 22)
@@ -782,7 +784,7 @@ struct CatchUpDeckOverlay: View {
                         .zIndex(1)
                 }
 
-                if !reduceMotion, let next = store.engine.nextCard {
+                if !reduceMotion, let next = store.engine.card(at: 1, in: window.id) {
                     cardFrame(card: next, isTopCard: false, cardWidth: cardWidth, prefersSideBySide: prefersSideBySide)
                         .scaleEffect(0.96)
                         .offset(y: 11)
@@ -792,7 +794,7 @@ struct CatchUpDeckOverlay: View {
                         .zIndex(2)
                 }
 
-                if let current = store.engine.currentCard {
+                if let current = store.engine.card(in: window.id) {
                     let hiddenByUncommittedGhost = exitingGhost != nil && exitingGhost?.committed == false && exitingGhost?.card.id == current.id
                     if !hiddenByUncommittedGhost {
                         topInteractiveCard(
@@ -884,7 +886,7 @@ struct CatchUpDeckOverlay: View {
             }
         } else {
             let effective = effectiveInteractiveOffset()
-            let slideAside = store.syntheticSlideAsideOffset
+            let slideAside = store.engine[window.id].slideAsideOffset
             let totalX = reduceMotion ? 0 : (effective.width + slideAside.width)
             let totalY = reduceMotion ? 0 : (effective.height * CGFloat(AppMotion.SwipeChoreography.verticalOffsetScale) + slideAside.height)
             let activeDir = activeSwipeDirection(for: card)
@@ -929,8 +931,8 @@ struct CatchUpDeckOverlay: View {
                         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                     }
                 }
-                .modifier(HorizontalShakeEffect(shakes: reduceMotion ? 0 : CGFloat(store.shakeTrigger)))
-                .animation(AppMotion.resolve(AppMotion.press, reduceMotion: reduceMotion), value: store.shakeTrigger)
+                .modifier(HorizontalShakeEffect(shakes: reduceMotion ? 0 : CGFloat(store.engine[window.id].shakeTrigger)))
+                .animation(AppMotion.resolve(AppMotion.press, reduceMotion: reduceMotion), value: store.engine[window.id].shakeTrigger)
                 .offset(x: totalX, y: totalY)
                 .rotationEffect(.degrees(rotation))
                 .opacity(reduceMotion && isOpinionSlidingOut ? 0.0 : 1.0)
@@ -958,9 +960,9 @@ struct CatchUpDeckOverlay: View {
                             triggerDeferAction(card: card, action: up, referenceWidth: referenceWidth, screenHeight: screenHeight)
                         }
                     }
-                    if store.canUndo {
+                    if store.engine.canUndo(at: store.now, in: window.id) {
                         Button("catchUpUndo") {
-                            store.undoLastSwipe()
+                            store.undoLastSwipe(in: window.id)
                         }
                     }
                 }
@@ -986,8 +988,8 @@ struct CatchUpDeckOverlay: View {
             submitMultipleChoices: { store.submitMultipleChoices(cardID: card.id, options: $0, reduceMotion: reduceMotion) },
             submitRejectAllOpinion: { store.submitRejectAllOpinion(cardID: card.id, reduceMotion: reduceMotion) },
             submitRetrySkipped: { store.submitRetrySkipped(cardID: card.id, reduceMotion: reduceMotion) },
-            submitFreeformReply: { store.submitFreeformReply(cardID: card.id, text: $0, reduceMotion: reduceMotion) },
-            retryFailedReply: { store.retryFailedReply(cardID: card.id, reduceMotion: reduceMotion) },
+            submitFreeformReply: { store.submitFreeformReply(cardID: card.id, in: window.id, text: $0, reduceMotion: reduceMotion) },
+            retryFailedReply: { store.retryFailedReply(cardID: card.id, in: window.id, reduceMotion: reduceMotion) },
             toggleDictation: { toggleDictation(for: card.id) },
             stopDictation: { toggleDictation(for: card.id) },
             composerFocusChanged: { focused in
@@ -1073,7 +1075,7 @@ struct CatchUpDeckOverlay: View {
                     let direction: CatchUpSwipeDirection = dx >= 0 ? .right : .left
                     guard let action = card.swipeAction(for: direction) else {
                         if abs(dx) > 28 {
-                            store.notifyBlockedSwipe()
+                            store.notifyBlockedSwipe(in: window.id)
                         }
                         snapBackInteractiveDrag(velocity: 0)
                         return
@@ -1225,14 +1227,14 @@ struct CatchUpDeckOverlay: View {
         resetInteractiveDrag()
 
         if reduceMotion {
-            guard store.engine.currentCard?.id == card.id else {
+            guard store.engine.card(in: window.id)?.id == card.id else {
                 if let demoID {
                     store.completeActiveDemoChoreography(id: demoID)
                 }
                 return
             }
             withAnimation(AppMotion.reducedFade) {
-                _ = store.commitSwipe(action.direction, playCommitHaptic: true)
+                _ = store.commitSwipe(action.direction, in: window.id, playCommitHaptic: true)
             }
             if let demoID {
                 store.completeActiveDemoChoreography(id: demoID)
@@ -1265,7 +1267,7 @@ struct CatchUpDeckOverlay: View {
             if beat1Duration > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(beat1Duration * 1_000_000_000))
                 guard !Task.isCancelled else { return }
-                guard store.engine.currentCard?.id == card.id else {
+                guard store.engine.card(in: window.id)?.id == card.id else {
                     if exitingGhost?.id == ghostID {
                         exitingGhost = nil
                     }
@@ -1282,7 +1284,7 @@ struct CatchUpDeckOverlay: View {
                 guard !Task.isCancelled else { return }
             }
 
-            guard store.engine.currentCard?.id == card.id else {
+            guard store.engine.card(in: window.id)?.id == card.id else {
                 if exitingGhost?.id == ghostID {
                     exitingGhost = nil
                 }
@@ -1297,7 +1299,7 @@ struct CatchUpDeckOverlay: View {
                 exitingGhost?.committed = true
             }
             withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-                _ = store.commitSwipe(action.direction, playCommitHaptic: false)
+                _ = store.commitSwipe(action.direction, in: window.id, playCommitHaptic: false)
             }
 
             try? await Task.sleep(nanoseconds: UInt64((beat3Duration + 0.03) * 1_000_000_000))
@@ -1316,7 +1318,7 @@ struct CatchUpDeckOverlay: View {
         referenceWidth: Double,
         screenHeight: Double
     ) {
-        guard let demo, let card = store.engine.currentCard, card.id == demo.cardID else { return }
+        guard let demo, let card = store.engine.card(in: window.id), card.id == demo.cardID else { return }
         switch demo.kind {
         case .threeBeatSwipe(let direction, let fingerY, let beat1, let beat2, let beat3):
             guard let action = card.swipeAction(for: direction) else {

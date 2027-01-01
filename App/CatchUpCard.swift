@@ -806,6 +806,7 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
 }
 
 struct CatchUpPendingUndo: Identifiable, Sendable, Equatable {
+    var window: UUID?
     let id: String
     let cardID: String
     let previousTriage: CatchUpTriageState
@@ -861,18 +862,53 @@ struct CatchUpDeckSummary: Sendable, Equatable {
     }
 }
 
+struct CatchUpDeck: Sendable, Equatable {
+    var activeOrder: [String]
+    var passTotal: Int
+    var isPresented = false
+    var blockedSwipeNotice: String?
+    var shakeTrigger = 0
+    var slideAsideOffset: CGSize = .zero
+
+    init(_ order: [String]) {
+        activeOrder = order
+        passTotal = order.count
+    }
+
+    var progressCompletedCount: Int {
+        max(0, passTotal - activeOrder.count)
+    }
+
+    var progressCurrentPosition: Int {
+        guard !activeOrder.isEmpty else { return passTotal }
+        return min(passTotal, progressCompletedCount + 1)
+    }
+
+    mutating func removeFromPass(_ id: String) {
+        guard let index = activeOrder.firstIndex(of: id) else { return }
+        activeOrder.remove(at: index)
+        passTotal -= 1
+    }
+
+    mutating func appendIfMissing(_ id: String) {
+        guard !activeOrder.contains(id) else { return }
+        activeOrder.append(id)
+        passTotal += 1
+    }
+}
+
 struct CatchUpDeckEngine: Sendable, Equatable {
     static let defaultGraceInterval: TimeInterval = 3.5
 
+    static let initialWindow = UUID()
+    private(set) var decks: [UUID: CatchUpDeck]
     var cards: [CatchUpCard]
-    var activeOrder: [String]
     var undoStack: [CatchUpPendingUndo]
     var acknowledgedIDs: Set<String>
     var snoozedIDs: Set<String>
     var suppressedDecisionIDs: Set<String>
     var pendingOpinions: [String: CatchUpPendingOpinionRecord]
     var graceInterval: TimeInterval
-    var passTotal: Int
 
     init(
         cards: [CatchUpCard],
@@ -881,14 +917,13 @@ struct CatchUpDeckEngine: Sendable, Equatable {
     ) {
         self.cards = cards
         let initialQueue = Self.orderedQueueIDs(from: cards)
-        self.activeOrder = initialQueue
+        self.decks = [Self.initialWindow: CatchUpDeck(initialQueue)]
         self.undoStack = []
         self.acknowledgedIDs = Set(cards.filter { $0.triage == .acknowledged }.map(\.id))
         self.snoozedIDs = Set(cards.filter { $0.triage == .snoozed }.map(\.id))
         self.suppressedDecisionIDs = Set(cards.filter(\.suppressedDecisionLocally).map(\.id))
         self.pendingOpinions = [:]
         self.graceInterval = graceInterval
-        self.passTotal = initialQueue.count
         if let triageSnapshot {
             applyTriageSnapshot(triageSnapshot)
         }
@@ -933,19 +968,58 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         return previous.swipeGestureCategory != current.swipeGestureCategory
     }
 
-    var currentCard: CatchUpCard? {
-        guard let id = activeOrder.first else { return nil }
-        return card(for: id)
+    subscript(window: UUID) -> CatchUpDeck {
+        get { decks[window] ?? CatchUpDeck([]) }
+        set { decks[window] = newValue }
     }
 
-    var nextCard: CatchUpCard? {
-        guard activeOrder.count > 1 else { return nil }
-        return card(for: activeOrder[1])
+    mutating func register(_ window: UUID, keeping windows: Set<UUID>) {
+        if !windows.contains(Self.initialWindow), let first = decks.removeValue(forKey: Self.initialWindow) {
+            decks[window] = first
+            for index in undoStack.indices where undoStack[index].window == Self.initialWindow {
+                undoStack[index].window = window
+            }
+        } else if decks[window] == nil {
+            decks[window] = CatchUpDeck(Self.orderedQueueIDs(from: cards))
+        }
+        decks = decks.filter { windows.contains($0.key) }
+        undoStack.removeAll { entry in
+            guard let owner = entry.window else { return false }
+            return !windows.contains(owner) && entry.dispatchAt == nil
+        }
     }
 
-    var thirdCard: CatchUpCard? {
-        guard activeOrder.count > 2 else { return nil }
-        return card(for: activeOrder[2])
+    func card(at position: Int = 0, in window: UUID) -> CatchUpCard? {
+        guard let order = decks[window]?.activeOrder, order.indices.contains(position) else { return nil }
+        return card(for: order[position])
+    }
+
+    private mutating func removeFromQueues(_ id: String, advancing window: UUID?) {
+        for key in decks.keys {
+            if key == window {
+                decks[key]?.activeOrder.removeAll { $0 == id }
+            } else if self[key].activeOrder.first != id || (!self[key].isPresented && window != nil) {
+                decks[key]?.removeFromPass(id)
+            }
+        }
+    }
+
+    private mutating func restore(_ id: String, in window: UUID?, undo: Bool = false) {
+        for key in decks.keys {
+            if key == window || window == nil {
+                if !undo && self[key].activeOrder.contains(id) { continue }
+                decks[key]?.activeOrder.removeAll { $0 == id }
+                let wasEmpty = self[key].activeOrder.isEmpty
+                decks[key]?.activeOrder.insert(id, at: 0)
+                if !undo {
+                    let total = self[key].passTotal
+                    decks[key]?.passTotal = wasEmpty ? max(total, 1) : total + 1
+                }
+            } else if card(for: id)?.needsAttentionInBundle == true,
+                      !undoStack.contains(where: { $0.window == key && $0.cardID == id && $0.action?.triageResult == .snoozed }) {
+                decks[key]?.appendIfMissing(id)
+            }
+        }
     }
 
     func card(for id: String) -> CatchUpCard? {
@@ -1033,22 +1107,17 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         return parts.joined(separator: " · ")
     }
 
-    var progressCompletedCount: Int {
-        max(0, passTotal - activeOrder.count)
-    }
-
-    var progressCurrentPosition: Int {
-        guard !activeOrder.isEmpty else { return passTotal }
-        return min(passTotal, progressCompletedCount + 1)
-    }
-
     var activePendingDispatch: CatchUpPendingUndo? {
         undoStack.last { $0.isDecisionGraceWindow }
     }
 
-    func canUndo(at now: Date) -> Bool {
+    func activePendingDispatch(in window: UUID) -> CatchUpPendingUndo? {
+        undoStack.last { $0.window == window && $0.isDecisionGraceWindow }
+    }
+
+    func canUndo(at now: Date, in window: UUID) -> Bool {
         undoStack.contains { entry in
-            guard !entry.dispatched else { return false }
+            guard entry.window == window, !entry.dispatched else { return false }
             if let dispatchAt = entry.dispatchAt, now >= dispatchAt {
                 return false
             }
@@ -1059,16 +1128,29 @@ struct CatchUpDeckEngine: Sendable, Equatable {
     @discardableResult
     mutating func swipeCurrentCard(
         _ direction: CatchUpSwipeDirection,
+        in window: UUID,
         now: Date
     ) -> CatchUpSwipeAction? {
         flushExpiredDispatches(now: now)
-        guard let id = activeOrder.first,
+        guard let id = self[window].activeOrder.first,
               let index = cards.firstIndex(where: { $0.id == id }) else { return nil }
         let current = cards[index]
         guard let action = current.swipeAction(for: direction) else {
             return nil
         }
-        let previousTriage = current.triage
+        if current.triage == .pendingSend {
+            decks[window]?.activeOrder.removeFirst()
+            return action
+        }
+        let previousTriage: CatchUpTriageState
+        if action.triageResult == .snoozed {
+            previousTriage = undoStack.first {
+                $0.cardID == id && $0.window != window && $0.action?.triageResult == .snoozed
+            }?.previousTriage ?? current.triage
+        } else {
+            undoStack.removeAll { $0.cardID == id && $0.window != window && !$0.dispatched }
+            previousTriage = current.triage
+        }
         cards[index].triage = action.triageResult
         if action.triageResult == .acknowledged {
             acknowledgedIDs.insert(id)
@@ -1077,10 +1159,15 @@ struct CatchUpDeckEngine: Sendable, Equatable {
             snoozedIDs.insert(id)
             acknowledgedIDs.remove(id)
         }
-        activeOrder.removeFirst()
+        if cards[index].needsAttentionInBundle {
+            decks[window]?.activeOrder.removeFirst()
+        } else {
+            removeFromQueues(id, advancing: window)
+        }
 
         let dispatchAt = action.isDecisionSubmission ? now.addingTimeInterval(graceInterval) : nil
         let entry = CatchUpPendingUndo(
+            window: window,
             id: "\(id)-\(undoStack.count)-\(Int(now.timeIntervalSince1970 * 1000))",
             cardID: id,
             previousTriage: previousTriage,
@@ -1097,6 +1184,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
     @discardableResult
     mutating func advanceAfterOpinionSent(
         cardID: String,
+        in window: UUID?,
         now: Date
     ) -> Bool {
         flushExpiredDispatches(now: now)
@@ -1112,9 +1200,14 @@ struct CatchUpDeckEngine: Sendable, Equatable {
             baselineAgentReply: cards[index].latestAgentReply,
             idempotencyKey: lastExchange?.idempotencyKey ?? "opinion-\(cardID)"
         )
-        activeOrder.removeAll { $0 == cardID }
+        if let window {
+            removeFromQueues(cardID, advancing: window)
+        } else {
+            for key in decks.keys { decks[key]?.activeOrder.removeAll { $0 == cardID } }
+        }
 
         let entry = CatchUpPendingUndo(
+            window: window,
             id: "opinion-\(cardID)-\(undoStack.count)-\(Int(now.timeIntervalSince1970 * 1000))",
             cardID: cardID,
             previousTriage: previousTriage,
@@ -1170,11 +1263,8 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         acknowledgedIDs.remove(cardID)
         undoStack.removeAll { $0.cardID == cardID && $0.isOpinionAdvance }
 
-        if !activeOrder.isEmpty {
-            if !activeOrder.contains(cardID) {
-                activeOrder.append(cardID)
-                passTotal += 1
-            }
+        for key in decks.keys where !self[key].activeOrder.isEmpty {
+            decks[key]?.appendIfMissing(cardID)
         }
     }
 
@@ -1206,7 +1296,8 @@ struct CatchUpDeckEngine: Sendable, Equatable {
                 preservedText = ""
             }
         }
-        let restoredTriage = undoStack.last(where: { $0.cardID == cardID && $0.isOpinionAdvance })?.previousTriage ?? .unread
+        let advance = undoStack.last { $0.cardID == cardID && $0.isOpinionAdvance }
+        let restoredTriage = advance?.previousTriage ?? .unread
         undoStack.removeAll { $0.cardID == cardID && $0.isOpinionAdvance }
         pendingOpinions.removeValue(forKey: cardID)
 
@@ -1221,15 +1312,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         card.failedDraftText = preservedText
         cards[cardIndex] = card
 
-        if !activeOrder.contains(cardID) {
-            if activeOrder.isEmpty {
-                activeOrder.append(cardID)
-                passTotal = max(passTotal, activeOrder.count)
-            } else {
-                activeOrder.insert(cardID, at: 0)
-                passTotal += 1
-            }
-        }
+        restore(cardID, in: advance?.window)
     }
 
     @discardableResult
@@ -1426,6 +1509,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
     }
 
     mutating func failDispatchedDecision(
+        entryID: String,
         cardID: String,
         exchangeID: String? = nil,
         previousTriage: CatchUpTriageState = .unread,
@@ -1470,28 +1554,20 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         card.failedDraftText = isFreeform ? userText : nil
         cards[cardIndex] = card
 
-        if !activeOrder.contains(cardID) {
-            if activeOrder.isEmpty {
-                activeOrder.append(cardID)
-                passTotal = max(passTotal, activeOrder.count)
-            } else {
-                activeOrder.insert(cardID, at: 0)
-                passTotal += 1
-            }
-        }
+        restore(cardID, in: undoStack.last { $0.id == entryID }?.window)
     }
 
     @discardableResult
-    mutating func undo(now: Date) -> CatchUpCard? {
+    mutating func undo(in window: UUID, now: Date) -> CatchUpCard? {
         flushExpiredDispatches(now: now)
-        guard let targetIndex = undoStack.lastIndex(where: { !$0.dispatched }) else { return nil }
+        guard let targetIndex = undoStack.lastIndex(where: { $0.window == window && !$0.dispatched }) else { return nil }
         return undoEntry(at: targetIndex)
     }
 
     @discardableResult
-    mutating func undo(id: String, now: Date) -> CatchUpCard? {
+    mutating func undo(id: String, in window: UUID, now: Date) -> CatchUpCard? {
         flushExpiredDispatches(now: now)
-        guard let targetIndex = undoStack.firstIndex(where: { $0.id == id && !$0.dispatched }) else {
+        guard let targetIndex = undoStack.firstIndex(where: { $0.id == id && $0.window == window && !$0.dispatched }) else {
             return nil
         }
         return undoEntry(at: targetIndex)
@@ -1500,7 +1576,10 @@ struct CatchUpDeckEngine: Sendable, Equatable {
     private mutating func undoEntry(at targetIndex: Int) -> CatchUpCard? {
         let entry = undoStack.remove(at: targetIndex)
         guard let cardIndex = cards.firstIndex(where: { $0.id == entry.cardID }) else { return nil }
-        if !entry.isOpinionAdvance {
+        let deferredElsewhere = undoStack.contains {
+            $0.cardID == entry.cardID && $0.window != entry.window && $0.action?.triageResult == .snoozed
+        }
+        if !entry.isOpinionAdvance && !deferredElsewhere {
             cards[cardIndex].triage = entry.previousTriage
             if entry.previousTriage == .acknowledged {
                 acknowledgedIDs.insert(entry.cardID)
@@ -1513,8 +1592,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
                 snoozedIDs.remove(entry.cardID)
             }
         }
-        activeOrder.removeAll { $0 == entry.cardID }
-        activeOrder.insert(entry.cardID, at: 0)
+        restore(entry.cardID, in: entry.window, undo: true)
         return cards[cardIndex]
     }
 
@@ -1538,6 +1616,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let cardIndex = cards.firstIndex(where: { $0.id == cardID }) else { return nil }
+        guard cards[cardIndex].triage != .pendingSend, !cards[cardIndex].isDecisionSubmissionInFlight else { return nil }
         if let reusingIdempotencyKey,
            let lastIdx = cards[cardIndex].exchanges.indices.last,
            cards[cardIndex].exchanges[lastIdx].idempotencyKey == reusingIdempotencyKey,
@@ -1644,6 +1723,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
             card.evidence = updatedEvidence
         }
         cards[cardIndex] = card
+        if !card.needsAttentionInBundle { removeFromQueues(cardID, advancing: nil) }
     }
 
     mutating func failInlineReply(
@@ -1726,12 +1806,12 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         card.triage = .answered
         pendingOpinions.removeValue(forKey: cardID)
         snoozedIDs.remove(cardID)
-        activeOrder.removeAll { $0 == cardID }
+        for key in decks.keys { decks[key]?.activeOrder.removeAll { $0 == cardID } }
         cards[cardIndex] = card
     }
 
     mutating func mergeIncomingCards(_ incoming: [CatchUpCard], removeAbsent: Bool = false) {
-        let wasActiveEmpty = activeOrder.isEmpty
+        let empty = Set(decks.keys.filter { self[$0].activeOrder.isEmpty })
         for item in incoming {
             if suppressedDecisionIDs.contains(item.id) && item.status == .needsReply {
                 if !cards.contains(where: { $0.id == item.id }) {
@@ -1784,7 +1864,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
                     }
                     snoozedIDs.remove(merged.id)
                     pendingOpinions.removeValue(forKey: merged.id)
-                    activeOrder.removeAll { $0 == merged.id }
+                    for key in decks.keys { decks[key]?.activeOrder.removeAll { $0 == merged.id } }
                     cards[existingIndex] = merged
                 } else if existing.triage == .awaitingAgentReply {
                     let baseline = pendingOpinions[merged.id]?.baselineAgentReply ?? existing.latestAgentReply
@@ -1868,9 +1948,10 @@ struct CatchUpDeckEngine: Sendable, Equatable {
                     card.triage = .snoozed
                 }
                 cards.append(card)
-                if !wasActiveEmpty && card.needsAttentionInBundle && !activeOrder.contains(card.id) {
-                    activeOrder.append(card.id)
-                    passTotal += 1
+                if card.needsAttentionInBundle {
+                    for key in decks.keys where !empty.contains(key) {
+                        decks[key]?.appendIfMissing(card.id)
+                    }
                 }
             }
         }
@@ -1885,20 +1966,16 @@ struct CatchUpDeckEngine: Sendable, Equatable {
             )
             if !removableIDs.isEmpty {
                 cards.removeAll { removableIDs.contains($0.id) }
-                activeOrder.removeAll { removableIDs.contains($0) }
+                for key in decks.keys { decks[key]?.activeOrder.removeAll { removableIDs.contains($0) } }
             }
         }
-        if wasActiveEmpty {
-            let queue = Self.orderedQueueIDs(from: cards)
-            activeOrder = queue
-            passTotal = queue.count
-        }
+        for key in empty { reopenRemaining(in: key) }
     }
 
-    mutating func reopenRemaining() {
+    mutating func reopenRemaining(in window: UUID) {
         let remaining = Self.orderedQueueIDs(from: cards)
-        activeOrder = remaining
-        passTotal = remaining.count
+        decks[window]?.activeOrder = remaining
+        decks[window]?.passTotal = remaining.count
     }
 
     mutating func markAllSettledForCallSingleCardCheck(cardID: String, status: AgentTaskStatus, failureReason: String? = nil) {

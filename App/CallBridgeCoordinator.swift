@@ -117,10 +117,6 @@ extension CallRuntime {
         }
     }
 
-    func requestOpenCallAISelector() {
-        incrementCallAISelectorNonce()
-    }
-
     func updateCallAISelection(_ next: CallAISelection) {
         setCallAISelection(next)
         CallAISelectionStore.save(next, to: defaults)
@@ -195,7 +191,6 @@ extension CallRuntime {
                 pcEffort: CallPCModelPreset.sonnetLow.effort
             ))
         }
-        requestOpenCallAISelector()
     }
     #endif
 

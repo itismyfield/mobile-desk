@@ -64,7 +64,6 @@ final class CatchUpStore {
     }
 
     var engine: CatchUpDeckEngine
-    var isDeckPresented: Bool
     var now: Date
     var ownerSessionReady: Bool = true
     var isRefreshingFromBridge: Bool = false
@@ -74,14 +73,11 @@ final class CatchUpStore {
     var draftsByCardID: [String: String] = [:]
     var syntheticDragOffset: CGSize = .zero
     var syntheticFingerY: CGFloat = 0.5
-    var syntheticSlideAsideOffset: CGSize = .zero
     var syntheticDragDirectionOverride: CatchUpSwipeDirection?
     var activeDemoChoreography: CatchUpDemoChoreography?
     var demoVoiceCardID: String?
     var demoVoiceListening: Bool = false
     var demoVoiceDraft: String = ""
-    var blockedSwipeNotice: String?
-    var shakeTrigger: Int = 0
     var reduceMotion: Bool = false
     var simulateNextReplyFailure: Bool = false
     var simulateNextReplyUncertainDelivery: Bool = false
@@ -93,8 +89,9 @@ final class CatchUpStore {
 
     @ObservationIgnored private var graceTask: Task<Void, Never>?
     @ObservationIgnored private var replyTasks: [String: CardReplyTaskEntry] = [:]
+    @ObservationIgnored var tourWindow = CatchUpDeckEngine.initialWindow
     @ObservationIgnored var tourTask: Task<Void, Never>?
-    @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    @ObservationIgnored private var noticeTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored var demoContinuation: CheckedContinuation<Void, Never>?
 
@@ -116,54 +113,49 @@ final class CatchUpStore {
         switch demoMode {
         case .empty:
             self.engine = CatchUpDeckEngine(cards: [])
-            self.isDeckPresented = false
         case .bundle:
             self.engine = CatchUpDeckEngine(cards: CatchUpSampleData.defaultDeck())
-            self.isDeckPresented = false
         case .done:
             self.engine = CatchUpDeckEngine(cards: CatchUpSampleData.defaultDeck())
-            self.isDeckPresented = true
+            self.engine[CatchUpDeckEngine.initialWindow].isPresented = true
         case .skipped:
             self.engine = CatchUpDeckEngine(cards: [
                 CatchUpSampleData.skippedCard(),
                 CatchUpSampleData.doneCard()
             ])
-            self.isDeckPresented = true
+            self.engine[CatchUpDeckEngine.initialWindow].isPresented = true
         case .needsReply:
             self.engine = CatchUpDeckEngine(cards: [
                 CatchUpSampleData.twoOptionReplyCard(),
                 CatchUpSampleData.threeOptionReplyCard(),
                 CatchUpSampleData.doneCard()
             ])
-            self.isDeckPresented = true
+            self.engine[CatchUpDeckEngine.initialWindow].isPresented = true
         case .swiping:
             self.engine = CatchUpDeckEngine(cards: [
                 CatchUpSampleData.twoOptionReplyCard(),
                 CatchUpSampleData.threeOptionReplyCard(),
                 CatchUpSampleData.doneCard()
             ])
-            self.isDeckPresented = true
+            self.engine[CatchUpDeckEngine.initialWindow].isPresented = true
             self.syntheticDragOffset = CGSize(width: 86, height: 4)
             self.syntheticFingerY = 0.58
         case .afterReply:
             self.engine = CatchUpSampleData.afterReplyDemoEngine()
-            self.isDeckPresented = true
+            self.engine[CatchUpDeckEngine.initialWindow].isPresented = true
         case .summary:
             self.engine = CatchUpSampleData.summaryDemoEngine(now: currentNow)
-            self.isDeckPresented = true
+            self.engine[CatchUpDeckEngine.initialWindow].isPresented = true
         case .motionTour:
             self.engine = CatchUpDeckEngine(cards: CatchUpSampleData.defaultDeck())
-            self.isDeckPresented = false
         case .motionTourV2, .motionTourV3:
             self.engine = CatchUpDeckEngine(cards: CatchUpSampleData.defaultDeck())
-            self.isDeckPresented = true
+            self.engine[CatchUpDeckEngine.initialWindow].isPresented = true
         case .none:
             self.engine = CatchUpDeckEngine(cards: [], triageSnapshot: triageStore.load())
-            self.isDeckPresented = false
         }
         #else
         self.engine = CatchUpDeckEngine(cards: [], triageSnapshot: triageStore.load())
-        self.isDeckPresented = false
         #endif
     }
 
@@ -179,12 +171,11 @@ final class CatchUpStore {
         engine.showsBundleBanner || loadErrorMessage != nil || !partialErrors.isEmpty
     }
 
-    var canUndo: Bool {
-        engine.canUndo(at: now)
-    }
-
-    var activePendingDispatch: CatchUpPendingUndo? {
-        engine.activePendingDispatch
+    func register(_ window: UUID, keeping windows: Set<UUID>) {
+        engine.register(window, keeping: windows)
+        for key in noticeTasks.keys where !windows.contains(key) {
+            noticeTasks.removeValue(forKey: key)?.cancel()
+        }
     }
 
     func draftText(for cardID: String) -> String {
@@ -245,8 +236,11 @@ final class CatchUpStore {
         loadErrorMessage = nil
         partialErrors = []
         ownerSessionReady = false
-        isDeckPresented = false
+        for task in noticeTasks.values { task.cancel() }
+        noticeTasks.removeAll()
+        let windows = Set(engine.decks.keys)
         engine = CatchUpDeckEngine(cards: [], triageSnapshot: triageStore.load())
+        for window in windows { engine.register(window, keeping: windows) }
     }
 
     func refreshFromBridge() async {
@@ -316,41 +310,41 @@ final class CatchUpStore {
         Dictionary(uniqueKeysWithValues: agents.map { ($0.id, $0.title(locale)) })
     }
 
-    func openDeck(reduceMotion: Bool = false) {
+    func openDeck(in window: UUID, reduceMotion: Bool = false) {
         self.reduceMotion = reduceMotion
         now = Date()
         flushAndDispatchExpired(now: now)
-        if engine.activeOrder.isEmpty && engine.unseenCount > 0 {
-            engine.reopenRemaining()
+        if engine[window].activeOrder.isEmpty && engine.unseenCount > 0 {
+            engine.reopenRemaining(in: window)
         }
         haptics.deckOpened()
         applyAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-            isDeckPresented = true
+            engine[window].isPresented = true
         }
     }
 
-    func closeDeck(reduceMotion: Bool = false) {
+    func closeDeck(in window: UUID, reduceMotion: Bool = false) {
         self.reduceMotion = reduceMotion
         now = Date()
         flushAndDispatchExpired(now: now)
         applyAnimation(AppMotion.resolve(AppMotion.dismiss, reduceMotion: reduceMotion)) {
-            isDeckPresented = false
+            engine[window].isPresented = false
         }
     }
 
-    func reopenRemaining() {
+    func reopenRemaining(in window: UUID) {
         now = Date()
         flushAndDispatchExpired(now: now)
-        engine.reopenRemaining()
+        engine.reopenRemaining(in: window)
         haptics.deckOpened()
     }
 
     @discardableResult
-    func commitSwipe(_ direction: CatchUpSwipeDirection, playCommitHaptic: Bool = true) -> Bool {
+    func commitSwipe(_ direction: CatchUpSwipeDirection, in window: UUID, playCommitHaptic: Bool = true) -> Bool {
         now = Date()
         flushAndDispatchExpired(now: now)
-        guard let action = engine.swipeCurrentCard(direction, now: now) else {
-            notifyBlockedSwipe()
+        guard let action = engine.swipeCurrentCard(direction, in: window, now: now) else {
+            notifyBlockedSwipe(in: window)
             return false
         }
         if playCommitHaptic {
@@ -369,10 +363,10 @@ final class CatchUpStore {
         flushAndDispatchExpired(now: .distantFuture)
     }
 
-    func undoLastSwipe() {
+    func undoLastSwipe(in window: UUID) {
         now = Date()
         flushAndDispatchExpired(now: now)
-        guard engine.undo(now: now) != nil else {
+        guard engine.undo(in: window, now: now) != nil else {
             haptics.swipeBlocked()
             return
         }
@@ -384,10 +378,10 @@ final class CatchUpStore {
         }
     }
 
-    func undoPending(id: String) {
+    func undoPending(id: String, in window: UUID) {
         now = Date()
         flushAndDispatchExpired(now: now)
-        guard engine.undo(id: id, now: now) != nil else {
+        guard engine.undo(id: id, in: window, now: now) != nil else {
             haptics.swipeBlocked()
             return
         }
@@ -419,19 +413,19 @@ final class CatchUpStore {
         haptics.gestureModeChanged()
     }
 
-    func notifyBlockedSwipe() {
+    func notifyBlockedSwipe(in window: UUID) {
         haptics.swipeBlocked()
-        shakeTrigger += 1
-        blockedSwipeNotice = AppStrings.text(
+        engine[window].shakeTrigger += 1
+        engine[window].blockedSwipeNotice = AppStrings.text(
             "catchUpBlockedSwipeNotice",
             defaultValue: "추천이 없는 질문은 카드 안 버튼으로 고르세요."
         )
-        noticeTask?.cancel()
-        noticeTask = Task {
+        noticeTasks[window]?.cancel()
+        noticeTasks[window] = Task {
             try? await Task.sleep(nanoseconds: 2_400_000_000)
             guard !Task.isCancelled else { return }
             applyAnimation(AppMotion.reducedFade) {
-                blockedSwipeNotice = nil
+                engine[window].blockedSwipeNotice = nil
             }
         }
     }
@@ -505,6 +499,7 @@ final class CatchUpStore {
 
     func submitFreeformReply(
         cardID: String,
+        in window: UUID? = nil,
         text: String,
         reusingIdempotencyKey: String? = nil,
         checkBeforeRetry: Bool = false,
@@ -533,6 +528,7 @@ final class CatchUpStore {
         if demoMode != nil {
             #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST || CATCHUP_CARD_CHECK
             runDemoFreeformReply(
+                in: window,
                 cardID: cardID,
                 exchangeID: exchangeID,
                 text: trimmed,
@@ -584,26 +580,8 @@ final class CatchUpStore {
                     )
                     guard !Task.isCancelled else { return }
 
-                    if self.isDeckPresented && self.engine.currentCard?.id == cardID {
-                        self.applyAnimation(AppMotion.resolve(AppMotion.dismiss(duration: 0.24), reduceMotion: useReduceMotion)) {
-                            self.syntheticSlideAsideOffset = CGSize(width: -520, height: -18)
-                        }
-                        try? await Task.sleep(nanoseconds: 250_000_000)
-                        guard !Task.isCancelled else { return }
-                    }
-
-                    self.now = Date()
-                    self.flushAndDispatchExpired(now: self.now)
-                    self.withoutAnimation {
-                        if let cardIdx = self.engine.cards.firstIndex(where: { $0.id == cardID }),
-                           let exIdx = self.engine.cards[cardIdx].exchanges.firstIndex(where: { $0.id == exchangeID }) {
-                            self.engine.cards[cardIdx].exchanges[exIdx].isSending = false
-                            self.engine.cards[cardIdx].exchanges[exIdx].failureReason = nil
-                            self.engine.cards[cardIdx].exchanges[exIdx].uncertainDelivery = false
-                        }
-                        _ = self.engine.advanceAfterOpinionSent(cardID: cardID, now: self.now)
-                        self.syntheticSlideAsideOffset = .zero
-                    }
+                    await self.advanceOpinion(cardID: cardID, exchangeID: exchangeID, in: window, reduceMotion: useReduceMotion)
+                    guard !Task.isCancelled else { return }
                     self.haptics.replySent()
                     self.persistTriageState()
                 } else {
@@ -640,7 +618,30 @@ final class CatchUpStore {
         }
     }
 
-    func retryFailedReply(cardID: String, reduceMotion: Bool? = nil) {
+    private func advanceOpinion(cardID: String, exchangeID: String, in window: UUID?, reduceMotion: Bool) async {
+        let sliding = engine.decks.keys.filter { id in
+            (window == nil || window == id) && engine[id].isPresented && engine[id].activeOrder.first == cardID
+        }
+        if !sliding.isEmpty {
+            applyAnimation(AppMotion.resolve(AppMotion.dismiss(duration: 0.24), reduceMotion: reduceMotion)) {
+                for id in sliding { engine[id].slideAsideOffset = CGSize(width: -520, height: -18) }
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        now = Date()
+        flushAndDispatchExpired(now: now)
+        withoutAnimation {
+            for id in sliding where engine.decks[id] != nil { engine[id].slideAsideOffset = .zero }
+            guard !Task.isCancelled, let card = engine.cards.firstIndex(where: { $0.id == cardID }),
+                  let exchange = engine.cards[card].exchanges.firstIndex(where: { $0.id == exchangeID }) else { return }
+            engine.cards[card].exchanges[exchange].isSending = false
+            engine.cards[card].exchanges[exchange].failureReason = nil
+            engine.cards[card].exchanges[exchange].uncertainDelivery = false
+            engine.advanceAfterOpinionSent(cardID: cardID, in: window, now: now)
+        }
+    }
+
+    func retryFailedReply(cardID: String, in window: UUID, reduceMotion: Bool? = nil) {
         guard let card = engine.card(for: cardID),
               case .failed(let text, _) = card.replyPhase else { return }
         let lastExchange = card.exchanges.last
@@ -679,6 +680,7 @@ final class CatchUpStore {
             case .freeformReply(let opinionText):
                 submitFreeformReply(
                     cardID: cardID,
+                    in: window,
                     text: opinionText,
                     reusingIdempotencyKey: existingKey,
                     checkBeforeRetry: wasUncertain,
@@ -713,6 +715,7 @@ final class CatchUpStore {
         if lastExchange?.keepsDecisionOpen == true {
             submitFreeformReply(
                 cardID: cardID,
+                in: window,
                 text: text,
                 reusingIdempotencyKey: existingKey,
                 checkBeforeRetry: wasUncertain,
@@ -1043,6 +1046,7 @@ final class CatchUpStore {
                 let info = Self.failureInfo(for: error, card: card)
                 self.applyAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: self.reduceMotion)) {
                     self.engine.failDispatchedDecision(
+                        entryID: item.entryID,
                         cardID: item.cardID,
                         exchangeID: item.exchangeID,
                         previousTriage: item.previousTriage,
@@ -1145,6 +1149,7 @@ final class CatchUpStore {
     }
 
     private func runDemoFreeformReply(
+        in window: UUID?,
         cardID: String,
         exchangeID: String,
         text: String,
@@ -1160,20 +1165,7 @@ final class CatchUpStore {
             try? await Task.sleep(nanoseconds: 340_000_000)
             guard !Task.isCancelled else { return }
 
-            if self.engine.currentCard?.id == cardID {
-                self.applyAnimation(AppMotion.resolve(AppMotion.dismiss(duration: 0.24), reduceMotion: useReduceMotion)) {
-                    self.syntheticSlideAsideOffset = CGSize(width: -520, height: -18)
-                }
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                guard !Task.isCancelled else { return }
-            }
-
-            self.now = Date()
-            self.flushAndDispatchExpired(now: self.now)
-            self.withoutAnimation {
-                _ = self.engine.advanceAfterOpinionSent(cardID: cardID, now: self.now)
-                self.syntheticSlideAsideOffset = .zero
-            }
+            await self.advanceOpinion(cardID: cardID, exchangeID: exchangeID, in: window, reduceMotion: useReduceMotion)
 
             try? await Task.sleep(nanoseconds: 1_250_000_000)
             guard !Task.isCancelled else { return }

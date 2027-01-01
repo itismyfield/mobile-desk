@@ -1,5 +1,6 @@
 import AVFAudio
 import BackgroundTasks
+import Combine
 #if canImport(NetworkExtension)
 import NetworkExtension
 #endif
@@ -117,7 +118,7 @@ private struct SharedDataSync: ViewModifier {
     let inbox: SharedHandoffInbox
     let catchUpStore: CatchUpStore
     let client: BridgeClient
-    let router: ChatNavigationRouter
+    let windows: DeskWindows
     let locale: Locale
     @Environment(\.scenePhase) private var phase
 
@@ -189,13 +190,44 @@ private struct SharedDataSync: ViewModifier {
         if ProcessInfo.processInfo.arguments.contains("-chat-demo") { return }
         #endif
         guard phase == .active else { return }
-        Task { await inbox.consume(client: client, router: router) }
+        Task { await windows.consume(inbox, client: client) }
     }
 }
 
 @MainActor
 @Observable
-private final class CallLifecycle {
+final class CallLifecycle {
+    let runtime: CallRuntime
+    @ObservationIgnored private var observers = Set<AnyCancellable>()
+
+    init(runtime: CallRuntime, center: NotificationCenter = .default) {
+        self.runtime = runtime
+        center.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak runtime] notification in
+                guard let runtime, let id = runtime.connectionID else { return }
+                let began = notification.beganAudioInterruption
+                Task.immediate {
+                    if began { await runtime.interrupted(connectionID: id, routeLost: false) }
+                    else { await runtime.resumeBridgeAudio() }
+                }
+            }.store(in: &observers)
+        center.publisher(for: AVAudioSession.routeChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak runtime] notification in
+                guard notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
+                      let runtime, let id = runtime.connectionID else { return }
+                Task.immediate { await runtime.interrupted(connectionID: id, routeLost: true) }
+            }.store(in: &observers)
+        for (name, available) in [(UIApplication.protectedDataWillBecomeUnavailableNotification, false),
+                                  (UIApplication.protectedDataDidBecomeAvailableNotification, true)] {
+            center.publisher(for: name)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.update(protectedDataAvailable: available) }
+                .store(in: &observers)
+        }
+    }
+
     private var foreground = false
     private var unlocked = false
     private var pending = 0
@@ -203,7 +235,7 @@ private final class CallLifecycle {
 
     var canInteract: Bool { foreground && unlocked && pending == 0 }
 
-    func update(_ runtime: CallRuntime, active: Bool? = nil, protectedDataAvailable: Bool? = nil) {
+    func update(active: Bool? = nil, protectedDataAvailable: Bool? = nil) {
         let nextForeground = active ?? foreground
         let nextUnlocked = protectedDataAvailable ?? unlocked
         let phaseChanged = foreground != nextForeground
@@ -213,7 +245,7 @@ private final class CallLifecycle {
         unlocked = nextUnlocked
         let previous = pending == 0 ? nil : tail
         pending += 1
-        tail = Task.immediate {
+        tail = Task.immediate { [runtime] in
             await previous?.value
             if phaseChanged {
                 if nextForeground { runtime.enteredForeground() }
@@ -226,10 +258,6 @@ private final class CallLifecycle {
             self.pending -= 1
         }
     }
-}
-
-private enum DeskTab {
-    case chat, call, automations, skills, settings
 }
 
 #if os(iOS) && canImport(UIKit)
@@ -305,14 +333,12 @@ struct MobileDesk: App {
     @UIApplicationDelegateAdaptor(MobileDeskAppDelegate.self) private var appDelegate
     #endif
     @Environment(\.scenePhase) private var phase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("language") private var language = "auto"
-    @State private var selectedTab: DeskTab
-    @State private var showingEnrollmentSheet = false
-    @State private var callRuntime: CallRuntime
-    @State private var callLifecycle = CallLifecycle()
-    @State private var catchUpStore = CatchUpStore()
-    @State private var chatNavigationRouter = ChatNavigationRouter()
+    @State private var callLifecycle: CallLifecycle
+    @State private var windows = DeskWindows(catchUp: CatchUpStore())
+    @State private var deviceTask: Task<Void, Never>?
+    private var callRuntime: CallRuntime { callLifecycle.runtime }
+    private var catchUpStore: CatchUpStore { windows.catchUp }
     @State private var conversations = Conversations(
         client: .shared, isDemo: Chat.isDemo,
         inbox: CardInbox { await CrateDeviceSession.configured?.send($0) ?? .unsent }
@@ -334,51 +360,15 @@ struct MobileDesk: App {
         }
         if let demo = CallAISelectorDemoMode.fromProcessArguments() {
             runtime.applyModelSheetDemo(demo)
-            _selectedTab = State(initialValue: .call)
         } else if let taskDemo = CallTaskStatusController.demoState() {
             runtime.taskStatus.applyDemoCard(taskDemo)
-            _selectedTab = State(initialValue: .call)
-        } else {
-            _selectedTab = State(initialValue: AutomationsDemoMode.current() == nil ? .chat : .automations)
         }
-        #else
-        _selectedTab = State(initialValue: AutomationsDemoMode.current() == nil ? .chat : .automations)
         #endif
-        _callRuntime = State(initialValue: runtime)
+        _callLifecycle = State(initialValue: CallLifecycle(runtime: runtime))
     }
 
     private var resolvedLocale: Locale {
         language == "auto" ? .autoupdatingCurrent : Locale(identifier: language)
-    }
-
-    private func openWidgetLink(_ url: URL) {
-        switch SharedWidgetLink(url: url) {
-        case .catchUp:
-            selectedTab = .chat
-            catchUpStore.openDeck(reduceMotion: reduceMotion)
-        case .agent(let id, let channelID):
-            chatNavigationRouter.open(agentID: id, channelID: channelID)
-        case nil:
-            break
-        }
-    }
-
-    private func handlePendingSetupIfReady() {
-        guard callLifecycle.canInteract,
-              let destination = callRuntime.consumePendingSetupDestination() else { return }
-        switch destination {
-        case .signIn:
-            selectedTab = .call
-        case .microphone:
-            selectedTab = .call
-            Task { await callRuntime.promptMicrophoneSetupIfNeeded() }
-        case .enrollment:
-            selectedTab = .settings
-            showingEnrollmentSheet = true
-        case .callAISelector:
-            selectedTab = .call
-            callRuntime.requestOpenCallAISelector()
-        }
     }
 
     var body: some Scene {
@@ -393,23 +383,82 @@ struct MobileDesk: App {
             desk
             #endif
         }
+        .onChange(of: phase, initial: true) {
+            callLifecycle.update(
+                active: phase == .active,
+                protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable
+            )
+            if phase == .active {
+                Task {
+                    let proxyStatus = await TunnelProxyProvisioner.syncIfReady()
+                    #if os(iOS)
+                    if proxyStatus?.authorizedMacIPs.isEmpty == false || proxyStatus?.pendingClaimIPs.isEmpty == false {
+                        await callRuntime.requestNotificationPermissionIfNeeded()
+                    }
+                    #endif
+                }
+                Task {
+                    await catchUpStore.refreshFromBridge()
+                }
+                Task.detached(priority: .utility) {
+                    _ = await DeviceImageCache.shared.proactiveRefreshIfNeeded()
+                }
+            } else if phase == .background {
+                catchUpStore.flushPendingDispatchesNow()
+            }
+        }
+        .onChange(of: callLifecycle.canInteract) {
+            guard callLifecycle.canInteract else { return }
+            windows.handleSetupIfReady(callLifecycle)
+            Task { await callRuntime.resumePendingScreenShareIfReady() }
+        }
+        .onChange(of: callRuntime.pendingSetupDestination) {
+            windows.handleSetupIfReady(callLifecycle)
+        }
+        .onChange(of: phase == .active ? CrateDeviceSession.configured?.revision : nil, initial: true) {
+            deviceTask?.cancel()
+            deviceTask = nil
+            if phase == .active, let session = CrateDeviceSession.configured {
+                deviceTask = Task { await session.run() }
+            }
+        }
         .backgroundTask(.appRefresh(SharedHandoffInbox.refreshTaskID)) {
             await sharedInbox.refresh(catchUp: catchUpStore, client: bridgeClient, locale: resolvedLocale)
         }
     }
 
     private var desk: some View {
+        DeskWindow(windows: windows, callLifecycle: callLifecycle, conversations: conversations,
+                   sharedInbox: sharedInbox, language: $language, resolvedLocale: resolvedLocale)
+    }
+}
+
+struct DeskWindow: View {
+    let windows: DeskWindows
+    let callLifecycle: CallLifecycle
+    let conversations: Conversations
+    let sharedInbox: SharedHandoffInbox
+    @Binding var language: String
+    let resolvedLocale: Locale
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var window = DeskWindowState()
+    private var callRuntime: CallRuntime { callLifecycle.runtime }
+    private var catchUpStore: CatchUpStore { windows.catchUp }
+    private let bridgeClient: BridgeClient = .shared
+
+    var body: some View {
         Group {
             ZStack {
-                TabView(selection: $selectedTab) {
+                TabView(selection: $window.tab) {
                     Chat(
                         conversations: conversations,
                         catchUpStore: catchUpStore,
-                        navigationRouter: chatNavigationRouter
+                        navigationRouter: window.router
                     )
                         .tabItem { Label("chat", systemImage: "bubble.left.and.bubble.right") }
                         .tag(DeskTab.chat)
-                    CallView(runtime: callRuntime, canInteract: {
+                    CallView(showingCallAISelector: $window.showsCallAISelector, runtime: callRuntime, canInteract: {
                         callLifecycle.canInteract
                     })
                     .tabItem { Label("callTab", systemImage: "phone") }
@@ -434,7 +483,7 @@ struct MobileDesk: App {
                         .tag(DeskTab.settings)
                 }
 
-                if catchUpStore.isDeckPresented {
+                if catchUpStore.engine[window.id].isPresented {
                     CatchUpDeckOverlay(store: catchUpStore)
                         .zIndex(10)
                         .transition(
@@ -450,11 +499,7 @@ struct MobileDesk: App {
                         )
                 }
             }
-            .environment(chatNavigationRouter)
-            .task(id: phase == .active ? CrateDeviceSession.configured?.revision : nil) {
-                guard phase == .active else { return }
-                await CrateDeviceSession.configured?.run()
-            }
+            .environment(window)
             #if os(iOS) && canImport(NetworkExtension)
             .task(id: phase == .active) {
                 guard phase == .active, CrateDeviceSession.configured != nil else { return }
@@ -481,27 +526,16 @@ struct MobileDesk: App {
                 }
             }
             #endif
-            .onChange(of: chatNavigationRouter.pendingTarget) { _, target in
-                guard target != nil else { return }
-                selectedTab = .chat
-                if catchUpStore.isDeckPresented {
-                    catchUpStore.closeDeck(reduceMotion: reduceMotion)
-                }
+            .onChange(of: phase) {
+                if phase == .active { windows.activate(window) }
             }
             .onAppear {
-                #if os(iOS)
-                callRuntime.notifications.setRouteHandler { route in
-                    switch route {
-                    case .chat(let agentID, let channelID):
-                        chatNavigationRouter.open(agentID: agentID, channelID: channelID)
-                    case .catchUp:
-                        catchUpStore.openDeck(reduceMotion: reduceMotion)
-                    }
-                }
-                #endif
                 catchUpStore.reduceMotion = reduceMotion
+                windows.register(window, notifications: callRuntime.notifications)
+                if phase == .active { windows.activate(window) }
+                windows.handleSetupIfReady(callLifecycle)
                 #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
-                catchUpStore.startMotionTourIfNeeded()
+                catchUpStore.startMotionTourIfNeeded(in: window.id)
                 #endif
                 #if DEBUG && canImport(UIKit)
                 let args = ProcessInfo.processInfo.arguments
@@ -519,76 +553,23 @@ struct MobileDesk: App {
             .onChange(of: reduceMotion) { _, newValue in
                 catchUpStore.reduceMotion = newValue
             }
-            .onChange(of: callRuntime.pendingSetupDestination) { _, _ in
-                handlePendingSetupIfReady()
-            }
-            .onChange(of: callLifecycle.canInteract) { _, ready in
-                guard ready else { return }
-                handlePendingSetupIfReady()
-                Task {
-                    await callRuntime.resumePendingScreenShareIfReady()
-                }
-            }
-            .sheet(isPresented: $showingEnrollmentSheet) {
+            .sheet(isPresented: $window.showsEnrollment) {
                 ControlEnrollmentView(embedded: false)
             }
             .sheet(item: Binding(get: { callRuntime.ownerConsent }, set: { _ in })) { request in
                 ControlConsentSheet(runtime: callRuntime, request: request, canInteract: { callLifecycle.canInteract })
                     .interactiveDismissDisabled()
             }
-            .onOpenURL(perform: openWidgetLink)
+            .onOpenURL { window.open($0, catchUp: catchUpStore) }
             .modifier(SharedDataSync(
                 inbox: sharedInbox,
                 catchUpStore: catchUpStore,
                 client: bridgeClient,
-                router: chatNavigationRouter,
+                windows: windows,
                 locale: resolvedLocale
             ))
             .environment(\.locale, resolvedLocale)
-            .onChange(of: phase, initial: true) {
-                callLifecycle.update(
-                    callRuntime, active: phase == .active,
-                    protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable
-                )
-                if phase == .active {
-                    Task {
-                        let proxyStatus = await TunnelProxyProvisioner.syncIfReady()
-                        #if os(iOS)
-                        if proxyStatus?.authorizedMacIPs.isEmpty == false || proxyStatus?.pendingClaimIPs.isEmpty == false {
-                            await callRuntime.requestNotificationPermissionIfNeeded()
-                        }
-                        #endif
-                    }
-                    Task {
-                        await catchUpStore.refreshFromBridge()
-                    }
-                    Task.detached(priority: .utility) {
-                        _ = await DeviceImageCache.shared.proactiveRefreshIfNeeded()
-                    }
-                } else if phase == .background {
-                    catchUpStore.flushPendingDispatchesNow()
-                }
-            }
             .observeVPNStatusForProxy()
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
-                guard let id = callRuntime.connectionID else { return }
-                let began = notification.beganAudioInterruption
-                Task {
-                    if began { await callRuntime.interrupted(connectionID: id, routeLost: false) }
-                    else { await callRuntime.resumeBridgeAudio() }
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { notification in
-                guard notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
-                      let id = callRuntime.connectionID else { return }
-                Task { await callRuntime.interrupted(connectionID: id, routeLost: true) }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
-                callLifecycle.update(callRuntime, protectedDataAvailable: false)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
-                callLifecycle.update(callRuntime, protectedDataAvailable: true)
-            }
         }
     }
 }

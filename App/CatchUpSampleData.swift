@@ -428,10 +428,10 @@ enum CatchUpSampleData {
 
     static func summaryDemoEngine(now: Date = Date()) -> CatchUpDeckEngine {
         var engine = CatchUpDeckEngine(cards: defaultDeck())
-        _ = engine.swipeCurrentCard(.up, now: now)
-        _ = engine.swipeCurrentCard(.right, now: now)
-        _ = engine.swipeCurrentCard(.right, now: now)
-        _ = engine.swipeCurrentCard(.left, now: now)
+        _ = engine.swipeCurrentCard(.up, in: CatchUpDeckEngine.initialWindow, now: now)
+        _ = engine.swipeCurrentCard(.right, in: CatchUpDeckEngine.initialWindow, now: now)
+        _ = engine.swipeCurrentCard(.right, in: CatchUpDeckEngine.initialWindow, now: now)
+        _ = engine.swipeCurrentCard(.left, in: CatchUpDeckEngine.initialWindow, now: now)
         let expired = engine.flushExpiredDispatches(now: now.addingTimeInterval(4.0))
         for item in expired {
             engine.confirmDispatchedDecision(
@@ -467,8 +467,7 @@ enum CatchUpSampleData {
             return copy
         }
         var engine = CatchUpDeckEngine(cards: [card, threeOptionReplyCard()])
-        engine.activeOrder = [card.id, threeOptionReplyCard().id]
-        engine.passTotal = 2
+        engine[CatchUpDeckEngine.initialWindow] = CatchUpDeck([card.id, threeOptionReplyCard().id])
         return engine
     }
 
@@ -512,8 +511,9 @@ enum CatchUpSampleData {
 }
 
 extension CatchUpStore {
-    func startMotionTourIfNeeded() {
+    func startMotionTourIfNeeded(in window: UUID) {
         guard tourTask == nil else { return }
+        tourWindow = window
         switch demoMode {
         case .motionTour: tourTask = Task { await tourWholeDeck() }
         case .motionTourV2: tourTask = Task { await tourVoiceOpinion() }
@@ -524,9 +524,9 @@ extension CatchUpStore {
 
     private func tourWholeDeck() async {
         guard await pause(0.9) else { return }
-        openDeck(reduceMotion: reduceMotion)
+        openDeck(in: tourWindow, reduceMotion: reduceMotion)
         guard await pause(1.1) else { return }
-        if let first = engine.currentCard, let option = first.question?.primaryRecommendedOption {
+        if let first = engine.card(in: tourWindow), let option = first.question?.primaryRecommendedOption {
             applyAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion)) {
                 submitChoice(cardID: first.id, option: option)
             }
@@ -537,10 +537,10 @@ extension CatchUpStore {
         await swipe(.left, fingerY: 0.42)
         guard await pause(0.9) else { return }
         applyAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-            undoLastSwipe()
+            undoLastSwipe(in: tourWindow)
         }
         guard await pause(0.95) else { return }
-        closeDeck(reduceMotion: reduceMotion)
+        closeDeck(in: tourWindow, reduceMotion: reduceMotion)
     }
 
     private func tourVoiceOpinion() async {
@@ -551,7 +551,7 @@ extension CatchUpStore {
         guard await pause(0.75) else { return }
         await runDemoChoreography(kind: .pullBack(peakFraction: -0.18, fingerY: 0.50))
         guard await pause(0.5) else { return }
-        if let card = engine.currentCard {
+        if let card = engine.card(in: tourWindow) {
             await dictateOpinion(cardID: card.id, partials: CatchUpSampleData.demoVoicePartials())
         }
         guard await pause(2) else { return }
@@ -599,7 +599,7 @@ extension CatchUpStore {
     }
 
     private func runDemoChoreography(kind: CatchUpDemoChoreography.Kind) async {
-        guard let cardID = engine.currentCard?.id else { return }
+        guard let cardID = engine.card(in: tourWindow)?.id else { return }
         let run = CatchUpDemoChoreography(
             id: UUID(),
             cardID: cardID,
@@ -631,7 +631,7 @@ extension CatchUpStore {
             demoVoiceListening = false
             demoVoiceDraft = ""
             demoVoiceCardID = nil
-            submitFreeformReply(cardID: cardID, text: partials.last ?? "")
+            submitFreeformReply(cardID: cardID, in: tourWindow, text: partials.last ?? "")
         }
     }
 }

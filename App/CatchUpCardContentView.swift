@@ -31,7 +31,7 @@ struct CatchUpCardContentView: View {
 
     private var sending: Bool {
         if case .sending = card.replyPhase { return true }
-        return card.isDecisionSubmissionInFlight || card.exchanges.contains(where: \.isSending)
+        return card.triage == .pendingSend || card.exchanges.contains(where: \.isSending)
     }
 
     private func clean(_ value: String?) -> String? {

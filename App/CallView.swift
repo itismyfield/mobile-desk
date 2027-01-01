@@ -14,7 +14,7 @@ struct CallView: View {
     @FocusState private var draftFocused: Bool
     @State private var sendingText = false
     @State private var showingInjectedMemories = false
-    @State private var showingCallAISelector = false
+    @Binding var showingCallAISelector: Bool
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
     @State private var deviceLab = false
     @State private var deviceHarness = ControlDeviceHarness()
@@ -165,11 +165,6 @@ struct CallView: View {
         }
         .sheet(isPresented: $showingCallAISelector) {
             CallAISelectorSheet(runtime: runtime)
-        }
-        .onChange(of: runtime.openCallAISelectorNonce, initial: true) { _, nonce in
-            if nonce > 0, runtime.ownerConsent == nil {
-                showingCallAISelector = true
-            }
         }
         .onChange(of: runtime.ownerConsent != nil) { _, hasConsent in
             if hasConsent {
