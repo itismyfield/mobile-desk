@@ -73,7 +73,7 @@ final class AccessibilityAuditTests: XCTestCase {
     private static let accepted: [Accepted] = [
         Accepted(
             audit: .dynamicType,
-            screens: ["ai-chatgpt", "ai-pc-reachable", "ai-pc-unreachable", "auto-editor", "auto-trigger"],
+            screens: ["agent-picker", "ai-chatgpt", "ai-pc-reachable", "ai-pc-unreachable", "auto-editor", "auto-trigger"],
             elements: ["닫기", "Close", "취소", "Cancel", "저장", "Save"],
             reason: "iOS fixes the text size of buttons in a navigation bar."
         ),
