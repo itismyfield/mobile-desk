@@ -9,4 +9,3 @@ pub mod goal_daemon;
 pub mod hold_client;
 pub mod keychain;
 pub mod session;
-mod typing;

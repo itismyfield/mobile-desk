@@ -374,7 +374,7 @@ fn kind(automation_type: i64, traits: i64) -> &'static str {
     }
 }
 
-fn takes_text(kind: &str) -> bool {
+pub(crate) fn takes_text(kind: &str) -> bool {
     matches!(
         kind,
         "TextField" | "SecureTextField" | "SearchField" | "TextView"
@@ -503,7 +503,7 @@ fn flatten(items: &[Item], bounds: Frame) -> Vec<Element> {
 const HOST_API_VERSION: u64 = 7;
 const MAX_ITEMS: usize = 600;
 const MAX_IN_FLIGHT: usize = 64;
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 
 struct Header {

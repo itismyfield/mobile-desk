@@ -4,7 +4,7 @@ use mobile_call_bridge::control::batch::{
 
 #[path = "support/phone.rs"]
 mod phone;
-use phone::{FakePhone, RETURN, V};
+use phone::{FakePhone, RETURN, Read, V, element, screen};
 
 async fn run(phone: &mut FakePhone, actions: Vec<BatchAction>) -> Result<usize, BatchError> {
     let spec = BatchSpec {
@@ -112,4 +112,25 @@ async fn typing_still_works_when_the_screen_cannot_be_read() {
     let mut phone = FakePhone::with_fields(["검색", "메모"]);
     phone.state().readable = false;
     assert_eq!(run(&mut phone, type_then_return("안녕")).await, Ok(2));
+}
+
+#[tokio::test]
+async fn typing_goes_on_in_an_app_that_shows_no_field() {
+    let mut phone = FakePhone::with_fields(["검색", "메모"]);
+    phone.state().last_read = Some(screen(vec![element("Image", "문서", 500.0, 500.0)]));
+    assert_eq!(run(&mut phone, type_then_return("안녕")).await, Ok(2));
+    assert_eq!(did(&phone), (0, 1, 1));
+}
+
+#[tokio::test]
+async fn a_field_that_shows_up_empty_after_typing_stops_before_return() {
+    let mut phone = FakePhone::with_fields(["검색", "메모"]);
+    let drawn = screen(vec![element("Image", "문서", 500.0, 500.0)]);
+    let opened = screen(vec![element("SearchField", "검색", 500.0, 100.0)]);
+    phone.state().reads = [Read::Screen(drawn), Read::Screen(opened)].into();
+    assert!(matches!(
+        run(&mut phone, type_then_return("안녕")).await,
+        Err(BatchError::TextUnconfirmed { .. })
+    ));
+    assert_eq!(did(&phone), (0, 1, 0));
 }

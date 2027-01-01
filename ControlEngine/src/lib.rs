@@ -9,6 +9,7 @@ pub mod proxy;
 pub mod registration;
 pub mod route;
 pub mod screen_text;
+pub mod typing;
 pub use control::{Cancel, Deadline, now as continuous_time_ns};
 
 #[repr(i32)]
@@ -26,6 +27,7 @@ pub enum Status {
     Mismatch = 9,
     Protocol = 10,
     Internal = 11,
+    TextUnconfirmed = 12,
 }
 
 #[repr(u32)]
