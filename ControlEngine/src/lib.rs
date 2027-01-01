@@ -8,6 +8,7 @@ mod pairing;
 pub mod proxy;
 pub mod registration;
 pub mod route;
+pub mod screen_text;
 pub use control::{Cancel, Deadline, now as continuous_time_ns};
 
 #[repr(i32)]

@@ -367,42 +367,34 @@ pub fn assemble_system_prompt(
             udid = udid_hint
         ),
     ];
-    if let Some(elements_cmd) = elements_cmd {
-        phone_lines.push(format!(
+    phone_lines.push(format!(
             "- Execute single-session multi-action batch JSON (`open` with `bundle_id` and optional https `url`, `open_setting` with `name`, `tap`, `tap_text`, `swipe`, `type`, `paste`, `key` with `name` such as `\"enter\"`/`\"command+t\"`, `wait_for_text`, `wait_for_text_gone`, `wait_for_stable`, `wait`): `{control} batch {udid} '<json>'`",
             control = config.control_ctl,
             udid = udid_hint
         ));
-        phone_lines.push(
+    phone_lines.push(
             "- `type`/`paste` enters text via clipboard without submitting; follow with `{\"op\":\"key\",\"name\":\"enter\"}` to submit searches or forms. Prefer `open` with `\"url\"` (e.g. direct search URL) or `command+t` + `type` + `key` `enter` + `wait_for_text` in one batch."
                 .to_owned(),
         );
-        phone_lines.push(
+    phone_lines.push(
             "- Prefer `tap_text` (`{\"op\":\"tap_text\",\"text\":\"<label>\"}` with optional `\"exact\":true`) to tap visible labels directly—especially on first visit to an app—instead of taking extra screenshots to guess coordinates. Add `\"same_screen\":true` on EVERY consecutive `tap_text` step over a static keypad or layout (e.g., Calculator digits) to reuse the previous screen read without re-reading. If `ambiguous_tap_text` returns multiple candidates, choose one explicitly by coordinates."
                 .to_owned(),
         );
-        phone_lines.push(
+    phone_lines.push(
             "- Prefer `wait_for_text` or `wait_for_text_gone` (with optional `timeout_ms`) over `wait_for_stable` or fixed `wait` delays. Avoid `wait_for_stable` on Safari, web pages, or dynamic feeds because live DOM updates cause repeated ~1s screen reads; use `wait_for_text` for result-page text (not the query typed into the address bar) instead."
                 .to_owned(),
         );
-        phone_lines.push(
+    phone_lines.push(
             "- Rely on the trailing `screen` (`elements` and optional `screenshot_path`) returned automatically by `batch`—and on wait timeout errors—instead of running a separate `elements`/`shot` step afterward."
                 .to_owned(),
         );
-        phone_lines.push(format!(
-            "- Inspect UI elements: `{elements_cmd} {udid_hint}`"
-        ));
-    } else {
-        phone_lines.push(format!(
-            "- Execute single-session multi-action batch JSON (`open` with `bundle_id` and optional https `url`, `open_setting` with `name`, `tap`, `swipe`, `type`, `paste`, `key` with `name` such as `\"enter\"`/`\"command+t\"`, `wait`): `{control} batch {udid} '<json>'`",
-            control = config.control_ctl,
-            udid = udid_hint
-        ));
-        phone_lines.push(
-            "- `type`/`paste` enters text via clipboard without submitting; follow with `{\"op\":\"key\",\"name\":\"enter\"}` to submit searches or forms."
-                .to_owned(),
-        );
-    }
+    phone_lines.push(match elements_cmd {
+        Some(elements_cmd) => format!("- Inspect UI elements: `{elements_cmd} {udid_hint}`"),
+        None => format!(
+            "- Inspect UI elements: `{control} elements {udid_hint}`",
+            control = config.control_ctl
+        ),
+    });
     phone_lines.push(format!(
         "- Open an iOS Settings screen directly with `{{\"op\":\"open_setting\",\"name\":\"wifi\"}}`. Supported names: {}. It only opens the screen; tap switches afterward. For any other Settings screen, `open` `{SETTINGS_BUNDLE}` and navigate. `open.url` rejects Settings URLs.",
         supported_setting_names()

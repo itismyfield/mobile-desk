@@ -1,4 +1,5 @@
 use crate::control::coords::{CoordsError, DisplayMetrics};
+use crate::control::typing::type_text;
 use mobile_desk_control::input::{Point, SETTINGS_BUNDLE, SETTINGS_SCREENS, settings_url};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -7,7 +8,8 @@ use std::time::{Duration, Instant};
 
 pub const COMMAND_USAGE: u8 = 0xe3;
 pub const SHIFT_USAGE: u8 = 0xe1;
-pub const TAP_HOLD_MS: u64 = 45;
+pub const TAP_HOLD_MS: u64 = 150;
+pub const MULTI_TAP_HOLD_MS: u64 = 45;
 pub const DOUBLE_TAP_GAP_MS: u64 = 80;
 pub const DEFAULT_LONG_PRESS_MS: u64 = 800;
 pub const KEY_HOLD_MS: u64 = 12;
@@ -27,7 +29,7 @@ pub fn adaptive_poll_interval_ms(poll_index: usize) -> u64 {
         .unwrap_or(1_000)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ScreenElement {
     #[serde(default, rename = "type", alias = "role")]
     pub kind: String,
@@ -43,6 +45,8 @@ pub struct ScreenElement {
     pub y: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focused: bool,
 }
 
 impl ScreenElement {
@@ -248,6 +252,7 @@ fn parse_element_line(line: &str, pixel_scale: Option<f64>) -> Option<ScreenElem
         x: Some(x),
         y: Some(y),
         enabled,
+        focused: false,
     })
 }
 
@@ -298,6 +303,7 @@ fn parse_screen_output_with_scale(
                 x: None,
                 y: None,
                 enabled: None,
+                focused: false,
             })
         })
         .collect();
@@ -400,6 +406,10 @@ fn is_interactive_role(kind: &str) -> bool {
             | "key"
             | "keyboard_key"
             | "cell"
+            | "icon"
+            | "textview"
+            | "slider"
+            | "pickerwheel"
     )
 }
 
@@ -536,6 +546,10 @@ pub enum BatchError {
         screen: ScreenSnapshot,
         executed: usize,
     },
+    TextUnconfirmed {
+        screen: ScreenSnapshot,
+        executed: usize,
+    },
 }
 
 impl fmt::Display for BatchError {
@@ -558,6 +572,10 @@ impl fmt::Display for BatchError {
             Self::TapTextNotFound { text, .. } => {
                 write!(f, "tap_text \"{text}\" not found on screen")
             }
+            Self::TextUnconfirmed { .. } => write!(
+                f,
+                "the text may not have gone in; look at the field before typing again, and check for an Allow Paste prompt"
+            ),
         }
     }
 }
@@ -565,9 +583,9 @@ impl fmt::Display for BatchError {
 impl std::error::Error for BatchError {}
 
 impl BatchError {
-    fn at_action(self, executed: usize, delivery_uncertain: bool) -> Self {
+    pub(crate) fn at_action(self, executed: usize, delivery_uncertain: bool) -> Self {
         match self {
-            Self::WaitTimeout(_) => self,
+            Self::WaitTimeout(_) | Self::TextUnconfirmed { .. } => self,
             Self::AmbiguousTapText {
                 text, candidates, ..
             } => Self::AmbiguousTapText {
@@ -618,6 +636,15 @@ impl BatchError {
                 *executed,
                 false,
                 json!({ "error": "tap_text_not_found", "text": text, "screen": screen }),
+            ),
+            Self::TextUnconfirmed { screen, executed } => (
+                *executed,
+                true,
+                json!({
+                    "error": "text_unconfirmed",
+                    "message": self.to_string(),
+                    "screen": screen,
+                }),
             ),
             _ => (0, false, json!({ "error": self.to_string() })),
         };
@@ -988,7 +1015,7 @@ pub trait ControlDriver {
     }
 }
 
-fn resolve_point(
+pub(crate) fn resolve_point(
     display: &DisplayMetrics,
     x: f64,
     y: f64,
@@ -1386,7 +1413,7 @@ fn prepare_action<'a>(
     }
 }
 
-async fn dispatch_prepared<D: ControlDriver>(
+pub(crate) async fn dispatch_prepared<D: ControlDriver>(
     driver: &mut D,
     prepared: PreparedAction<'_>,
 ) -> Result<(), BatchError> {
@@ -1400,9 +1427,9 @@ async fn dispatch_prepared<D: ControlDriver>(
         }
         PreparedAction::Tap { point, hold_ms } => run_tap(driver, point, hold_ms).await,
         PreparedAction::DoubleTap { point } => {
-            run_tap(driver, point, TAP_HOLD_MS).await?;
+            run_tap(driver, point, MULTI_TAP_HOLD_MS).await?;
             driver.sleep_ms(DOUBLE_TAP_GAP_MS).await?;
-            run_tap(driver, point, TAP_HOLD_MS).await
+            run_tap(driver, point, MULTI_TAP_HOLD_MS).await
         }
         PreparedAction::Swipe {
             start,
@@ -1682,7 +1709,7 @@ fn action_channel(action: &BatchAction) -> Option<ActionChannel> {
     }
 }
 
-async fn prepare_action_channel<D: ControlDriver>(
+pub(crate) async fn prepare_action_channel<D: ControlDriver>(
     driver: &mut D,
     channel: ActionChannel,
 ) -> Result<(), BatchError> {
@@ -1719,6 +1746,7 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
     let mut executed: usize = 0;
     let mut last_screen: Option<ScreenSnapshot> = None;
     let mut tap_text_cache: Option<ScreenSnapshot> = None;
+    let mut keyboard_connected = false;
 
     for action in &spec.actions {
         let before_send = |err: BatchError| err.at_action(executed, false);
@@ -1767,7 +1795,17 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
             continue;
         }
 
+        if let BatchAction::Type { text } | BatchAction::Paste { text } = action {
+            type_text(driver, text, keyboard_connected, executed).await?;
+            keyboard_connected = true;
+            last_screen = None;
+            tap_text_cache = None;
+            executed += 1;
+            continue;
+        }
+
         let channel = action_channel(action);
+        keyboard_connected |= channel == Some(ActionChannel::Keyboard);
         if let Some(channel) = channel {
             prepare_action_channel(driver, channel)
                 .await

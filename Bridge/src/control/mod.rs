@@ -6,3 +6,4 @@ pub mod goal;
 pub mod goal_daemon;
 pub mod hold_client;
 pub mod keychain;
+mod typing;

@@ -1,6 +1,7 @@
 use crate::control::batch::{
-    ActionChannel, BatchError, ControlDriver, ScreenSnapshot, is_retriable_presend_error,
-    normalize_open_url, parse_screen_output_for_display, parse_screenshot_output,
+    ActionChannel, BatchError, ControlDriver, ScreenElement, ScreenSnapshot,
+    is_retriable_presend_error, normalize_open_url, parse_screen_output_for_display,
+    parse_screenshot_output,
 };
 use crate::control::coords::{DisplayMetrics, parse_display_info};
 use idevice::{
@@ -20,7 +21,9 @@ use idevice::{
     tcp::{adapter::Adapter, handle::AdapterHandle},
     usbmuxd::UsbmuxdAddr,
 };
+use mobile_desk_control::Status;
 use mobile_desk_control::input::{Point, launch_url_allowed};
+use mobile_desk_control::screen_text::{self, Screen};
 use plist::Value;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -28,11 +31,13 @@ use std::fmt;
 use std::io;
 use std::net::Ipv6Addr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::process::Command;
+use tokio::sync::Mutex;
 
 const DEVICE_INFO_SERVICE: &str = "com.apple.coredevice.deviceinfo";
 const APP_SERVICE: &str = "com.apple.coredevice.appservice";
@@ -527,7 +532,7 @@ pub fn select_touch_surface(surfaces: &[HidSurface], unique_id: Option<&str>) ->
         .map_or(DIGITIZER_SURFACE_MAIN_TOUCHSCREEN, |s| s.service_id)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScreenCommandConfig {
     pub udid: String,
     pub elements_cmd: Option<String>,
@@ -609,6 +614,41 @@ pub async fn run_screen_command(template: &str, udid: &str) -> Result<String, Ba
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+fn read_failed(status: Status) -> BatchError {
+    BatchError::Driver(format!("screen read failed: {status:?}"))
+}
+
+fn turned(screen: &Screen, display: &DisplayMetrics) -> Result<bool, BatchError> {
+    let (width, height) = display.displayed_points()?;
+    let same = |a: f64, b: f64| (a - b).abs() < 1.0;
+    Ok(!same(width, height) && same(screen.width, height) && same(screen.height, width))
+}
+
+pub fn snapshot_of(screen: Screen, display: &DisplayMetrics) -> Result<ScreenSnapshot, BatchError> {
+    let turned = turned(&screen, display)?;
+    let elements = screen
+        .elements
+        .into_iter()
+        .map(|element| {
+            let center = element.center.filter(|_| !turned);
+            ScreenElement {
+                kind: element.kind.to_owned(),
+                label: element.label,
+                text: None,
+                value: element.value,
+                x: center.map(|(x, _)| x),
+                y: center.map(|(_, y)| y),
+                enabled: (!element.enabled).then_some(false),
+                focused: element.focused,
+            }
+        })
+        .collect();
+    Ok(ScreenSnapshot {
+        elements,
+        screenshot_path: None,
+    })
+}
+
 struct ActiveKeyboard {
     hid: UniversalHidServiceClient<Wire>,
     service: MainKeyboardService,
@@ -639,6 +679,7 @@ pub struct LiveDeviceSession {
     pasteboard: Option<PasteboardServiceClient<Wire>>,
     app_service: Option<PreparedAppService>,
     screen_commands: Option<ScreenCommandConfig>,
+    screen_text: Arc<Mutex<Option<screen_text::Session<Wire>>>>,
 }
 
 impl LiveDeviceSession {
@@ -697,6 +738,7 @@ impl LiveDeviceSession {
             pasteboard: None,
             app_service: None,
             screen_commands: None,
+            screen_text: Arc::default(),
         })
     }
 
@@ -1018,7 +1060,52 @@ impl LiveDeviceSession {
         Ok(launched.pid)
     }
 
+    async fn read_screen_text_once(&mut self) -> Result<Screen, BatchError> {
+        let mut slot = self.screen_text.clone().lock_owned().await;
+        let mut session = match slot.take() {
+            Some(session) => session,
+            None => {
+                let wire = self.connect_service(screen_text::SERVICE).await?;
+                screen_text::Session::open(wire)
+                    .await
+                    .map_err(read_failed)?
+            }
+        };
+        tokio::spawn(async move {
+            match session.read().await {
+                Ok(screen) => {
+                    *slot = Some(session);
+                    Ok(screen)
+                }
+                Err(err) => {
+                    let _ = session.close().await;
+                    Err(read_failed(err))
+                }
+            }
+        })
+        .await
+        .map_err(|err| BatchError::Driver(format!("screen read stopped: {err}")))?
+    }
+
+    async fn read_screen_text(&mut self) -> Result<ScreenSnapshot, BatchError> {
+        let screen = match self.read_screen_text_once().await {
+            Ok(screen) => screen,
+            Err(err) if self.reconnect_target.is_some() && err != read_failed(Status::Expired) => {
+                self.reconnect_session().await?;
+                self.read_screen_text_once().await?
+            }
+            Err(err) => return Err(err),
+        };
+        if turned(&screen, &self.display)? {
+            self.refresh_display().await?;
+        }
+        snapshot_of(screen, &self.display)
+    }
+
     pub async fn cleanup(&mut self) {
+        if let Some(session) = self.screen_text.lock().await.take() {
+            let _ = session.close().await;
+        }
         if let Some(mut kb) = self.keyboard.take() {
             let _ = kb.hid.reset_main_keyboard(&mut kb.service).await;
             let _ = kb.hid.remove_main_keyboard(&mut kb.service).await;
@@ -1160,26 +1247,21 @@ impl ControlDriver for LiveDeviceSession {
     }
 
     fn has_screen_reader(&self) -> bool {
-        self.screen_commands
-            .as_ref()
-            .is_some_and(|cfg| cfg.elements_cmd.is_some())
+        true
     }
 
     async fn read_screen(
         &mut self,
         include_screenshot: bool,
     ) -> Result<ScreenSnapshot, BatchError> {
-        let cfg = self
-            .screen_commands
-            .as_ref()
-            .ok_or_else(|| BatchError::InvalidAction("screen reader not configured".into()))?
-            .clone();
-        let elements_cmd = cfg
-            .elements_cmd
-            .as_deref()
-            .ok_or_else(|| BatchError::InvalidAction("elements_cmd not configured".into()))?;
-        let raw_elements = run_screen_command(elements_cmd, &cfg.udid).await?;
-        let mut snapshot = parse_screen_output_for_display(&raw_elements, &self.display)?;
+        let cfg = self.screen_commands.clone().unwrap_or_default();
+        let mut snapshot = match cfg.elements_cmd.as_deref() {
+            Some(command) => {
+                let raw = run_screen_command(command, &cfg.udid).await?;
+                parse_screen_output_for_display(&raw, &self.display)?
+            }
+            None => self.read_screen_text().await?,
+        };
         if include_screenshot
             && snapshot.screenshot_path.is_none()
             && let Some(shot_cmd) = cfg.screenshot_cmd.as_deref()

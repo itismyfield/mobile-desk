@@ -1,6 +1,6 @@
 use crate::control::batch::{
-    ActionChannel, BatchError, ControlDriver, MAX_HOLD_MS, MAX_SWIPE_MS, PreparedAction,
-    ScreenSnapshot, TAP_HOLD_MS, parse_screen_output,
+    ActionChannel, BatchError, ControlDriver, MAX_HOLD_MS, MAX_SWIPE_MS, MULTI_TAP_HOLD_MS,
+    PreparedAction, ScreenSnapshot, parse_screen_output,
 };
 use crate::control::coords::DisplayMetrics;
 use crate::control::device::resolve_launch_url;
@@ -196,7 +196,7 @@ impl ControlDriver for HoldSession {
                 self.tap(*point, *hold_ms, 1).await?;
             }
             PreparedAction::DoubleTap { point } => {
-                self.tap(*point, TAP_HOLD_MS, 2).await?;
+                self.tap(*point, MULTI_TAP_HOLD_MS, 2).await?;
             }
             PreparedAction::Swipe {
                 start,

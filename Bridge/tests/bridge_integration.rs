@@ -873,13 +873,15 @@ async fn system_prompt_and_markdown_stripping_match_spec() {
     assert!(prompt_without_elements.contains("You are Alpha assistant."));
     assert!(prompt_without_elements.contains("Speak concisely in Korean."));
     assert!(prompt_without_elements.contains("control-ctl batch TEST-UDID"));
-    assert!(!prompt_without_elements.contains("tap_text"));
-    assert!(!prompt_without_elements.contains("same_screen"));
-    assert!(!prompt_without_elements.contains("wait_for_text"));
-    assert!(!prompt_without_elements.contains("wait_for_text_gone"));
-    assert!(!prompt_without_elements.contains("wait_for_stable"));
-    assert!(!prompt_without_elements.contains("trailing `screen`"));
-    assert!(!prompt_without_elements.contains("Inspect UI elements"));
+    assert!(prompt_without_elements.contains("tap_text"));
+    assert!(prompt_without_elements.contains("same_screen"));
+    assert!(prompt_without_elements.contains("wait_for_text"));
+    assert!(prompt_without_elements.contains("wait_for_text_gone"));
+    assert!(prompt_without_elements.contains("wait_for_stable"));
+    assert!(prompt_without_elements.contains("trailing `screen`"));
+    assert!(
+        prompt_without_elements.contains("Inspect UI elements: `control-ctl elements TEST-UDID`")
+    );
     assert!(prompt_without_elements.contains("call memory"));
     assert!(
         prompt_without_elements.contains("NEVER pass `--terminate-existing` during an active call")

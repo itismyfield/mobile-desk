@@ -399,7 +399,7 @@ pub(crate) trait Driver {
     fn send(&mut self, event: Event) -> impl Future<Output = Result<Delivery>> + Send;
 }
 
-const TAP_HOLD_MS: u64 = 45;
+const TAP_HOLD_MS: u64 = 150;
 const COMMAND: u8 = 0xe3;
 
 struct HidKey {

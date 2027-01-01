@@ -1,7 +1,9 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::{Parser, Subcommand, ValueEnum};
 use mobile_call_bridge::control::apns::{ApnsClient, ApnsConfig, ApnsError};
-use mobile_call_bridge::control::batch::{BatchAction, BatchInput, execute_batch_with_options};
+use mobile_call_bridge::control::batch::{
+    BatchAction, BatchError, BatchInput, ControlDriver, execute_batch_with_options,
+};
 use mobile_call_bridge::control::coords::DisplayMetrics;
 use mobile_call_bridge::control::device::{INNER_UNAVAILABLE_GUIDANCE, LiveDeviceSession};
 use mobile_call_bridge::control::goal::{
@@ -182,6 +184,9 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    Elements {
+        udid: Option<String>,
+    },
     Batch {
         first: String,
         second: Option<String>,
@@ -221,6 +226,24 @@ async fn main() -> ExitCode {
             eprintln!("{payload}");
             ExitCode::FAILURE
         }
+    }
+}
+
+async fn until_stopped<T>(
+    work: impl Future<Output = Result<T, BatchError>>,
+) -> Result<T, BatchError> {
+    let mut terminate =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    let terminated = async {
+        match terminate.as_mut() {
+            Some(signal) => signal.recv().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        result = work => result,
+        _ = tokio::signal::ctrl_c() => Err(BatchError::Driver("stopped".into())),
+        _ = terminated => Err(BatchError::Driver("stopped".into())),
     }
 }
 
@@ -598,6 +621,20 @@ async fn run(cli: Cli) -> Result<String, CliError> {
                 .to_string())
             }
         }
+        Command::Elements { udid } => {
+            let read = match connect_hold(hold_sock, proxy_addr, udid.as_deref()).await? {
+                Some(mut hold) => hold.read_screen(false).await,
+                None => {
+                    let mut session =
+                        connect_session(proxy_addr, proxy_token, udid.as_deref()).await?;
+                    let read = until_stopped(session.read_screen(false)).await;
+                    session.cleanup().await;
+                    read
+                }
+            };
+            let screen = read.map_err(|err| err.to_string())?;
+            Ok(json!({ "ok": true, "elements": screen.elements }).to_string())
+        }
         Command::Batch {
             first,
             second,
@@ -698,7 +735,7 @@ async fn run(cli: Cli) -> Result<String, CliError> {
                     goal_warning.get_or_insert(err);
                 }
                 session.set_screen_commands(udid.unwrap_or_default(), elements_cmd, screenshot_cmd);
-                let outcome = execute_batch_with_options(&mut session, &spec).await;
+                let outcome = until_stopped(execute_batch_with_options(&mut session, &spec)).await;
                 session.cleanup().await;
                 outcome
             };

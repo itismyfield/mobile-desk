@@ -9,10 +9,12 @@ use mobile_call_bridge::control::batch::{
 use mobile_call_bridge::control::coords::{DisplayMetrics, parse_display_info};
 use mobile_call_bridge::control::device::{
     INNER_UNAVAILABLE_GUIDANCE, LiveDeviceSession, build_launch_no_activate_options,
-    build_launch_url_input, run_screen_command, select_touch_surface, split_command_line,
+    build_launch_url_input, run_screen_command, select_touch_surface, snapshot_of,
+    split_command_line,
 };
 use mobile_call_bridge::control::hold_client::HoldSession;
 use mobile_desk_control::input::{Panel, Point};
+use mobile_desk_control::screen_text::{Element, Screen};
 use plist::Value;
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
@@ -607,6 +609,7 @@ fn screen_with_labels(labels: &[&str], screenshot_path: Option<&str>) -> ScreenS
                 x: Some((idx as f64 + 1.0) * 50.0),
                 y: Some(120.0),
                 enabled: Some(true),
+                focused: false,
             })
             .collect(),
         screenshot_path: screenshot_path.map(str::to_owned),
@@ -843,7 +846,7 @@ async fn wait_timeouts_report_missing_or_present_text_and_current_screen() {
         info.screen.screenshot_path.as_deref(),
         Some("/tmp/timeout-shot.png")
     );
-    assert_eq!(missing_driver.sleeps, vec![45, 150, 250, 400, 50]);
+    assert_eq!(missing_driver.sleeps, vec![150, 150, 250, 400, 50]);
     assert_eq!(missing_driver.screenshot_reads, 1);
 
     let mut still_driver = ScreenMockDriver::new(
@@ -2670,7 +2673,18 @@ async fn hold_screenshot_returns_bytes_and_removes_the_exchange_file() {
 
 #[tokio::test]
 async fn hold_batch_sends_every_action_as_one_ordered_command() {
-    let hold = FakeHold::start(|_, _| None);
+    let mut pasted = Vec::new();
+    let hold = FakeHold::start(move |args, _| match args[0].as_str() {
+        "paste" => {
+            pasted.push(args[1].clone());
+            None
+        }
+        "observe" => {
+            let shown: Vec<&str> = pasted.iter().map(String::as_str).collect();
+            Some(HoldAnswer::Out(hold_elements(&shown)))
+        }
+        _ => None,
+    });
     let batch = json!({
         "return_screen": false,
         "actions": [
@@ -2701,17 +2715,21 @@ async fn hold_batch_sends_every_action_as_one_ordered_command() {
             "open com.apple.mobilesafari https://example.org",
             "display",
             "ready",
-            "panel_tap 32768 32768 45 1",
+            "panel_tap 32768 32768 150 1",
             "ready",
             "panel_tap 0 0 45 2",
             "ready",
             "panel_tap 65535 65535 900 1",
             "ready",
             "panel_swipe 0 65535 65535 0 5000 0",
+            "observe -json",
             "ready",
             "paste 안녕 \"a\"",
+            "observe -json",
+            "observe -json",
             "ready",
             "paste b",
+            "observe -json",
             "ready",
             "hid_key 4 -shift -command",
             "ready",
@@ -2751,14 +2769,14 @@ async fn hold_tap_text_waits_and_trailing_screen_share_the_socket() {
             "display",
             "observe -json",
             "ready",
-            "panel_tap 32768 32768 45 1",
+            "panel_tap 32768 32768 150 1",
             "observe -json",
             "observe -json",
             "observe -json",
             "observe -json",
             "observe -json",
             "ready",
-            "panel_tap 32768 32768 45 1",
+            "panel_tap 32768 32768 150 1",
             "observe -json",
         ]
     );
@@ -2801,7 +2819,7 @@ async fn hold_open_setting_opens_the_screen_and_uses_the_new_orientation() {
             "open com.apple.Preferences prefs:root=WIFI",
             "display",
             "ready",
-            "panel_tap 0 0 45 1",
+            "panel_tap 0 0 150 1",
             "observe -json",
         ]
     );
@@ -2817,10 +2835,10 @@ async fn hold_mid_batch_failures_report_progress_and_delivery() {
     .to_string();
 
     let rejected = FakeHold::start(|args, _| {
-        (args.join(" ") == "panel_tap 32768 32768 45 1").then_some(HoldAnswer::Fail("dropped"))
+        (args.join(" ") == "panel_tap 32768 32768 150 1").then_some(HoldAnswer::Fail("dropped"))
     });
     let dropped = FakeHold::start(|args, _| {
-        (args.join(" ") == "panel_tap 32768 32768 45 1").then_some(HoldAnswer::HangUp)
+        (args.join(" ") == "panel_tap 32768 32768 150 1").then_some(HoldAnswer::HangUp)
     });
     let unavailable = FakeHold::start(|args, seen| {
         (args[0] == "ready" && seen == 1).then_some(HoldAnswer::Fail("no hold"))
@@ -3034,4 +3052,54 @@ async fn absent_hold_socket_falls_back_only_when_another_target_is_given() {
     proxy.await.unwrap();
     assert!(!ok);
     assert_eq!(body["code"], "inner_unavailable");
+}
+
+#[test]
+fn screen_text_is_tappable_only_when_it_matches_the_display() {
+    let display = DisplayMetrics {
+        display_id: Some(1),
+        unique_id: None,
+        panel: Panel {
+            width: 1170,
+            height: 2532,
+            rotation: 0,
+        },
+        native_orientation: 0,
+        current_orientation: 0,
+        scale_factor: 3.0,
+    };
+    let element = |kind, label: &str, center, enabled| Element {
+        kind,
+        label: label.into(),
+        value: None,
+        center,
+        enabled,
+        focused: false,
+    };
+    let screen = |width, height| Screen {
+        width,
+        height,
+        elements: vec![
+            element("Text", "확인", Some((50.0, 100.0)), true),
+            element("Button", "확인", Some((60.0, 200.0)), true),
+            element("Button", "취소", None, false),
+        ],
+    };
+
+    let upright = snapshot_of(screen(390.0, 844.0), &display).unwrap();
+    let hit = resolve_tap_text(&upright, &display, "확인", None).unwrap();
+    assert_eq!((hit.role.as_str(), hit.x, hit.y), ("Button", 60.0, 200.0));
+    assert_eq!(upright.elements[2].enabled, Some(false));
+    assert!(upright.contains_text("취소", true));
+    assert!(matches!(
+        resolve_tap_text(&upright, &display, "취소", None),
+        Err(BatchError::TapTextNotFound { .. })
+    ));
+
+    let turned = snapshot_of(screen(844.0, 390.0), &display).unwrap();
+    assert!(turned.contains_text("확인", true));
+    assert!(matches!(
+        resolve_tap_text(&turned, &display, "확인", None),
+        Err(BatchError::TapTextNotFound { .. })
+    ));
 }
