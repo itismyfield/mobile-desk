@@ -14,7 +14,6 @@ struct CallView: View {
     @State private var sendingText = false
     @State private var showingInjectedMemories = false
     @State private var showingCallAISelector = false
-    @State private var cachedPCAgents: [BridgeAgent] = []
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
     @State private var deviceLab = false
     @State private var deviceHarness = ControlDeviceHarness()
@@ -539,7 +538,7 @@ struct CallView: View {
                     .accessibilityHidden(true)
                 Text(verbatim: selection.pillLabel(
                     locale: locale,
-                    agentName: selection.agentName(in: runtime.pcBridgeStatus.agents + cachedPCAgents, locale: locale)
+                    agentName: selection.agentName(in: runtime.pcBridgeStatus.agents + runtime.savedPCAgents, locale: locale)
                 ))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
@@ -563,9 +562,6 @@ struct CallView: View {
         .buttonStyle(.plain)
         .disabled(!runtime.canConfigure || !canInteract())
         .accessibilityIdentifier("callAISelectorButton")
-        .task(id: selection.pcAgentID) {
-            cachedPCAgents = await runtime.loadCachedPCAgents()
-        }
     }
 
     private var pcBridgeUnreachableInlineNotice: some View {

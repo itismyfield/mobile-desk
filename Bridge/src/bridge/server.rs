@@ -4,7 +4,7 @@ use crate::bridge::automations::{
     extract_routine_from_response, map_upstream_error, normalize_routine_id, project_routine,
     project_routines, verify_routine_access,
 };
-use crate::bridge::catchup::{project_agent_messages, project_catchup};
+use crate::bridge::catchup::{project_agent_messages, project_catchup, project_latest_messages};
 use crate::bridge::config::{AgentCatalog, BridgeConfig};
 use crate::bridge::notifier::spawn_notifier;
 use crate::bridge::proof::{self, ReplayCache};
@@ -151,6 +151,7 @@ impl BridgeApp {
                     .post(post_agent_message)
                     .layer(DefaultBodyLimit::max(MAX_MESSAGE_BODY_BYTES)),
             )
+            .route("/latest-messages", get(get_latest_messages))
             .route("/catchup", get(get_catchup))
             .route("/catchup/{id}/selection", post(post_catchup_selection))
             .route("/catchup/{id}/opinion", post(post_catchup_opinion))
@@ -1110,6 +1111,26 @@ async fn upload_agent_attachment(
             "size_bytes": total_bytes,
             "sha256": sha256_hex,
         }),
+    ))
+}
+
+async fn get_latest_messages(
+    State(app): State<BridgeApp>,
+    Extension(DeviceKey(key)): Extension<DeviceKey>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let version = proof::only_header(&headers, "mobile-grant-version");
+    let grant = app
+        .store
+        .lock()
+        .map_err(|_| Failure::INTERNAL)?
+        .versioned_grant(&key, version, app.now())?;
+    let (_, raw) = AdkClient::from_config(&app.config)
+        .fetch_last_talks()
+        .await?;
+    Ok(respond(
+        StatusCode::OK,
+        project_latest_messages(&raw, &grant.agents),
     ))
 }
 

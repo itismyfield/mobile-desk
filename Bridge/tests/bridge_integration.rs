@@ -3091,6 +3091,36 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
             ),
         )
         .route(
+            "/api/agents",
+            get(
+                |AxState(log): AxState<Arc<MockAdkLog>>,
+                 AxQuery(params): AxQuery<HashMap<String, String>>| async move {
+                    log.recorded.lock().unwrap().push(MockAdkEntry {
+                        path: "/api/agents".to_owned(),
+                        meta: None,
+                        origin: None,
+                        body: json!(params),
+                    });
+                    Json(json!({ "agents": [
+                        { "id": "alpha", "last_talk": {
+                            "role": "assistant", "text": "방금 끝냈습니다.",
+                            "channel_id": "ch-alpha", "created_at": "2026-12-31T05:10:00.151805Z"
+                        } },
+                        { "id": "beta", "last_talk": {
+                            "role": "user",
+                            "text": "이 화면 봐 줘\n\n[첨부 파일]\n- screen.png (image/png): /tmp/example/state/attach",
+                            "channel_id": "ch-beta", "created_at": "2026-12-31T05:11:00Z"
+                        } },
+                        { "id": "gamma", "last_talk": {
+                            "role": "assistant", "text": "노출 금지",
+                            "channel_id": "ch-gamma", "created_at": "2026-12-31T05:12:00Z"
+                        } },
+                        { "id": "quiet", "last_talk": null }
+                    ] }))
+                },
+            ),
+        )
+        .route(
             "/api/agents/{id}/transcripts",
             get(
                 |AxState(log): AxState<Arc<MockAdkLog>>, AxPath(agent_id): AxPath<String>| async move {
@@ -3695,6 +3725,39 @@ async fn catchup_selection_and_opinion_enforce_owner_session_and_forward_when_pa
             .all(|r| r.path != "/api/user-session/pairings")
     );
 
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn latest_messages_take_one_upstream_request_and_cover_granted_agents_only() {
+    let (adk_url, log, server_handle) = start_mock_adk_server().await;
+    let h = TestHarness::with_adk(adk_url, Some("adk-secret".to_owned()), None, false);
+    let signer = DeviceSigner::generate();
+    let grant = h.pair_and_grant(&signer, &["alpha", "beta"]).await;
+    log.recorded.lock().unwrap().clear();
+
+    let path = "/api/mobile/v1/latest-messages";
+    let (st, _, body) = h
+        .device_req(&signer, Method::GET, path, Some(&grant), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let messages = body["messages"].as_object().unwrap();
+    assert_eq!(messages.keys().collect::<Vec<_>>(), ["alpha", "beta"]);
+    assert_eq!(messages["alpha"]["text"], "방금 끝냈습니다.");
+    assert_eq!(messages["alpha"]["created_at"], "2026-12-31T05:10:00Z");
+    assert_eq!(messages["alpha"]["channel_id"], "ch-alpha");
+    assert_eq!(messages["beta"]["role"], "user");
+    assert_eq!(messages["beta"]["text"], "이 화면 봐 줘");
+    assert!(!body.to_string().contains("/tmp/example"));
+    {
+        let recorded = log.recorded.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].body, json!({ "last_talk": "1" }));
+    }
+
+    let (st, _, _) = h.device_req(&signer, Method::GET, path, None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(log.recorded.lock().unwrap().len(), 1);
     server_handle.abort();
 }
 

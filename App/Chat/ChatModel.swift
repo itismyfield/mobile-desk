@@ -40,8 +40,6 @@ final class ChatModel {
     @ObservationIgnored let replyPollInterval: Duration
 
     var bridgeAddress = ""
-    var grantVersion: String?
-    var agents: [BridgeAgent] = []
     var selectedAgentID: String?
     var selectedChannelID: String?
     var messages: [BridgeMessage] = []
@@ -81,6 +79,10 @@ final class ChatModel {
     }
 
     var cachedSnapshot: BridgeCacheSnapshot { demoSnapshot ?? client.store.state.snapshot }
+
+    private var access: BridgeAccess { demoSnapshot.map(BridgeAccess.init) ?? client.store.state.access }
+    var grantVersion: String? { access.grantVersion }
+    var agents: [BridgeAgent] { access.agents }
 
     var selectionState: BridgeSelectionState {
         BridgeClient.resolvedSelection(
@@ -155,8 +157,6 @@ final class ChatModel {
         if let savedURL = snapshot.bridgeURL {
             bridgeAddress = savedURL
         }
-        grantVersion = snapshot.grantVersion
-        agents = snapshot.agents
 
         let resolved = BridgeClient.resolvedSelection(
             currentAgentID: snapshot.selectedAgentID,
@@ -333,7 +333,6 @@ final class ChatModel {
             do {
                 let freshAgents = try await client.fetchAgents()
                 guard conversationSwitchToken == token else { return }
-                agents = freshAgents
                 let resolved = BridgeClient.resolvedSelection(
                     currentAgentID: selectedAgentID,
                     currentChannelID: selectedChannelID,
@@ -559,8 +558,9 @@ final class ChatModel {
         draftSaveTask = nil
         scroll.stopSettling()
         onEvent(.closeSearch)
-        grantVersion = nil
-        agents = []
+        if clearStore {
+            await client.clearLocalSession()
+        }
         selectedAgentID = nil
         selectedChannelID = nil
         messages = []
@@ -585,8 +585,15 @@ final class ChatModel {
         offlineCache = false
         scroll.hasUnreadBelow = false
         scroll.isNearBottom = true
-        if clearStore {
-            await client.clearLocalSession()
+    }
+
+    func closeIfAccessLost() async {
+        guard initialLoaded, !isDemo else { return }
+        if !connected {
+            guard selectedAgentID != nil else { return }
+            await clearLocalState(clearStore: false)
+        } else if hasMissingSelection {
+            clearInaccessibleConversation(agentID: selectedAgentID, channelID: selectedChannelID)
         }
     }
 
@@ -750,8 +757,6 @@ final class ChatModel {
     func showDemo(_ snapshot: BridgeCacheSnapshot, cards: [String: AgentCardSession]) {
         demoSnapshot = snapshot
         bridgeAddress = snapshot.bridgeURL ?? ""
-        grantVersion = snapshot.grantVersion
-        agents = snapshot.agents
         selectedAgentID = snapshot.selectedAgentID
         selectedChannelID = snapshot.selectedChannelID
         if let agentID = snapshot.selectedAgentID {

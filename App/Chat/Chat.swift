@@ -114,7 +114,7 @@ struct Chat: View {
                 .task {
                     if Self.isDemo { return }
                     do {
-                        try await model.client.refreshLatestMessages(agentIDs: model.agents.map(\.id))
+                        try await model.client.refreshLatestMessages()
                     } catch BridgeError.unauthorized {
                         await model.clearLocalState(clearStore: true)
                         model.notice = "deviceDenied"
@@ -169,6 +169,14 @@ struct Chat: View {
                 #endif
                 model.navigationRouter.appendToDraft = model.appendToDraft
                 await model.load()
+            }
+            .onChange(of: model.connected) { _, connected in
+                guard !connected else { return }
+                Task { await model.closeIfAccessLost() }
+            }
+            .onChange(of: model.hasMissingSelection) { _, missing in
+                guard missing else { return }
+                Task { await model.closeIfAccessLost() }
             }
             .onChange(of: crate?.notice) { _, next in
                 if next == "deviceRevoked" {

@@ -8,7 +8,7 @@ Each device request carries a fresh ES256 P-256 `DPoP` proof for the method and 
 | --- | --- |
 | Pair | `POST /pairings`, approve the display code on the Mac, poll `GET /pairings/{id}`, then `POST /pairings/{id}/redeem`. Cancel with `DELETE /pairings/{id}`. |
 | Access | `GET /agents` lists granted agents and channel metadata. `DELETE /grant` revokes the current grant. |
-| Chat | `GET` or `POST /agents/{id}/messages`. Keep the same origin ID across retries of one submission. |
+| Chat | `GET /latest-messages` returns the last message of every granted agent. `GET` or `POST /agents/{id}/messages`. Keep the same origin ID across retries of one submission. |
 | Catch-Up | `GET /catchup`, then `POST /catchup/{id}/selection` or `POST /catchup/{id}/opinion`. Check the feed's `partial_errors` even on success. |
 | Automations | `GET` or `POST /automations`, `POST /automations/{id}/pause` or `/resume`, and `DELETE /automations/{id}`. |
 | Calls | `POST /calls`, then under `/calls/{call_id}` submit `POST /turns`, stream `GET /events` (SSE), or interrupt with `POST /stop`. Delete the call to end it. |

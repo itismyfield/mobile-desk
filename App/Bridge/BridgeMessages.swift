@@ -105,7 +105,7 @@ struct BridgeDecisionResult: Codable, Sendable, Equatable {
 }
 
 extension BridgeClient {
-    func fetchMessages(agentID: String, limit: Int = 20, before: String? = nil, channelID: String? = nil, caching: Bool = true) async throws -> BridgeMessagesPage {
+    func fetchMessages(agentID: String, limit: Int = 20, before: String? = nil, channelID: String? = nil) async throws -> BridgeMessagesPage {
         guard Self.validPathSegment(agentID) else { throw BridgeError.invalidInput }
         let (base, grantVersion) = try await requireGrant()
         var queryItems = [URLQueryItem(name: "limit", value: String(min(max(limit, 1), 50)))]
@@ -143,7 +143,7 @@ extension BridgeClient {
             }
             throw err
         }
-        if caching, before == nil {
+        if before == nil {
             let key = Self.conversationKey(agentID: agentID, channelID: channelID)
             try? await store.update { state in
                 guard state.grantVersion == grantVersion else { return }

@@ -77,11 +77,12 @@ extension BridgeCacheSnapshot {
     func hasUnread(for agent: BridgeAgent, channelID: String?) -> Bool {
         let key = BridgeClient.conversationKey(agentID: agent.id, channelID: channelID)
         let cached = messagesByAgent[key]?.last { $0.role == "assistant" }
-        let latest = [cached, fetchedReply(for: agent, channelID: channelID)]
-            .compactMap(\.self)
-            .latestConversationMessage() ?? cached
-        guard let latest else { return false }
-        return lastReadMessageIDByConversation[key] != latest.id
+        if let fetched = fetchedReply(for: agent, channelID: channelID).flatMap({ BridgeTimestamp.date($0.createdAt) }),
+           fetched > cached.flatMap({ BridgeTimestamp.date($0.createdAt) }) ?? .distantPast {
+            return true
+        }
+        guard let cached else { return false }
+        return lastReadMessageIDByConversation[key] != cached.id
     }
 
     func hasAnyUnread(for agent: BridgeAgent) -> Bool {
@@ -99,41 +100,22 @@ extension BridgeCacheSnapshot {
 }
 
 extension BridgeClient {
-    private static let latestMessagePageLimit = 3
-
-    func refreshLatestMessages(agentIDs: [String]) async throws {
-        let latest = try await withThrowingTaskGroup(of: (String, BridgeMessage?).self) { group in
-            for agentID in agentIDs {
-                group.addTask {
-                    do {
-                        return (agentID, try await self.fetchLatestConversationMessage(agentID: agentID))
-                    } catch BridgeError.unauthorized {
-                        throw BridgeError.unauthorized
-                    } catch {
-                        return (agentID, nil)
-                    }
-                }
-            }
-            var found: [String: BridgeMessage] = [:]
-            for try await (agentID, message) in group {
-                found[agentID] = message
-            }
-            return found
-        }
-        try? await store.update { state in
-            guard state.grantVersion != nil else { return }
-            state.latestMessageByAgent.merge(latest) { _, fresh in fresh }
-        }
+    private struct LatestMessages: Decodable {
+        let messages: [String: BridgeMessage]
     }
 
-    private func fetchLatestConversationMessage(agentID: String) async throws -> BridgeMessage? {
-        var before: String?
-        for _ in 0..<Self.latestMessagePageLimit {
-            let page = try await fetchMessages(agentID: agentID, limit: 5, before: before, caching: false)
-            if let message = page.messages.latestConversationMessage() { return message }
-            guard let next = page.nextBefore, !next.isEmpty else { return nil }
-            before = next
+    func refreshLatestMessages() async throws {
+        let (base, grantVersion) = try await requireGrant()
+        let (data, status) = try await send(
+            base: base, method: "GET", path: "/api/mobile/v1/latest-messages",
+            grantVersion: grantVersion, jsonBody: nil
+        )
+        guard status == 200, let latest = try? JSONDecoder().decode(LatestMessages.self, from: data) else {
+            throw await handleFailure(status: status, data: data)
         }
-        return nil
+        try? await store.update { state in
+            guard state.grantVersion == grantVersion else { return }
+            state.latestMessageByAgent.merge(latest.messages) { _, fresh in fresh }
+        }
     }
 }

@@ -54,9 +54,7 @@ extension ChatModel {
             do {
                 let grant = try await client.redeemPairing(bridgeURL: bridgeAddress, pairingID: active.pairingID)
                 pairing = nil
-                grantVersion = grant.grantVersion
                 onEvent(.refreshUpdates)
-                agents = grant.agents
                 selectedAgentID = grant.agents.first?.id
                 selectedChannelID = grant.agents.first?.channels.first?.id
                 let redeemToken = conversationSwitchToken

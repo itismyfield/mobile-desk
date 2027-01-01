@@ -526,6 +526,54 @@ pub fn project_agent_messages(raw: &Value, agent_id: &str) -> Value {
     })
 }
 
+pub fn project_latest_messages(raw: &Value, allowed: &[String]) -> Value {
+    let mut messages = serde_json::Map::new();
+    let agents = raw.get("agents").and_then(Value::as_array);
+    for agent in agents.into_iter().flatten() {
+        let Some(agent_id) = non_empty_str(agent.get("id")).filter(|id| allowed.contains(id))
+        else {
+            continue;
+        };
+        let talk = &agent["last_talk"];
+        let (Some(role), Some(text), Some(created_at)) = (
+            non_empty_str(talk.get("role")),
+            non_empty_str(talk.get("text")),
+            non_empty_str(talk.get("created_at")),
+        ) else {
+            continue;
+        };
+        let created_at = match created_at.split_once('.') {
+            Some((seconds, fraction)) if fraction.ends_with('Z') => format!("{seconds}Z"),
+            _ => created_at,
+        };
+        let id = format!("latest:{created_at}");
+        let (mut text, attachments) = parse_user_attachments(&text, &id);
+        if attachments.is_empty()
+            && role == "user"
+            && let Some(block) = text.find("[첨부 파일]\n")
+        {
+            text = text[..block].trim().to_owned();
+        }
+        if text.is_empty() && attachments.is_empty() {
+            continue;
+        }
+        messages.insert(
+            agent_id,
+            json!({
+                "id": id,
+                "turn_id": id,
+                "role": role,
+                "text": text,
+                "created_at": created_at,
+                "channel_id": non_empty_str(talk.get("channel_id")),
+                "model": Value::Null,
+                "attachments": attachments,
+            }),
+        );
+    }
+    json!({ "messages": messages })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

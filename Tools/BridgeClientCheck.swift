@@ -277,32 +277,12 @@ private actor MockBridgeTransport {
                 return respond(403, #"{"error":"owner_session_required"}"#)
             }
             return respond(201, #"{"recorded":true,"event_id":"ev-99"}"#)
-        case ("GET", "/api/mobile/v1/agents/delta/messages"):
+        case ("GET", "/api/mobile/v1/latest-messages"):
             return respond(200, #"""
-            {
-              "agent_id": "delta",
-              "next_before": null,
-              "messages": [
-                {"id": "t9:user", "turn_id": "t9", "role": "user", "text": "빌드 됐어?", "created_at": "2026-12-31 08:23:30", "channel_id": "cc", "model": null},
-                {"id": "t9:assistant", "turn_id": "t9", "role": "assistant", "text": "빌드가 끝났습니다.", "created_at": "2026-12-31 08:23:30", "channel_id": "cc", "model": null},
-                {"id": "t10:user", "turn_id": "t10", "role": "user", "text": "[사용자 결정 ref=r1 · owner] 닫힌 결정 제목 → 선택: A", "created_at": "2026-12-31 08:43:56", "channel_id": "cc", "model": null}
-              ]
-            }
-            """#)
-        case ("GET", "/api/mobile/v1/agents/epsilon/messages"), ("GET", "/api/mobile/v1/agents/zeta/messages"):
-            let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
-                .first { $0.name == "before" }?.value.flatMap(Int.init) ?? 0
-            if cursor == 2, url.path.contains("epsilon") {
-                return respond(200, #"""
-                {"agent_id": "epsilon", "next_before": "3", "messages": [
-                  {"id": "e1:assistant", "turn_id": "e1", "role": "assistant", "text": "결정 이전 답", "created_at": "2026-12-31 07:00:00", "channel_id": "cc", "model": null}
-                ]}
-                """#)
-            }
-            return respond(200, #"""
-            {"agent_id": "paged", "next_before": "\#(cursor + 1)", "messages": [
-              {"id": "d\#(cursor):user", "turn_id": "d\#(cursor)", "role": "user", "text": "[사용자 결정 ref=r\#(cursor)] 닫힌 결정", "created_at": "2026-12-31 08:00:00", "channel_id": "cc", "model": null}
-            ]}
+            {"messages": {
+              "delta": {"id": "latest:1", "turn_id": "latest:1", "role": "assistant", "text": "빌드가 끝났습니다.", "created_at": "2026-12-31T08:23:30Z", "channel_id": "cc", "model": null, "attachments": []},
+              "epsilon": {"id": "latest:2", "turn_id": "latest:2", "role": "user", "text": "내일 다시 볼게", "created_at": "2026-12-31T07:00:00Z", "channel_id": null, "model": null, "attachments": []}
+            }}
             """#)
         case ("GET", "/api/mobile/v1/agents/alpha/messages"):
             if url.query?.contains("channel_id=ch-alpha-ag") == true {
@@ -601,8 +581,10 @@ private func checkUnread() throws {
     try expect(snapshot.hasUnread(for: agent, channelID: "cc") && !snapshot.hasUnread(for: agent, channelID: "ag"),
                "only the channel that received the reply is unread")
 
-    snapshot.lastReadMessageIDByConversation["theta#cc"] = "new"
-    try expect(!snapshot.hasAnyUnread(for: agent), "reading the fetched reply clears the dot")
+    snapshot.messagesByAgent["theta#cc"]?.append(reply("t2:assistant", "2026-12-31T08:10:00Z", channel: "cc"))
+    try expect(snapshot.hasAnyUnread(for: agent), "a loaded reply stays unread until it is read")
+    snapshot.lastReadMessageIDByConversation["theta#cc"] = "t2:assistant"
+    try expect(!snapshot.hasAnyUnread(for: agent), "reading the reply clears the dot, though the preview has no message number")
 
     snapshot.messagesByAgent["theta#cc"]?.append(reply("newest", "2026-12-31T08:20:00Z", channel: "cc"))
     snapshot.lastReadMessageIDByConversation["theta#cc"] = "newest"
@@ -1064,21 +1046,17 @@ struct BridgeClientCheck {
         try checkUnread()
         try checkTimeline()
         try await checkSharedState(in: tempDir)
-        try await client.refreshLatestMessages(agentIDs: ["delta", "unreachable-agent"])
+        let requestsBefore = await mock.recordedRequests.count
+        try await client.refreshLatestMessages()
+        let requestsAfter = await mock.recordedRequests.count
+        try expect(requestsAfter == requestsBefore + 1, "one request loads the last message of every agent")
         let refreshedSnapshot = await client.cachedSnapshot()
         let latest = refreshedSnapshot.latestMessage(for: "delta")
         try expect(latest?.text == "빌드가 끝났습니다." && latest?.createdAt == "2026-12-31T08:23:30Z",
-                   "refresh skips the closed decision and keeps the reply with its own time")
-        try expect(refreshedSnapshot.latestMessage(for: "unreachable-agent") == nil, "failed refresh leaves no message")
+                   "the picker shows the last message with its own time")
+        try expect(refreshedSnapshot.latestMessage(for: "epsilon")?.role == "user", "the last message can be yours")
+        try expect(refreshedSnapshot.latestMessage(for: "unknown-agent") == nil, "an agent without a conversation has no message")
         try expect(refreshedSnapshot.messagesByAgent == offlineSnap.messagesByAgent, "refresh leaves cached conversations alone")
-
-        try await client.refreshLatestMessages(agentIDs: ["epsilon", "zeta"])
-        let pagedSnapshot = await client.cachedSnapshot()
-        try expect(pagedSnapshot.latestMessage(for: "epsilon")?.text == "결정 이전 답",
-                   "refresh pages past closed decisions to the last conversation message")
-        try expect(pagedSnapshot.latestMessage(for: "zeta") == nil, "decision-only history yields no message")
-        let zetaRequests = await mock.recordedRequests.filter { $0.1.hasSuffix("/zeta/messages") }
-        try expect(zetaRequests.count == 3, "paging stops after three pages")
 
         let deniedStore = BridgeLocalStore(directory: tempDir.appendingPathComponent("denied"))
         try await deniedStore.update {
@@ -1095,7 +1073,7 @@ struct BridgeClientCheck {
         )
         await mock.setForceUnauthorized(true)
         do {
-            try await deniedClient.refreshLatestMessages(agentIDs: ["delta", "epsilon"])
+            try await deniedClient.refreshLatestMessages()
             throw CheckFailure(message: "a 401 during refresh must throw unauthorized")
         } catch BridgeError.unauthorized {}
         await mock.setForceUnauthorized(false)

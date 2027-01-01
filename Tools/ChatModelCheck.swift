@@ -149,6 +149,7 @@ private enum ChatModelCheck {
         try await olderMessages(folder)
         try await attachments(folder)
         try await connecting(folder)
+        try await sharedAccess(folder)
         print("ChatModelCheck passed (\(checks) checks)")
     }
 
@@ -320,4 +321,45 @@ private enum ChatModelCheck {
         try await eventually("disconnecting ends") { !f.model.busy }
         try expect(!f.model.connected && f.model.messages.isEmpty && f.model.notice == "deviceRevoked", "disconnecting clears the chat")
     }
+
+    private static func sharedAccess(_ folder: URL) async throws {
+        let f = try await Fixture(folder) {
+            $0.messagesByAgent["alpha"] = [message("t1", "assistant", "saved", minute: 1)]
+            $0.draftsByConversation["alpha"] = "unsent"
+        }
+        await f.server.setMessages([message("t1", "assistant", "saved", minute: 1)], for: "alpha")
+        try await f.open()
+        let store = f.model.client.store
+
+        let changes = Changes()
+        withObservationTracking { _ = f.model.connected } onChange: { changes.add() }
+        await f.model.client.setDraft("typing", agentID: "alpha", channelID: nil)
+        try expect(changes.count == 0, "saving a draft does not redraw views that only need the connection")
+
+        try await store.update { $0.agents.append(BridgeAgent(id: "gamma", name: "Gamma")) }
+        try expect(changes.count == 1 && f.model.agents.map(\.id) == ["alpha", "beta", "gamma"], "an agent list loaded on another screen shows in the chat")
+
+        try await store.update { $0.agents.removeAll { $0.id == "alpha" } }
+        try expect(f.model.connected && f.model.hasMissingSelection, "losing the open agent on another screen is noticed")
+        await f.model.closeIfAccessLost()
+        try expect(f.model.messages.isEmpty && f.model.draft.isEmpty && f.count("disconnected") == 0, "only the lost conversation closes")
+
+        await f.model.switchConversation(toAgentID: "beta", channelID: nil)
+        f.model.draft = "for beta"
+        await f.model.client.setDraft("for beta", agentID: "beta", channelID: nil)
+        try await store.clearGrant()
+        try expect(!f.model.connected && f.model.agents.isEmpty, "a connection that ended on another screen ends in the chat")
+        await f.model.closeIfAccessLost()
+        await f.model.closeIfAccessLost()
+        try expect(f.model.selectedAgentID == nil && f.model.draft.isEmpty && f.count("disconnected") == 1, "the chat clears once")
+        let kept = await f.model.client.cachedSnapshot().draftsByConversation["beta"]
+        try expect(kept == "for beta", "clearing the screen keeps the saved draft")
+    }
+}
+
+private final class Changes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    var count: Int { lock.withLock { value } }
+    func add() { lock.withLock { value += 1 } }
 }

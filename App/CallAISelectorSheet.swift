@@ -11,7 +11,6 @@ struct CallAISelectorSheet: View {
 
     @State private var draft: CallAISelection
     @State private var retryingBridge = false
-    @State private var cachedAgents: [BridgeAgent] = []
 
     init(runtime: CallRuntime) {
         self.runtime = runtime
@@ -109,7 +108,6 @@ struct CallAISelectorSheet: View {
         .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: draft.backend)
         .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: draft.unknownBackendRawValue)
         .task {
-            cachedAgents = await runtime.loadCachedPCAgents()
             reconcilePCAgentSelection()
             await runtime.refreshPCBridgeStatusIfNeeded()
             reconcilePCAgentSelection()
@@ -460,7 +458,7 @@ struct CallAISelectorSheet: View {
                 return text("PC 에이전트 선택 유지", "Keep PC Agent Selection")
             }
             return CallAISelection.saveTitle(
-                agentName: draft.agentName(in: runtime.pcBridgeStatus.agents + cachedAgents, locale: locale),
+                agentName: draft.agentName(in: runtime.pcBridgeStatus.agents + runtime.savedPCAgents, locale: locale),
                 locale: locale
             )
         }
@@ -492,7 +490,7 @@ struct CallAISelectorSheet: View {
             draft.pcAgentID = agents.first?.id
         case .checking, .unreachable:
             if draft.pcAgentID == nil {
-                draft.pcAgentID = cachedAgents.first?.id
+                draft.pcAgentID = runtime.savedPCAgents.first?.id
             }
         }
     }

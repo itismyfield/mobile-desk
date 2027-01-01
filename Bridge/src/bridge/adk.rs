@@ -334,6 +334,11 @@ impl AdkClient {
         self.send_json(Method::GET, &path, None, &[], true).await
     }
 
+    pub async fn fetch_last_talks(&self) -> Result<(StatusCode, Value), Failure> {
+        self.send_json(Method::GET, "/api/agents?last_talk=1", None, &[], true)
+            .await
+    }
+
     pub async fn fetch_agent_transcripts(
         &self,
         agent_id: &str,

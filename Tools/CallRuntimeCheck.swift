@@ -1166,7 +1166,7 @@ private enum CallRuntimeCheck {
         let lockCap = Capture()
         await lockShare.startScreenShare(capture: lockCap.start)
         lockCap.ready(layout)
-        try await eventually("lock share live") { lockShare.hasSession && lockShare.isScreenSharing }
+        try await eventually("lock share live") { lockShare.hasSession && !lockShare.connecting && lockShare.isScreenSharing }
         await lockShareDevices.peers[0].disconnect()
         try check(lockShare.isReconnecting && lockShare.isAutoReconnectActive && lockShare.isScreenSharing,
                   "screen share call waiting before lock")

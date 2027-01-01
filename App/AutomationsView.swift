@@ -227,10 +227,8 @@ struct AutomationsView: View {
     let client: BridgeClient
 
     @State private var automations: [BridgeAutomation] = []
-    @State private var agents: [BridgeAgent] = []
     @State private var selectedAgentID: String?
     @State private var fileWatchSupported = false
-    @State private var isPaired = false
     @State private var isLoading = false
     @State private var isOffline = false
     @State private var errorBanner: AutomationsErrorBanner?
@@ -248,6 +246,25 @@ struct AutomationsView: View {
 
     init(client: BridgeClient = .shared) {
         self.client = client
+    }
+
+    private var isDemo: Bool {
+        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
+        AutomationsDemoMode.current() != nil
+        #else
+        false
+        #endif
+    }
+
+    private var agents: [BridgeAgent] {
+        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
+        if isDemo { return AutomationsSampleData.agents }
+        #endif
+        return client.store.state.access.agents
+    }
+
+    private var isPaired: Bool {
+        isDemo || client.store.state.access.grantVersion != nil
     }
 
     private var canWrite: Bool {
@@ -340,6 +357,7 @@ struct AutomationsView: View {
                 contentList
             }
         }
+        .animation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion), value: isPaired)
         .navigationTitle("autoTitle")
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .automatic)
         .toolbar {
@@ -738,11 +756,9 @@ struct AutomationsView: View {
     private func loadInitialState() async {
         #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
         if let demo = AutomationsDemoMode.current() {
-            agents = AutomationsSampleData.agents
             selectedAgentID = agents.first?.id
             automations = AutomationsSampleData.automations()
             fileWatchSupported = false
-            isPaired = true
             isOffline = false
             switch demo {
             case .list:
@@ -760,11 +776,9 @@ struct AutomationsView: View {
         #endif
 
         let snapshot = await client.cachedSnapshot()
-        agents = snapshot.agents
         selectedAgentID = snapshot.selectedAgentID
         automations = snapshot.automations.filter { !hiddenIDs.contains($0.id) }
         fileWatchSupported = snapshot.fileWatchSupported
-        isPaired = snapshot.grantVersion != nil
         if isPaired {
             await refreshRemote()
         }
@@ -782,14 +796,12 @@ struct AutomationsView: View {
         do {
             async let fetchedAutomations = client.fetchAutomations()
             async let fetchedAgents = client.fetchAgents()
-            let (list, agentList) = try await (fetchedAutomations, fetchedAgents)
+            let (list, _) = try await (fetchedAutomations, fetchedAgents)
             let updatedSnapshot = await client.cachedSnapshot()
             let filtered = list.filter { !hiddenIDs.contains($0.id) }
             withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
                 automations = filtered
-                agents = agentList
                 fileWatchSupported = updatedSnapshot.fileWatchSupported
-                isPaired = true
                 isOffline = false
                 errorBanner = nil
             }
@@ -801,10 +813,8 @@ struct AutomationsView: View {
             withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
                 switch bridgeError {
                 case .notPaired:
-                    isPaired = false
                     isOffline = false
                 case .unauthorized:
-                    isPaired = false
                     isOffline = false
                     errorBanner = .key("autoUnauthorized")
                 case .timedOut, .unreachable:
@@ -932,7 +942,6 @@ struct AutomationsView: View {
             guard let bridgeError else { return }
             switch bridgeError {
             case .unauthorized:
-                isPaired = false
                 errorBanner = .key("autoUnauthorized")
             case .rateLimited:
                 errorBanner = .key("autoRateLimited")
@@ -1029,7 +1038,6 @@ struct AutomationsView: View {
             automations.insert(staged.automation, at: safeIndex)
             switch bridgeError {
             case .unauthorized:
-                isPaired = false
                 errorBanner = .key("autoUnauthorized")
             case .rateLimited:
                 errorBanner = .key("autoRateLimited")

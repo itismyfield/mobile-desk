@@ -202,7 +202,8 @@ final class CallRuntime: SkydiveCommandHost {
     var recallTasks = [UUID: Task<Void, Never>]()
     let defaults: UserDefaults?
     let pcBridgeProbe: (@Sendable () async -> CallPCBridgeStatus)?
-    let loadCachedPCAgents: @Sendable () async -> [BridgeAgent]
+    @ObservationIgnored private let readPCAgents: @MainActor () -> [BridgeAgent]
+    var savedPCAgents: [BridgeAgent] { readPCAgents() }
     let bridgeCallSessionFactory: @Sendable () -> any BridgeCallSessionProtocol
     let dictationBackend: (any DictationBackend)?
     let bridgeAudioActivator: (any CallAudioActivator)?
@@ -324,7 +325,7 @@ final class CallRuntime: SkydiveCommandHost {
             networkMonitor: SystemNetworkPathMonitor(),
             registerIntents: true,
             pcBridgeProbe: Self.makeBridgeProbe(client: .shared),
-            loadCachedPCAgents: { await BridgeClient.shared.cachedSnapshot().agents },
+            readPCAgents: { BridgeClient.shared.store.state.access.agents },
             bridgeCallSessionFactory: { BridgeCallSession(client: .shared) },
             dictationBackend: AppleDictationBackend(),
             bridgeAudioActivator: SystemCallAudio(),
@@ -386,7 +387,7 @@ final class CallRuntime: SkydiveCommandHost {
         callReconnectWindow: Duration? = nil,
         initialPCBridgeStatus: CallPCBridgeStatus = .unreachable,
         pcBridgeProbe: (@Sendable () async -> CallPCBridgeStatus)? = nil,
-        loadCachedPCAgents: @escaping @Sendable () async -> [BridgeAgent] = { [] },
+        readPCAgents: @escaping @MainActor () -> [BridgeAgent] = { [] },
         bridgeCallSessionFactory: @escaping @Sendable () -> any BridgeCallSessionProtocol = {
             BridgeCallSession(client: .shared)
         },
@@ -406,7 +407,7 @@ final class CallRuntime: SkydiveCommandHost {
         self.callAISelection = CallAISelectionStore.load(from: defaults)
         self.pcBridgeStatus = initialPCBridgeStatus
         self.pcBridgeProbe = pcBridgeProbe
-        self.loadCachedPCAgents = loadCachedPCAgents
+        self.readPCAgents = readPCAgents
         self.bridgeCallSessionFactory = bridgeCallSessionFactory
         self.dictationBackend = dictationBackend
         self.bridgeAudioActivator = bridgeAudioActivator
