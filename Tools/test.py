@@ -566,6 +566,8 @@ def portable_swift_checks():
               *BRIDGE_SOURCES, "App/CrateDeviceIdentity.swift", "App/TunnelProtocol.swift", "Tools/CrateDeviceCheck.swift",
               "-o", "build/crate-device-check")
         check("build/crate-device-check")
+        check("swiftc", "-typecheck", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+              *BRIDGE_SOURCES, "App/TunnelProtocol.swift", "Tools/AgentDeskCheck.swift")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           *BRIDGE_SOURCES, "App/Chat/ChatNavigation.swift", "App/TunnelProtocol.swift", "App/SharedWidgetStore.swift",
           "App/SharedHandoffInbox.swift", "ShareExtension/ShareModel.swift", "Tools/WidgetShareCheck.swift",

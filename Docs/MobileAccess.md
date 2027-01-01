@@ -16,3 +16,13 @@ Each device request carries a fresh ES256 P-256 `DPoP` proof for the method and 
 The [shared fixture](../Bridge/tests/fixtures/mobile_v1_contract.json) covers agents, chat, Catch-Up and error responses. Message acceptance (202) does not confirm delivery. A 502 with `delivery_unknown` means the upstream may have accepted the message. Check the conversation before resending. Distinguish this from `send_failed` and `upstream_denied`. A 401 means device authorization failed. For 403 `owner_session_required`, renew the Mac session with `mobile-call-bridge owner-session login`.
 
 Run `python3 -B Tools/test.py` and `cargo test --locked --manifest-path Bridge/Cargo.toml mobile_v1_contract` to exercise the Swift and Rust sides offline.
+
+The fixture holds answers we wrote, so it cannot show that an AgentDesk server changed. To check against a real server, run this on a Mac:
+
+```sh
+python3 -B Tools/agentdesk_check.py --agentdesk /path/to/agentdesk
+```
+
+It starts a temporary PostgreSQL, AgentDesk server and bridge on loopback, then uses the app's own `BridgeClient` to pair, list agents, chat, answer a Catch-Up decision, manage automations and revoke the grant. It deletes everything it started, except the build in `Bridge/target`. Discord and the agent's answers are synthetic. The command refuses to start if a path, database or port points outside the temporary ones. AgentDesk, `herdr-core`, the bridge and the device side also run in a sandbox that blocks `/Users` and every network address except the temporary ports.
+
+You need Xcode, Rust, PostgreSQL (`initdb` on `PATH`), `herdr-core` (on `PATH` or given with `--herdr-core`), and an AgentDesk build that serves `/api/mobile/v2/bridge`. AgentDesk 0.1.4 does not, so CI does not run this check.
