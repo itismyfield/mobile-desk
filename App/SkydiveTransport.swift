@@ -5,6 +5,7 @@ protocol SkydivePeerConnection: Sendable {
     func applyRemoteAnswer(_ sdp: String) async throws
     func sendDataChannelMessage(_ data: Data) async throws
     func setMicrophoneIsolated(_ isolated: Bool) async
+    func microphoneLevel() async -> Double?
     func close() async
 }
 
@@ -158,6 +159,10 @@ actor SkydiveTransport: CallTransport {
 
     func isolateMicrophone(_ isolated: Bool, connectionID: Int) async {
         await activeConnection(connectionID)?.peer.setMicrophoneIsolated(isolated)
+    }
+
+    func microphoneLevel(connectionID: Int) async -> Double? {
+        await activeConnection(connectionID)?.peer.microphoneLevel()
     }
 
     @discardableResult

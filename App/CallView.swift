@@ -808,6 +808,9 @@ struct CallView: View {
                     Button("안녕 보내기") { Task { _ = await runtime.sendText("안녕! 들리면 짧게 대답해 줘.") } }
                         .buttonStyle(.bordered)
                         .disabled(!interactive)
+                    Button("끝난 일") { runtime.traceTestTaskResult() }
+                        .buttonStyle(.bordered)
+                        .disabled(!interactive)
                     Button("47x29") { Task { _ = await runtime.sendText("계산기에서 47 곱하기 29를 계산해 줘.") } }
                         .buttonStyle(.bordered)
                         .disabled(!interactive)
@@ -831,6 +834,10 @@ struct CallView: View {
                     Text(record.line)
                         .font(.caption2.monospaced())
                 }
+            }
+            if !diag.taskResultTrace.isEmpty {
+                Text("task=\(diag.taskResultTrace)")
+                    .font(.caption2.monospaced())
             }
             Text("login=\(diag.loginStatus) http=\(diag.httpStatus) ice=\(diag.iceCandidates) sess=\(diag.sessionCreated) ev=\(diag.inboundEvents) tx=\(diag.textSent)")
                 .font(.caption.monospaced())

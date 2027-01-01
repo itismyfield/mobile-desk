@@ -18,6 +18,7 @@ final class CallTestDiagnostics {
     var sessionCreated = 0
     var inboundEvents = 0
     var textSent = 0
+    var taskResultTrace = ""
     var videoFramesSent = 0
     var allBlackFrames = 0
     var lastRenderMs = 0

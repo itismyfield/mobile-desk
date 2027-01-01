@@ -67,6 +67,15 @@ class DeviceProjectTests(unittest.TestCase):
         self.assertIn("path: ../App/CallAppIntents.swift\n", widgets_sources)
         deps.validate_spec()
 
+    def test_extensions_compile_the_same_app_files_as_the_simulator_project(self):
+        simulator = block((deps.ROOT / "project.yml").read_text(encoding="utf-8"), "targets")
+        device = block(self.spec, "targets")
+        for target in ("MobileDeskShare", "MobileDeskWidgets"):
+            def files(targets):
+                return sorted(re.findall(r"path: (?:\.\./)?(App/\S+)", block(block(targets, target), "sources")))
+            self.assertTrue(files(device))
+            self.assertEqual(files(device), files(simulator), target)
+
     def test_control_center_single_widget_and_intents(self):
         widget_src = (deps.ROOT / "Widgets/ControlLiveActivityWidget.swift").read_text(encoding="utf-8")
         control_widgets = re.findall(r"\bstruct\s+(\w+)\s*:\s*ControlWidget\b", widget_src)

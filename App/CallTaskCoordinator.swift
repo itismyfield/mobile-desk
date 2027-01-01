@@ -4,6 +4,10 @@ import UserNotifications
 #endif
 
 extension CallRuntime {
+    static let quietChecksBeforeTaskResult = 3
+    static let extraQuietChecksAfterOwnerSpeech = 9
+    static let microphoneSpeechLevel = 0.05
+
     var isUserSpeakingForTaskAnnouncement: Bool {
         if activeBridgeCall?.heardSpeechInCycle == true {
             return true
@@ -109,6 +113,8 @@ extension CallRuntime {
         taskAnnouncementRetryTask?.cancel()
         taskAnnouncementRetryTask = nil
         isTaskAnnouncementSpeaking = false
+        taskResultConnectionID = nil
+        skydiveReplyPending = false
         let unspoken = taskStatus.drainUnspokenOnCallEnd()
         taskStatus.clearSessionHistory()
         lastTaskEventSeq = nil
@@ -131,6 +137,10 @@ extension CallRuntime {
     func flushTaskAnnouncementsIfReady() {
         guard hasSession else { return }
         guard case .live = state else { return }
+        if activeBridgeCall == nil, let skydiveTransport = transport as? SkydiveTransport {
+            handTaskResultsToSkydive(skydiveTransport)
+            return
+        }
         guard let next = taskStatus.beginNextAnnouncementIfReady(
             userSpeaking: isUserSpeakingForTaskAnnouncement,
             aiSpeaking: isAISpeakingForTaskAnnouncement
@@ -160,15 +170,17 @@ extension CallRuntime {
             }
             return
         }
-        let dataPayload = CallTaskStatusController.aiDataPayload(for: completed)
         if let screenLoop = activeBridgeCall?.screenControl {
+            let dataPayload = CallTaskStatusController.aiDataPayload(for: completed)
             Task { _ = await screenLoop.appendMemory(dataPayload) }
-        } else if let activeID = connectionID, let skydiveTransport = transport as? SkydiveTransport {
-            Task { @MainActor [weak self] in
-                guard let self, self.connectionID == activeID, case .live = self.state else { return }
-                _ = await skydiveTransport.sendText(dataPayload, connectionID: activeID)
-            }
         }
+        acknowledgeTaskAnnouncement(completed)
+        if !taskStatus.pendingAnnouncements.isEmpty {
+            flushTaskAnnouncementsIfReady()
+        }
+    }
+
+    private func acknowledgeTaskAnnouncement(_ completed: BridgeTaskFinishedEvent) {
         let eventID = completed.eventID
         if let onAckTaskEvent {
             Task { await onAckTaskEvent(eventID) }
@@ -176,9 +188,71 @@ extension CallRuntime {
             let bridgeClient = taskEventBridgeClient
             Task { await bridgeClient.ackTaskEvent(id: eventID) }
         }
-        if !taskStatus.pendingAnnouncements.isEmpty {
+    }
+
+    private func handTaskResultsToSkydive(_ skydive: SkydiveTransport) {
+        if let handedOff = taskResultConnectionID, handedOff != connectionID {
+            taskResultConnectionID = nil
+            taskStatus.cancelInFlightAnnouncement()
+        }
+        guard taskAnnouncementRetryTask == nil, taskStatus.inFlightAnnouncement == nil,
+              !taskStatus.pendingAnnouncements.isEmpty else { return }
+        taskAnnouncementRetryTask = Task { @MainActor [weak self] in
+            var quietChecks = 0
+            while let self, case .live = self.state, let id = self.connectionID,
+                  !self.taskStatus.pendingAnnouncements.isEmpty {
+                let microphone = await skydive.microphoneLevel(connectionID: id)
+                guard !Task.isCancelled else { return }
+                if self.isUserSpeakingForTaskAnnouncement || (microphone ?? 0) >= Self.microphoneSpeechLevel {
+                    quietChecks = -Self.extraQuietChecksAfterOwnerSpeech
+                } else {
+                    quietChecks = self.connectionID == id && self.canHandTaskResultToSkydive ? quietChecks + 1 : min(quietChecks, 0)
+                }
+                if quietChecks >= Self.quietChecksBeforeTaskResult {
+                    await self.sendNextTaskResult(connectionID: id)
+                    guard !Task.isCancelled else { return }
+                    break
+                }
+                do { try await Task.sleep(for: self.taskAnnouncementPollInterval) } catch { return }
+            }
+            self?.taskAnnouncementRetryTask = nil
+        }
+    }
+
+    private var canHandTaskResultToSkydive: Bool {
+        sessionStartedConnectionID == connectionID && !idleMonitor.isPaused && !isAISpeakingForTaskAnnouncement
+    }
+
+    private func sendNextTaskResult(connectionID id: Int) async {
+        guard let next = taskStatus.beginNextAnnouncementIfReady(userSpeaking: false, aiSpeaking: false) else { return }
+        taskResultConnectionID = id
+        inkText = CallTaskStatusController.spokenAnnouncement(for: next, defaults: defaults)
+        if await !sendText(CallTaskStatusController.aiDataPayload(for: next)), taskResultConnectionID == id {
+            taskResultConnectionID = nil
+            taskStatus.cancelInFlightAnnouncement()
+        }
+    }
+
+    func skydiveReplyDidFinish() {
+        guard skydiveReplyPending else { return }
+        skydiveReplyPending = false
+        if let connectionID, taskResultConnectionID == connectionID {
+            taskResultConnectionID = nil
+            if let completed = taskStatus.completeInFlightAnnouncement() {
+                acknowledgeTaskAnnouncement(completed)
+            }
             flushTaskAnnouncementsIfReady()
         }
+        if taskStatus.card?.state == .inProgress, idleMonitor.activeCommandCount == 0 {
+            taskStatus.markDone()
+            syncLiveActivityOnPublish()
+        }
+    }
+
+    func skydiveTaskContinues() {
+        guard let card = taskStatus.card, card.state == .done else { return }
+        taskStatus.beginTask(goal: card.goal)
+        syncLiveActivityOnPublish()
     }
 
     func taskAnnouncementPlaybackDidFinish(finished: Bool) {
@@ -226,6 +300,32 @@ extension CallRuntime {
         taskStatus.markUnknown(reason: reason)
         syncLiveActivityOnPublish()
     }
+
+    #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+    func traceTestTaskResult() {
+        guard let skydive = transport as? SkydiveTransport, let id = connectionID else { return }
+        let names = [("Alpha", "The app build finished and all 12 tests passed."), ("Beta", "The weekly report is ready.")].map { agent, summary in
+            let name = "test:\(UUID().uuidString)"
+            handleIncomingTaskEvent(BridgeTaskFinishedEvent(
+                seq: lastTaskEventSeq ?? 0, eventID: name, source: "notifier", kind: "completed",
+                agentID: agent.lowercased(), agentName: agent, title: agent, summary: summary
+            ))
+            return name
+        }
+        diagnostics.taskResultTrace = ""
+        Task { @MainActor [weak self] in
+            for _ in 0..<60 {
+                guard let self, self.connectionID == id else { return }
+                let microphone = await skydive.microphoneLevel(connectionID: id)
+                let done = names.filter(self.taskStatus.spokenEventIDs.contains).count
+                let mark = "\(done)" + (self.taskStatus.inFlightAnnouncement != nil ? "s" : "w")
+                    + (self.isAISpeakingForTaskAnnouncement ? "v" : "q")
+                self.diagnostics.taskResultTrace += mark + (microphone.map { "\(Int(($0 * 100).rounded())) " } ?? "- ")
+                try? await Task.sleep(for: .milliseconds(350))
+            }
+        }
+    }
+    #endif
 
     private func postFallbackTaskNotification(_ event: BridgeTaskFinishedEvent) {
         #if os(iOS)

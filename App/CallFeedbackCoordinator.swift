@@ -670,6 +670,7 @@ extension CallRuntime {
         let plan = Self.incrementalSpeechText(previous: spokenInkText, next: text, isSpeaking: speaking)
         inkText = text
         spokenInkText = text
+        skydiveReplyPending = activeBridgeCall == nil && !isTransientFeedback
         if !coordinator.isForeground, text != lastBackgroundInkNotification {
             lastBackgroundInkNotification = text
             #if os(iOS)
@@ -711,6 +712,11 @@ extension CallRuntime {
         if liveActivityText != goalText {
             liveActivityText = goalText
         }
+    }
+
+    func reportTaskFailure(_ reason: String) {
+        guard connectionID != nil else { return }
+        failCurrentTask(reason: reason, speak: false)
     }
 
     func updateGoal(_ goal: String) {

@@ -6,6 +6,19 @@ import AVFAudio
 enum SpeechVoiceCheck {
     @MainActor
     static func run() {
+        let first = NSObject(), second = NSObject(), unknown = NSObject()
+        var queue = SpeechPlaybackQueue()
+        precondition(queue.isEmpty && !queue.clear())
+        queue.add(ObjectIdentifier(first))
+        queue.add(ObjectIdentifier(second))
+        precondition(!queue.endedLast(ObjectIdentifier(first)) && !queue.isEmpty)
+        precondition(!queue.endedLast(ObjectIdentifier(unknown)))
+        precondition(queue.endedLast(ObjectIdentifier(second)) && queue.isEmpty)
+        queue.add(ObjectIdentifier(first))
+        precondition(queue.clear() && queue.isEmpty)
+        queue.add(ObjectIdentifier(second))
+        precondition(!queue.endedLast(ObjectIdentifier(first)) && !queue.isEmpty)
+
         typealias Voice = SpeechVoiceDescriptor
         let compact = Voice(identifier: "compact", name: "Yuna", language: "ko-KR", quality: .default)
         let enhanced = Voice(identifier: "enhanced", name: "Yuna", language: "ko-KR", quality: .enhanced)

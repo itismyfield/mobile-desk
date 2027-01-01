@@ -184,6 +184,8 @@ targets:
       - path: ../App/SharedWidgetStore.swift
       - path: ../App/TunnelProtocol.swift
       - path: ../App/Bridge
+      - path: ../App/AppHaptics.swift
+      - path: ../App/TouchTargetButtonStyle.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "$(MOBILE_DESK_APP_ID).share"

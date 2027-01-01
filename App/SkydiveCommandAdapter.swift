@@ -27,6 +27,7 @@ protocol SkydiveCommandHost: AnyObject {
     func rememberMemoryAuto(topic: String, content: String) -> Bool
     func recallMemory(query: String) -> Bool
     func updateGoal(_ goal: String)
+    func reportTaskFailure(_ reason: String)
 }
 
 extension SkydiveCommandHost {
@@ -47,6 +48,8 @@ extension SkydiveCommandHost {
     }
 
     func updateGoal(_ goal: String) {}
+
+    func reportTaskFailure(_ reason: String) {}
 }
 
 @MainActor
@@ -235,10 +238,11 @@ final class SkydiveCommandAdapter {
     private static let recallPrefix = "[[mobiledesk:recall:"
     private static let openSettingPrefix = "[[mobiledesk:open_setting:"
     private static let goalPrefix = "[[mobiledesk:goal:"
+    private static let failedPrefix = "[[mobiledesk:failed:"
 
-    private static func parseGoal(_ raw: String) -> String? {
+    private static func parseShortText(_ raw: String, prefix: String) -> String? {
         guard raw.hasSuffix("]]") else { return nil }
-        let payload = String(raw.dropFirst(Self.goalPrefix.count).dropLast(2))
+        let payload = String(raw.dropFirst(prefix.count).dropLast(2))
         guard !payload.contains("]]") else { return nil }
         let flattened = payload
             .components(separatedBy: .whitespacesAndNewlines)
@@ -309,8 +313,15 @@ final class SkydiveCommandAdapter {
            let raw = (body["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) {
             if raw.hasPrefix(Self.goalPrefix) {
                 guard !closed, !stopped, revision == generation else { return false }
-                if let goal = Self.parseGoal(raw) {
+                if let goal = Self.parseShortText(raw, prefix: Self.goalPrefix) {
                     host.updateGoal(goal)
+                }
+                return true
+            }
+            if raw.hasPrefix(Self.failedPrefix) {
+                guard !closed, !stopped, revision == generation else { return false }
+                if let reason = Self.parseShortText(raw, prefix: Self.failedPrefix) {
+                    host.reportTaskFailure(reason)
                 }
                 return true
             }

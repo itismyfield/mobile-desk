@@ -1,6 +1,23 @@
 #if canImport(AVFAudio)
 import AVFAudio
 
+struct SpeechPlaybackQueue {
+    private var playing: Set<ObjectIdentifier> = []
+
+    var isEmpty: Bool { playing.isEmpty }
+
+    mutating func add(_ id: ObjectIdentifier) { playing.insert(id) }
+
+    mutating func endedLast(_ id: ObjectIdentifier) -> Bool {
+        playing.remove(id) != nil && playing.isEmpty
+    }
+
+    mutating func clear() -> Bool {
+        defer { playing.removeAll() }
+        return !playing.isEmpty
+    }
+}
+
 @available(iOS 17.0, macOS 14.0, *)
 @MainActor
 final class CallVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
@@ -9,6 +26,8 @@ final class CallVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private let synthesizer = AVSpeechSynthesizer()
+    private var queue = SpeechPlaybackQueue()
+    private var utterances: [AVSpeechUtterance] = []
     var onPlaybackEvent: (@MainActor (PlaybackEvent) -> Void)?
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
     var testVolume: Float?
@@ -21,7 +40,7 @@ final class CallVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
         synthesizer.delegate = self
     }
 
-    var isSpeaking: Bool { synthesizer.isSpeaking }
+    var isSpeaking: Bool { !queue.isEmpty }
 
     func speak(_ text: String, language: String? = nil, useCallAudio: Bool = true) {
         guard let utterance = SpeechVoice.utterance(for: text, language: language) else { return }
@@ -33,20 +52,30 @@ final class CallVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
         #if MOBILE_DESK_LOCAL_TUNNEL_TEST
         if let testVolume { utterance.volume = testVolume }
         #endif
+        queue.add(ObjectIdentifier(utterance))
+        utterances.append(utterance)
         synthesizer.speak(utterance)
     }
 
     func stop() {
+        let wasSpeaking = queue.clear()
+        utterances.removeAll()
         synthesizer.stopSpeaking(at: .immediate)
+        guard wasSpeaking else { return }
+        Task { @MainActor [weak self] in
+            guard let self, !self.isSpeaking else { return }
+            self.onPlaybackEvent?(.cancelled)
+        }
+    }
+
+    private func ended(_ id: ObjectIdentifier, _ event: PlaybackEvent) {
+        let last = queue.endedLast(id)
+        utterances.removeAll { ObjectIdentifier($0) == id }
+        if last { onPlaybackEvent?(event) }
     }
 
     func speak(_ utterance: AVSpeechUtterance) {
         speak(utterance.speechString, language: utterance.voice?.language)
-    }
-
-    @discardableResult
-    func stopSpeaking(at boundary: AVSpeechBoundary) -> Bool {
-        synthesizer.stopSpeaking(at: boundary)
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
@@ -65,11 +94,10 @@ final class CallVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if !self.synthesizer.isSpeaking {
-                self.onPlaybackEvent?(.finished)
-            }
+            self.ended(id, .finished)
             #if MOBILE_DESK_LOCAL_TUNNEL_TEST
             let ms = self.startedAt.map { Int($0.duration(to: .now) / .milliseconds(1)) } ?? 0
             self.startedAt = nil
@@ -79,11 +107,10 @@ final class CallVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if !self.synthesizer.isSpeaking {
-                self.onPlaybackEvent?(.cancelled)
-            }
+            self.ended(id, .cancelled)
             #if MOBILE_DESK_LOCAL_TUNNEL_TEST
             let ms = self.startedAt.map { Int($0.duration(to: .now) / .milliseconds(1)) } ?? 0
             self.startedAt = nil

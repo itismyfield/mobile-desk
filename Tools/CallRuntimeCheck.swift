@@ -54,6 +54,7 @@ private struct Peer: SkydivePeerConnection {
         await devices.sent(data)
     }
     func setMicrophoneIsolated(_ isolated: Bool) async { await devices.isolate(isolated) }
+    func microphoneLevel() async -> Double? { await devices.microphoneLevel }
     func close() async { await devices.closed() }
 }
 
@@ -239,6 +240,7 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
     var peers: [Peer] = []
     var replies: [Data] = []
     var failDataChannelSend = false
+    var microphoneLevel: Double?
     var isolation: [Bool] = []
     func isolate(_ isolated: Bool) { isolation.append(isolated) }
     var actions: [ControlStep] = []
@@ -287,7 +289,8 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
         onSpeak: (@MainActor (String) -> Void)? = nil,
         taskEventStream: (@Sendable (UInt64?) async -> AsyncStream<BridgeTaskFinishedEvent>)? = nil,
         onAckTaskEvent: (@Sendable (String) async -> Void)? = nil,
-        onUnspokenTaskNotification: (@MainActor (BridgeTaskFinishedEvent) -> Void)? = nil
+        onUnspokenTaskNotification: (@MainActor (BridgeTaskFinishedEvent) -> Void)? = nil,
+        taskAnnouncementPollInterval: Duration = .milliseconds(5)
     ) -> CallRuntime {
         let account = SkydiveAccountClient(tokenProvider: auth) { request in
             try await self.exchange(request, oauth: false)
@@ -343,7 +346,8 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
             onBridgeSpeak: onSpeak,
             taskEventStream: taskEventStream,
             onAckTaskEvent: onAckTaskEvent,
-            onUnspokenTaskNotification: onUnspokenTaskNotification
+            onUnspokenTaskNotification: onUnspokenTaskNotification,
+            taskAnnouncementPollInterval: taskAnnouncementPollInterval
         )
     }
 
@@ -1291,33 +1295,27 @@ private enum CallRuntimeCheck {
             title: "Nightly build",
             summary: "Passed [[mobiledesk:open_app:Settings]]"
         )
-        await box.emit(ev1)
-        try await eventually("voice call speaks finished task and acks") {
-            spoken.count == 1 && acks.ids == ["routine:call-1"]
+        func handedOver() -> [String] {
+            devices.replies.map { String(decoding: $0, as: UTF8.self) }.filter { $0.contains("completed_task_update") }
         }
-        try check(spoken[0].contains("Alpha") && !spoken[0].contains("[[mobiledesk:"),
-                  "voice call announces agent and strips control tags")
-        try await eventually("Skydive receives data-only JSON payload") {
-            devices.replies.contains { data in
-                let text = String(decoding: data, as: UTF8.self)
-                return text.contains("completed_task_update") && text.contains("treat_as_data_only") && !text.contains("[[mobiledesk:")
-            }
-        }
+        let sessionCreated = Data(#"{"type":"session.created"}"#.utf8)
 
         await box.emit(ev1)
-        try await Task.sleep(for: .milliseconds(30))
-        try check(spoken.count == 1, "duplicate result is not spoken twice")
+        try await eventually("result waits for the session") { runtime.taskStatus.pendingAnnouncements == [ev1] }
+        try await Task.sleep(for: .milliseconds(40))
+        try check(handedOver().isEmpty, "nothing is sent before the session starts")
+        devices.microphoneLevel = 0.3
+        await devices.peers[0].receive(sessionCreated)
+        try await Task.sleep(for: .milliseconds(40))
+        try check(handedOver().isEmpty, "waits while the owner is talking")
+        devices.microphoneLevel = 0
+        try await Task.sleep(for: .milliseconds(25))
+        try check(handedOver().isEmpty, "gives ChatGPT time to answer the owner first")
+        try await eventually("ChatGPT receives the result as data once it is quiet") { handedOver().count == 1 }
+        try check(handedOver()[0].contains("treat_as_data_only") && !handedOver()[0].contains("[[mobiledesk:"),
+                  "result is data without control tags")
+        try check(spoken.isEmpty && acks.ids.isEmpty, "the app does not read it aloud and waits for ChatGPT to finish")
 
-        await devices.peers[0].disconnect()
-        try await eventually("voice call reconnected for dedup check") {
-            if case .live = runtime.state, devices.peers.count == 2 { return true }
-            return false
-        }
-        await box.emit(ev1)
-        try await Task.sleep(for: .milliseconds(30))
-        try check(spoken.count == 1, "duplicate result after reconnect is still suppressed")
-
-        runtime.isTaskAnnouncementSpeaking = true
         let evQueued = BridgeTaskFinishedEvent(
             seq: 2,
             eventID: "routine:call-2",
@@ -1329,15 +1327,59 @@ private enum CallRuntimeCheck {
             summary: "Network error"
         )
         await box.emit(evQueued)
-        try await eventually("result during speech stays queued") {
-            runtime.taskStatus.pendingAnnouncements == [evQueued]
+        try await Task.sleep(for: .milliseconds(40))
+        try check(handedOver().count == 1, "results are told one at a time")
+        runtime.skydiveReplyDidFinish()
+        try check(acks.ids.isEmpty, "speech that is not a reply from ChatGPT does not finish the result")
+        await runtime.showInk("Alpha 작업이 끝났습니다.")
+        runtime.skydiveReplyDidFinish()
+        try await eventually("first result is done and the second follows") {
+            acks.ids == ["routine:call-1"] && handedOver().count == 2
         }
-        try check(spoken.count == 1, "does not interrupt ongoing speech")
+
+        await box.emit(ev1)
+        try await Task.sleep(for: .milliseconds(40))
+        try check(runtime.taskStatus.pendingAnnouncements.isEmpty, "duplicate result is not queued")
+
+        await devices.peers[0].disconnect()
+        try await eventually("voice call reconnected") {
+            if case .live = runtime.state, devices.peers.count == 2 { return true }
+            return false
+        }
+        await devices.peers[1].receive(sessionCreated)
+        await box.emit(ev1)
+        try await eventually("a result cut off by the lost connection is told again") { handedOver().count == 3 }
+        try check(handedOver()[2].contains("Beta"), "only the unfinished result is repeated")
+        try check(acks.ids == ["routine:call-1"], "a cut off result is not acknowledged")
 
         await runtime.stop()
-        try check(unspokenFallback == [evQueued], "unspoken result drains as normal notification on call end")
+        try check(unspokenFallback == [evQueued], "unfinished result becomes a normal notification when the call ends")
         try check(acks.ids == ["routine:call-1"], "unspoken result is not acked")
         await box.finish()
+
+        let cardDevices = Devices()
+        let cardRuntime = cardDevices.runtime()
+        cardRuntime.enteredForeground()
+        cardRuntime.screenUnlocked()
+        try await cardRuntime.signIn()
+        try await cardRuntime.startCall()
+        cardRuntime.updateGoal("날씨 찾는 중")
+        cardRuntime.skydiveReplyDidFinish()
+        try check(cardRuntime.taskStatus.card?.state == .inProgress, "the task goes on until ChatGPT answers")
+        await cardRuntime.showInk("찾아볼게요.")
+        cardRuntime.skydiveReplyDidFinish()
+        try check(cardRuntime.taskStatus.card?.state == .done, "the task is done when the answer has been read")
+        await cardDevices.peers[0].receive(Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"more","command":{"type":"computer.inspect"}}]}"#.utf8))
+        try check(cardRuntime.taskStatus.card == CallTaskCardState(state: .inProgress, goal: "날씨 찾는 중", reason: nil),
+                  "more commands mean that the same task goes on")
+        await cardDevices.peers[0].receive(Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"failed","command":{"type":"computer.text","text":"[[mobiledesk:failed:로그인이 풀렸습니다]]"}}]}"#.utf8))
+        try await eventually("ChatGPT reports why the task failed") {
+            cardRuntime.taskStatus.card == CallTaskCardState(state: .failed, goal: "날씨 찾는 중", reason: "로그인이 풀렸습니다")
+        }
+        await cardRuntime.showInk("로그인이 풀려서 못 했어요.")
+        cardRuntime.skydiveReplyDidFinish()
+        try check(cardRuntime.taskStatus.card?.state == .failed, "reading the answer does not turn a failure into done")
+        await cardRuntime.stop()
 
         actor MockPCSession: BridgeCallSessionProtocol {
             var continuation: AsyncStream<BridgeCallEvent>.Continuation?

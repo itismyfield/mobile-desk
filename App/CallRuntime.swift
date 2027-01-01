@@ -231,6 +231,9 @@ final class CallRuntime: SkydiveCommandHost {
     var taskAnnouncementRetryTask: Task<Void, Never>?
     var lastTaskEventSeq: UInt64?
     var isTaskAnnouncementSpeaking = false
+    var taskResultConnectionID: Int?
+    var skydiveReplyPending = false
+    let taskAnnouncementPollInterval: Duration
     var callCommandLedger = [String: SkydiveCommandResult]()
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
     var testHarness = CallRuntimeTestHarness()
@@ -410,12 +413,14 @@ final class CallRuntime: SkydiveCommandHost {
         taskEventBridgeClient: BridgeClient = .shared,
         taskEventStream: (@Sendable (UInt64?) async -> AsyncStream<BridgeTaskFinishedEvent>)? = nil,
         onAckTaskEvent: (@Sendable (String) async -> Void)? = nil,
-        onUnspokenTaskNotification: (@MainActor (BridgeTaskFinishedEvent) -> Void)? = nil
+        onUnspokenTaskNotification: (@MainActor (BridgeTaskFinishedEvent) -> Void)? = nil,
+        taskAnnouncementPollInterval: Duration = .milliseconds(350)
     ) {
         self.taskEventBridgeClient = taskEventBridgeClient
         self.taskEventStream = taskEventStream
         self.onAckTaskEvent = onAckTaskEvent
         self.onUnspokenTaskNotification = onUnspokenTaskNotification
+        self.taskAnnouncementPollInterval = taskAnnouncementPollInterval
         self.screenControlCredentials = screenControlCredentials
         self.screenControlModel = screenControlCredentials.map {
             OpenAIResponsesScreenControlClient(keychain: $0, send: screenControlSend)
@@ -515,6 +520,7 @@ final class CallRuntime: SkydiveCommandHost {
                 self.idleMonitor.beginInkPlayback(connectionID: self.connectionID)
             case .finished:
                 self.idleMonitor.endInkPlayback(connectionID: self.connectionID, finished: true)
+                self.skydiveReplyDidFinish()
                 self.taskAnnouncementPlaybackDidFinish(finished: true)
                 self.bridgeSpeechPlaybackDidFinish()
             case .cancelled:
@@ -1609,6 +1615,7 @@ final class CallRuntime: SkydiveCommandHost {
                     $0.type != "computer.ink" && $0.type != "computer.annotations.clear" && $0.type != "computer.hangup"
                 }
                 runtime.idleMonitor.beginCommandExecution(connectionID: connectionID)
+                if expectsFollowUp { runtime.skydiveTaskContinues() }
             } else {
                 isCommandBatch = false
                 expectsFollowUp = false
