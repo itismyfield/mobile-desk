@@ -462,6 +462,17 @@ enum PlaceholderVideoFrame {
 }
 
 extension ScreenShareCapture {
+    static func startAudio() throws {
+        try SharedAudioSession.shared.start(.screenShare, configure: {
+            try $0.setCategory(.playAndRecord, mode: .default,
+                               options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
+        })
+    }
+
+    static func stopAudio() {
+        try? SharedAudioSession.shared.stop(.screenShare)
+    }
+
     @MainActor
     static func start(
         video: @escaping @MainActor (CVPixelBuffer, ScreenFrameInfo) -> Void,
@@ -643,13 +654,8 @@ private final class ScreenKitSession: NSObject, ScreenShareSession, SCContentSha
     }
 
     func activateAudioSession() throws {
-        let audio = AVAudioSession.sharedInstance()
-        let options: AVAudioSession.CategoryOptions = [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP]
-        try audio.setCategory(.playAndRecord, mode: .default, options: options)
-        try audio.setActive(true)
-        AppHaptics.enableDuringRecording(on: audio)
+        try ScreenShareCapture.startAudio()
         audioOwned = true
-        ScreenShareAudioOwner.shared.setActive(true)
     }
 
     private func begin(_ filter: SCContentFilter) {
@@ -933,8 +939,7 @@ private final class ScreenKitSession: NSObject, ScreenShareSession, SCContentSha
         stream = nil
         if audioOwned {
             audioOwned = false
-            ScreenShareAudioOwner.shared.setActive(false)
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            ScreenShareCapture.stopAudio()
         }
         onEnd(reason)
     }
