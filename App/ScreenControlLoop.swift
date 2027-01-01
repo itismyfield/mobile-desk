@@ -370,6 +370,11 @@ actor ScreenControlCallLoop {
                         }
                     }
                     guard try await hooks.dispatch(mapped) else { throw ScreenControlError.actionFailed }
+                } catch ScreenControlError.textUnconfirmed(let sent) {
+                    turn.failure = sent
+                        ? "type was sent, but the text did not show up on the screen. Check the field before typing again. Later commands, including return, were skipped."
+                        : "type was not sent because the field lost its focus. Tap the field and type again. Later commands were skipped."
+                    return unfinished
                 } catch let error where !(error is CancellationError) {
                     turn.failure = "\(step.screenControlSummary) failed (\(error)) and may have partly run. Later commands were skipped."
                     return unfinished

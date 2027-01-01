@@ -12,6 +12,7 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
     private var sequence = 0
     private var ntp: Int64 = 100
     private var outcomes = ControlDeliveryOutcome.accepted
+    private var blocked: ControlBlockReason?
     private var inputs = [ControlStep]()
     private var ink = [String?]()
     private var speaking = false
@@ -79,11 +80,11 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
     func execute(_ step: ControlStep) async -> ControlExecutionResult {
         inputs.append(step)
         await onExecute?()
-        let delivery = ControlStepDelivery(stepID: UUID(), outcome: outcomes, reason: nil)
+        let delivery = ControlStepDelivery(stepID: UUID(), outcome: outcomes, reason: blocked)
         let report = ControlExecutionReport(executedSteps: outcomes == .accepted ? 1 : 0, stoppedStepID: nil,
             lastDelivery: delivery, effect: .unconfirmed, screenRevision: 4)
         return outcomes == .accepted || outcomes == .submitted ? .completed(report) :
-            .blocked(reason: .driverFailed, report: report)
+            .blocked(reason: blocked ?? .driverFailed, report: report)
     }
 
     func showInk(_ text: String?) async {
@@ -470,6 +471,22 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
         ]).value
         try check(results.map(\.succeeded) == [true, false, false, false])
         try check(inputs.count == before + 2)
+    }
+
+    private func unconfirmedTextStopsReturn() async throws {
+        blocked = .textUnconfirmed
+        defer {
+            blocked = nil
+            outcomes = .accepted
+        }
+        for outcome in [ControlDeliveryOutcome.failed, .notSent] {
+            frame()
+            outcomes = outcome
+            let before = inputs.count
+            let results = try await batch([update("text", ["text": "서울 날씨"]), update("press", ["key": "return"])]).value
+            try check(results.map(\.succeeded) == [false, false])
+            try check(inputs.dropFirst(before) == [.typeText(text: "서울 날씨", field: "focused")])
+        }
     }
 
     private func delivery() async throws {
@@ -1067,6 +1084,7 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
         try await test.pointer()
         try await test.typing()
         try await test.stopOnFirstDeliveryFailure()
+        try await test.unconfirmedTextStopsReturn()
         try await test.delivery()
         try await test.remember()
         try await test.goal()

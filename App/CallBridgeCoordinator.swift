@@ -386,8 +386,7 @@ extension CallRuntime {
             return await session.look { await self.frontApp() }
         }, dispatch: { @MainActor [weak self] step in
             guard let self, self.connectionID == id, self.isScreenSharing, !Task.isCancelled else { return false }
-            if case .completed = await self.execute(step) { return true }
-            return false
+            return try await self.execute(step).deliveredToScreen()
         }, speak: { @MainActor [weak self] text in
             guard let self, self.connectionID == id, !Task.isCancelled else { return }
             self.inkText = text
@@ -444,7 +443,7 @@ extension CallRuntime {
         do {
             _ = try await session.start(
                 agentID: connect.agentID,
-                deviceUDID: nil,
+                controlAddresses: await connectedTunnel.controlAddresses(),
                 callInstructionPacket: request.packet.instructions,
                 model: connect.model,
                 effort: connect.effort

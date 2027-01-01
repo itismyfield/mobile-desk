@@ -99,8 +99,12 @@ private final class DeviceEngine: @unchecked Sendable {
     var seedCloseCount: Int { lock.withLock { releasedSeeds } }
     private var requests = [ControlEngineBridge.Request]()
     private let generation = UUID()
+    private let tailscaleIPs: [String]
+    init(tailscaleIPs: [String] = []) { self.tailscaleIPs = tailscaleIPs }
     private var heldFrontApp: (@Sendable () -> Void)?
     private var holdsFrontApp = false
+    private var textLoss: ControlDeliveryOutcome?
+    func loseText(_ outcome: ControlDeliveryOutcome?) { lock.withLock { textLoss = outcome } }
     var isHoldingFrontApp: Bool { lock.withLock { heldFrontApp != nil } }
     func holdFrontApp() { lock.withLock { holdsFrontApp = true } }
     func releaseFrontApp() {
@@ -147,7 +151,7 @@ private final class DeviceEngine: @unchecked Sendable {
             record("pauseMac")
             return .macControlUpdated
         case .status:
-            return .status(.init(state: "ready", tailscaleIPs: [], peers: 0, ready: true, armed: false,
+            return .status(.init(state: "ready", tailscaleIPs: tailscaleIPs, peers: 0, ready: true, armed: false,
                                  subnetConflict: false, txPackets: 0, rxPackets: 0, reflectedPackets: 0,
                                  footprint: 0, peakFootprint: 0))
         case .capabilities:
@@ -225,7 +229,12 @@ private final class DeviceEngine: @unchecked Sendable {
                                       delivery: .notSent, acceptedCount: 0, payload: apps)))
         case .runStep:
             record("run")
-            finish(.accepted)
+            if let loss = lock.withLock({ textLoss }) {
+                callback(.completed(.init(operationID: request.operationID, stepID: request.stepID, status: .textUnconfirmed,
+                                          delivery: loss, acceptedCount: 0, stage: 8)))
+            } else {
+                finish(.accepted)
+            }
         case .close:
             record("close")
             finish(.notSent)
@@ -576,7 +585,7 @@ private final class TypedPCSession: BridgeCallSessionProtocol {
     var sends: [(text: String, result: CheckedContinuation<Bool, Never>)] = []
     var stops = 0
 
-    func start(agentID: String, deviceUDID: String?, callInstructionPacket: String?,
+    func start(agentID: String, controlAddresses: [String], callInstructionPacket: String?,
                model: String?, effort: String?) async throws -> BridgeCallStartResult {
         .init(callID: "typed", agentID: agentID, status: "active")
     }
@@ -669,6 +678,16 @@ private enum CallRuntimeCheck {
         try check(await next.value == .accepted && engine.steps.count == 2, "the step runs after the query")
         try check(!engine.events.contains("cancel") && engine.events.filter { $0 == "connect" }.count == 1,
                   "a cancelled query keeps the control connection")
+        for loss in [ControlDeliveryOutcome.notSent, .failed] {
+            engine.loseText(loss)
+            let sent = engine.steps.count
+            let typed = await driver.execute(.typeText(text: "서울 날씨", field: "search"), stepID: UUID(), screenRevision: 1, deadline: deadline)
+            try check(typed.outcome == loss && typed.reason == .textUnconfirmed && engine.steps.count == sent + 1,
+                      "lost text is reported and not typed again")
+        }
+        engine.loseText(nil)
+        try check(await tap() == .accepted && engine.events.filter { $0 == "connect" }.count == 1,
+                  "lost text keeps the control connection")
         await driver.close()
         await channel.disarm(grantID: grant)
     }
@@ -1768,7 +1787,7 @@ private enum CallRuntimeCheck {
 
             func start(
                 agentID: String,
-                deviceUDID: String?,
+                controlAddresses: [String],
                 callInstructionPacket: String?,
                 model: String?,
                 effort: String?
@@ -2133,8 +2152,10 @@ private enum CallRuntimeCheck {
             var continuation: AsyncStream<BridgeCallEvent>.Continuation?
             var sentUtterances: [String] = []
             var recordedTasks: [BridgeTaskFinishedEvent] = []
-            func start(agentID: String, deviceUDID: String?, callInstructionPacket: String?, model: String?, effort: String?) async throws -> BridgeCallStartResult {
-                BridgeCallStartResult(callID: "pc-task-1", agentID: agentID, status: "active")
+            private(set) var controlAddresses: [String]?
+            func start(agentID: String, controlAddresses: [String], callInstructionPacket: String?, model: String?, effort: String?) async throws -> BridgeCallStartResult {
+                self.controlAddresses = controlAddresses
+                return BridgeCallStartResult(callID: "pc-task-1", agentID: agentID, status: "active")
             }
             func events() -> AsyncStream<BridgeCallEvent> {
                 AsyncStream { c in self.continuation = c }
@@ -2157,6 +2178,22 @@ private enum CallRuntimeCheck {
                 return nil
             }
         }
+        for (own, expected) in [
+            (["100.64.0.1", "fd7a:115c:a1e0::1"], ["100.64.0.1:49202", "[fd7a:115c:a1e0::1]:49202"]),
+            (["100.64.0.2"], ["100.64.0.2:49202"]),
+            ([], [])
+        ] {
+            let session = MockPCSession()
+            let caller = Devices().runtime(engine: DeviceEngine(tailscaleIPs: own), bridgeSession: { session })
+            try? await caller.connectedTunnel.arm(grantID: UUID(), expiresAt: .now + .seconds(60))
+            caller.enteredForeground()
+            caller.screenUnlocked()
+            try await caller.startPCAgentCall(agentID: "alpha", model: "sonnet", effort: "low")
+            let sent = await session.controlAddresses
+            try check(sent == expected, "a call to a Mac agent says which device it is from")
+            await caller.stop()
+        }
+
         let pcSession = MockPCSession()
         let pcBox = StreamBox()
         let pcAcks = AckBox()
@@ -3246,9 +3283,9 @@ private enum CallRuntimeCheck {
         try await eventually("empty and error recall responses") {
             textInputs(in: d.replies).count == 3
         }
-        let textsAfter = textInputs(in: d.replies)
-        try check(textsAfter[1] == recallHeader + "일치하는 기억이 없습니다." &&
-                  textsAfter[2] == recallHeader + "기억을 조회하지 못했습니다." &&
+        let textsAfter = Set(textInputs(in: d.replies).dropFirst())
+        try check(textsAfter == [recallHeader + "일치하는 기억이 없습니다.",
+                                 recallHeader + "기억을 조회하지 못했습니다."] &&
                   runtime.hasSession && runtime.canControl,
                   "an empty recall and a failed one are told apart without disrupting call or control")
 
