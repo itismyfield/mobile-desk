@@ -2,6 +2,23 @@ import XCTest
 
 final class CatchUpUITests: XCTestCase {
     @MainActor
+    func testClosingTheDeckReturnsToTheScreenBehindIt() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-language", "en", "-catchup-demo", "needs-reply"]
+        app.launch()
+        let close = app.buttons["catchUpCloseButton"]
+        let address = app.descendants(matching: .any)["bridgeAddress"].firstMatch
+        let callTab = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Call'")).firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 8))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        XCTAssertTrue(address.isHittable)
+        callTab.tap()
+        XCTAssertTrue(app.staticTexts["callStatus"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testCatchUpDeckRendersInLandscapeAndPortrait() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-language", "en", "-catchup-demo", "needs-reply"]

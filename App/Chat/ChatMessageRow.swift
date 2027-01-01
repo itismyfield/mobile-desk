@@ -52,7 +52,7 @@ struct MessageRow: View {
                         .textSelection(.enabled)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .background(.accentFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .contextMenu {
                             copyAndShareMenuItems
                         }
@@ -62,12 +62,12 @@ struct MessageRow: View {
                     if let badge = channelBadgeText, (agent?.channels.count ?? 0) > 1 {
                         Text(verbatim: badge)
                             .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                     }
                     if let formattedTime {
                         Text(verbatim: formattedTime)
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                             .monospacedDigit()
                     }
                 }
@@ -104,20 +104,20 @@ struct MessageRow: View {
                     if let formattedTime {
                         Text(verbatim: formattedTime)
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                             .monospacedDigit()
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let badge = channelBadgeText, (agent?.channels.count ?? 0) > 1 {
                         Text(verbatim: badge)
                             .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let model = message.model, !model.isEmpty {
                         Text(verbatim: model)
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondaryText)
                             .lineLimit(1)
                     }
                 }
@@ -130,7 +130,7 @@ struct MessageRow: View {
                     } label: {
                         Label(isSpeaking ? "stop" : "read", systemImage: isSpeaking ? "stop.fill" : "speaker.wave.2")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                             .contentShape(Rectangle())

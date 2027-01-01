@@ -26,7 +26,7 @@ struct ChatModelPickerSheet: View {
                     AdaptiveAccessibilityStack(horizontalSpacing: 12, verticalSpacing: 4) {
                         Text(model.chosenConversationModel == nil ? "chatModelLastUsedLabel" : "chatModelCurrentLabel")
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(verbatim: displayName(for: currentValue))
                             .font(.subheadline.weight(.medium))
@@ -101,7 +101,7 @@ struct ChatModelPickerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("done") { dismiss() }
+                    Button("done") { dismiss() }.tint(.primary)
                 }
             }
             .task {

@@ -147,6 +147,7 @@ struct AgentPickerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("cancel") { dismiss() }
+                        .tint(.primary)
                         .frame(minWidth: 44, minHeight: 44)
                 }
             }
@@ -221,7 +222,7 @@ private struct AgentPickerRow: View {
                             if let latestDate = entry.latestDate {
                                 Text(verbatim: AgentPickerMetrics.relativeTimestamp(latestDate, locale: locale))
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.secondaryText)
                                     .monospacedDigit()
                             }
                         }
@@ -229,7 +230,7 @@ private struct AgentPickerRow: View {
                         HStack(alignment: .center, spacing: 8) {
                             Text(verbatim: previewText)
                                 .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.secondaryText)
                                 .lineLimit(2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -240,7 +241,7 @@ private struct AgentPickerRow: View {
                                     .accessibilityLabel(Text("chatSelectedAgentLabel"))
                             } else if unread {
                                 Circle()
-                                    .fill(Color.accentColor)
+                                    .fill(Color.accentText)
                                     .frame(width: 9, height: 9)
                                     .accessibilityLabel(Text("chatUnreadRepliesLabel"))
                             }
@@ -270,7 +271,7 @@ private struct AgentPickerRow: View {
                                             .font(.caption2.weight(.bold))
                                     } else if channelUnread {
                                         Circle()
-                                            .fill(Color.accentColor)
+                                            .fill(Color.accentText)
                                             .frame(width: 6, height: 6)
                                     }
                                 }
@@ -280,7 +281,7 @@ private struct AgentPickerRow: View {
                                     Capsule()
                                         .fill(
                                             selectedChannel
-                                                ? Color.accentColor
+                                                ? Color.accentText
                                                 : Color(uiColor: .tertiarySystemFill)
                                         )
                                 )
@@ -302,12 +303,12 @@ private struct AgentPickerRow: View {
 
     private func statusBadge(_ status: AgentTaskStatus) -> some View {
         let style: (LocalizedStringKey, Color) = switch status {
-        case .inProgress: ("chatAgentStatusWorking", .blue)
-        case .needsReply: ("chatAgentStatusNeedsReply", .orange)
-        case .completed: ("chatAgentStatusDone", .green)
-        case .stalled: ("chatAgentStatusStalled", .orange)
-        case .failed: ("chatAgentStatusFailed", .red)
-        case .skipped: ("chatAgentStatusDone", .secondary)
+        case .inProgress: ("chatAgentStatusWorking", .accentText)
+        case .needsReply: ("chatAgentStatusNeedsReply", .warningText)
+        case .completed: ("chatAgentStatusDone", .successText)
+        case .stalled: ("chatAgentStatusStalled", .warningText)
+        case .failed: ("chatAgentStatusFailed", .dangerText)
+        case .skipped: ("chatAgentStatusDone", .secondaryText)
         }
         return HStack(spacing: 4) {
             Circle()

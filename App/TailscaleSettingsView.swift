@@ -98,7 +98,7 @@ struct TailscaleSettingsView: View {
                 Section {
                     Label(noticeMessage, systemImage: "info.circle.fill")
                         .font(.footnote)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.warningText)
                 }
             }
             if let errorMessage {
@@ -176,7 +176,7 @@ struct TailscaleSettingsView: View {
                         systemImage: "airplane"
                     )
                     .font(.footnote)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warningText)
                     .accessibilityIdentifier("proxyAirplaneModeHint")
                 }
 
@@ -212,12 +212,12 @@ struct TailscaleSettingsView: View {
                 if !isConnected {
                     Text(t("Turn on VPN to pick a Mac.", "VPN을 켜면 허용할 Mac을 고를 수 있습니다."))
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .accessibilityIdentifier("proxyMacPeersVPNHint")
                 } else if peerPartition.primary.isEmpty && peerPartition.others.isEmpty {
                     Text(t("No Macs found on this Tailscale network.", "이 Tailscale 네트워크에서 Mac을 찾지 못했습니다."))
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .accessibilityIdentifier("proxyMacPeersEmpty")
                 } else {
                     if peerPartition.primary.isEmpty {
@@ -226,13 +226,13 @@ struct TailscaleSettingsView: View {
                                 ProgressView()
                                 Text(t("Checking Macs running Mobile Desk…", "Mobile Desk 브리지 응답 확인 중…"))
                                     .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.secondaryText)
                             }
                             .accessibilityIdentifier("proxyMacPeersProbing")
                         } else {
                             Text(t("No Macs are responding on Mobile Desk Bridge right now.", "지금 응답하는 Mobile Desk Mac이 없습니다."))
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.secondaryText)
                                 .accessibilityIdentifier("proxyMacPeersNoResponder")
                         }
                     } else {
@@ -249,11 +249,11 @@ struct TailscaleSettingsView: View {
                         } label: {
                             HStack {
                                 Text(t("Other Computers", "다른 컴퓨터"))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.secondaryText)
                                 Spacer()
                                 Text(verbatim: "\(peerPartition.others.count)")
                                     .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.secondaryText)
                                     .monospacedDigit()
                             }
                         }
@@ -267,19 +267,19 @@ struct TailscaleSettingsView: View {
                         "중계 리스너 오류(포트 \(proxyStatus?.listenPort ?? 49202)): \(listenError)"
                     ))
                     .font(.footnote)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.dangerText)
                     .accessibilityIdentifier("proxyListenError")
                 }
                 if let proxyNotice {
                     Text(proxyNotice)
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .accessibilityIdentifier("proxyNoticeMessage")
                 }
                 if let proxyError {
                     Text(proxyError)
                         .font(.footnote)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.dangerText)
                         .accessibilityIdentifier("proxyErrorMessage")
                 }
             } header: {
@@ -316,7 +316,7 @@ struct TailscaleSettingsView: View {
             if !isConnected {
                 Text(t("Turn on VPN to change file receiving.", "VPN을 켜면 파일 받기 설정을 바꿀 수 있습니다."))
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                     .accessibilityIdentifier("taildropVPNHint")
             } else if let taildrop {
                 Toggle(t("Receive Files", "파일 받기"), isOn: Binding(
@@ -335,7 +335,7 @@ struct TailscaleSettingsView: View {
                     "파일 받기를 불러오지 못했습니다. VPN을 중지한 뒤 다시 시작하세요."
                 ))
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondaryText)
                 .accessibilityIdentifier("taildropUnavailable")
             }
             if isConnected && taildrop != nil || !savedFiles.isEmpty {
@@ -355,7 +355,7 @@ struct TailscaleSettingsView: View {
             if let taildropError {
                 Text(taildropError)
                     .font(.footnote)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.dangerText)
                     .accessibilityIdentifier("taildropErrorMessage")
             }
         } header: {
@@ -406,7 +406,7 @@ struct TailscaleSettingsView: View {
                         .truncationMode(.middle)
                     Text(verbatim: savedTaildropFileDetail(file))
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -454,7 +454,7 @@ struct TailscaleSettingsView: View {
                     .truncationMode(.middle)
                 Text(verbatim: taildropFileDetail(file))
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
             }
             Spacer()
             Button(role: .destructive) {
@@ -488,7 +488,7 @@ struct TailscaleSettingsView: View {
                 .accessibilityHidden(true)
             Text(title)
         }
-        .foregroundStyle(disabled ? Color.secondary.opacity(0.5) : (destructive ? Color.red : Color.accentColor))
+        .foregroundStyle(disabled ? Color.secondary.opacity(0.5) : (destructive ? Color.dangerText : Color.accentText))
     }
 
     private var isConnected: Bool {
@@ -575,7 +575,7 @@ struct TailscaleSettingsView: View {
             HStack(spacing: 12) {
                 Image(systemName: peer.isMac ? "laptopcomputer" : "desktopcomputer")
                     .frame(width: 24)
-                    .foregroundStyle(enabled ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(enabled ? Color.accentText : Color.secondaryText)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: peer.name)
@@ -590,7 +590,7 @@ struct TailscaleSettingsView: View {
                     ProgressView()
                 } else {
                     Image(systemName: enabled ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(enabled ? Color.accentColor : Color.secondary.opacity(0.6))
+                        .foregroundStyle(enabled ? Color.accentText : Color.secondary.opacity(0.6))
                         .accessibilityHidden(true)
                 }
             }
@@ -652,15 +652,15 @@ struct TailscaleSettingsView: View {
 
     private func peerStateColor(for peer: TailscalePeer) -> Color {
         if activePendingExpiry(for: peer.ip) != nil {
-            return .orange
+            return .warningText
         }
         if proxyStatus?.clientAttached == true && proxyStatus?.attachedPeerIP == peer.ip {
-            return .green
+            return .successText
         }
         if proxyStatus?.authorizedMacIPs.contains(peer.ip) == true {
-            return .accentColor
+            return .accentText
         }
-        return .secondary
+        return .secondaryText
     }
 
     private func cancelBridgePeerProbing() {

@@ -36,27 +36,27 @@ struct ChatToolbar: ToolbarContent {
                                    let channel = model.selectedChannel {
                                     Text(verbatim: channel.shortBadge)
                                         .font(.caption2.monospaced().weight(.semibold))
-                                        .foregroundStyle(Color(uiColor: .systemBlue))
+                                        .foregroundStyle(.accentText)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background(Color(uiColor: .systemBlue).opacity(0.14), in: Capsule())
+                                        .background(Color.accentFill.opacity(0.14), in: Capsule())
                                 }
 
                                 Image(systemName: "chevron.down")
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.secondaryText)
                             }
 
                             if model.isSelectedAgentWorking {
                                 Text("chatAgentStatusWorking")
                                     .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.secondaryText)
                                     .lineLimit(1)
                             } else if let activeModel = model.currentConversationModel,
                                       !activeModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 Text(verbatim: activeModel)
                                     .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.secondaryText)
                                     .lineLimit(1)
                             }
                         }
@@ -72,7 +72,7 @@ struct ChatToolbar: ToolbarContent {
 
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if editing {
-                    Button("done") { editing = false }
+                    Button("done") { editing = false }.tint(.primary)
                 } else {
                     #if DEBUG
                     if ChatDemoMode.allowsSimulatedReply {
@@ -83,6 +83,7 @@ struct ChatToolbar: ToolbarContent {
                                 .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
+                        .tint(.primary)
                         .accessibilityIdentifier("demoDeliverReply")
                     }
                     #endif
@@ -96,6 +97,7 @@ struct ChatToolbar: ToolbarContent {
                     }
                     .disabled(model.busy)
                     .accessibilityLabel(Text("chatRefreshAction"))
+                    .tint(.primary)
                     .accessibilityIdentifier("refreshChat")
 
                     Menu {
@@ -140,6 +142,7 @@ struct ChatToolbar: ToolbarContent {
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(Text("chatMoreAction"))
+                    .tint(.primary)
                     .accessibilityIdentifier("chatMore")
                 }
             }
@@ -150,7 +153,7 @@ struct ChatToolbar: ToolbarContent {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 if editing {
-                    Button("done") { editing = false }
+                    Button("done") { editing = false }.tint(.primary)
                 }
             }
         }

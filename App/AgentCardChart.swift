@@ -86,12 +86,12 @@ struct AgentCardChart: View {
         let count = series.first?["values"].items.count ?? 0
         VStack(alignment: .leading, spacing: 8) {
             if let title = node.fields["title"] { Text(verbatim: title.text).font(CardFont.title).accessibilityAddTraits(.isHeader) }
-            if series.count == 1 { Text(verbatim: series[0]["name"].text + (unit.isEmpty ? "" : " · " + unit)).font(CardFont.note).foregroundStyle(.secondary) }
+            if series.count == 1 { Text(verbatim: series[0]["name"].text + (unit.isEmpty ? "" : " · " + unit)).font(CardFont.note).foregroundStyle(.secondaryText) }
             Chart {
                 ForEach(data) { p in
                     mark(p).accessibilityLabel(Text(verbatim: p.label + ", " + p.series)).accessibilityValue(Text(verbatim: p.y.formatted() + unit))
                 }
-                if let p = active.first, kind != "pie" { RuleMark(x: .value("X", p.x)).foregroundStyle(.secondary) }
+                if let p = active.first, kind != "pie" { RuleMark(x: .value("X", p.x)).foregroundStyle(.secondaryText) }
             }
             .chartForegroundStyleScale(range: colors.map(Color.init(cardRGB:)))
             .chartXAxis {

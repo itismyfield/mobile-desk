@@ -391,7 +391,7 @@ def call_runtime_check():
         "App/AppStrings.swift", "App/CellularControlStart.swift", "App/CallAppIntents.swift", "App/CallIdleMonitor.swift",
         *BRIDGE_SOURCES, "App/BridgeCallSession.swift",
         "App/DictationEvent.swift", "App/DictationEndpoint.swift", "App/DictationBackend.swift",
-        "App/CallAISelector.swift", "App/CallDiagnosticsSupport.swift", "App/CallReconnectController.swift",
+        "App/CallAISelector.swift", "App/DeskColor.swift", "App/TintedButtonStyle.swift", "App/CallDiagnosticsSupport.swift", "App/CallReconnectController.swift",
         "App/CallTaskStatusController.swift", "App/CallTaskCoordinator.swift",
         "App/AppHaptics.swift", "App/CallRuntime.swift",
         "App/CallScreenShareCoordinator.swift", "App/CallMemoryCoordinator.swift",

@@ -98,13 +98,13 @@ enum ChatDemoMode {
             let convKey = BridgeClient.conversationKey(agentID: id, channelID: channels.first?.id)
             if idx == 0 {
                 var thread: [BridgeMessage] = []
-                let yesterdayBase = now.addingTimeInterval(-26 * 3600)
+                let earlierBase = now.addingTimeInterval(-50 * 3600)
                 let todayBase = now.addingTimeInterval(-3 * 3600)
                 let pairs: [(Date, String, String)] = [
-                    (yesterdayBase, "user", "어제 밤 빌드 로그에 남은 경고 두 건을 정리해 줄래?"),
-                    (yesterdayBase.addingTimeInterval(180), "assistant", "두 건 모두 Swift 6 동시성 경고였습니다. Actor 격리를 맞춰 0건으로 정리했습니다."),
-                    (yesterdayBase.addingTimeInterval(420), "user", "테스트 결과도 함께 남겨 줘."),
-                    (yesterdayBase.addingTimeInterval(600), "assistant", "오프라인 테스트 88건과 비밀값 검사까지 통과했습니다."),
+                    (earlierBase, "user", "빌드 로그에 남은 경고 두 건을 정리해 줄래?"),
+                    (earlierBase.addingTimeInterval(180), "assistant", "두 건 모두 Swift 6 동시성 경고였습니다. Actor 격리를 맞춰 0건으로 정리했습니다."),
+                    (earlierBase.addingTimeInterval(420), "user", "테스트 결과도 함께 남겨 줘."),
+                    (earlierBase.addingTimeInterval(600), "assistant", "오프라인 테스트 88건과 비밀값 검사까지 통과했습니다."),
                     (todayBase, "user", "오늘 오전 화면 다듬기 항목 어디까지 진행됐어?"),
                     (todayBase.addingTimeInterval(240), "assistant", "머리 부분 배경 가림, 말풍선 시각, 날짜 구분선, 24명 에이전트 목록을 반영했습니다."),
                     (todayBase.addingTimeInterval(480), "user", "위로 스크롤했을 때 파란 말풍선이 제목 뒤로 비치지 않는지도 봐 줘."),

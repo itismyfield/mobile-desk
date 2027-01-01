@@ -221,6 +221,7 @@
 "bridgeConnected" = "Mac Bridge connected";
 "bridgeOfflineCache" = "Offline cache";
 "bridgeDisconnect" = "Disconnect";
+"bridgeAddress" = "Mac bridge address";
 "bridgeAddressPlaceholder" = "https:\U002F\U002Fmac.ts.net:8446";
 "bridgePairingCode" = "Pairing code";
 "bridgePairingHint" = "Approve this code on your Mac, then tap Check approval.";
