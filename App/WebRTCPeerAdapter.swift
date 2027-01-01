@@ -97,7 +97,7 @@ actor WebRTCPeerAdapter: SkydivePeerConnection {
     }
 
     func setMicrophoneIsolated(_ isolated: Bool) {
-        #if canImport(WebRTC)
+        #if canImport(WebRTC) && !MOBILE_DESK_DEVICE_CHECK
         microphoneTrack?.isEnabled = !isolated
         #endif
     }
@@ -188,7 +188,14 @@ actor WebRTCPeerAdapter: SkydivePeerConnection {
         let source = factory.audioSource(with: constraints)
         let track = factory.audioTrack(with: source, trackId: "skydive-audio")
         microphoneTrack = track
+        #if MOBILE_DESK_DEVICE_CHECK
+        track.isEnabled = false
+        #endif
         guard connection.add(track, streamIds: ["skydive"]) != nil else { throw WebRTCPeerError.setupFailed }
+        #if MOBILE_DESK_DEVICE_CHECK
+        guard let voice = connection.transceivers.first?.receiver.track else { throw WebRTCPeerError.setupFailed }
+        voice.isEnabled = false
+        #endif
         if config.allowVideoTrack {
             let source = factory.videoSource(forScreenCast: true)
             let track = factory.videoTrack(with: source, trackId: "skydive-video")
