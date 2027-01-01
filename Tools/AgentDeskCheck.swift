@@ -265,7 +265,9 @@ final class DeviceCheck {
             wait: { _ in try await Task.sleep(for: .milliseconds(200)) }, isVPNConnected: { true },
             transport: { try await wire.send($0) })
         self.device = device
-        chat = ChatModel(client: check.client, navigationRouter: ChatNavigationRouter(), inbox: CardInbox { await device.send($0) })
+        chat = ChatModel(
+            conversations: Conversations(client: check.client, inbox: CardInbox { await device.send($0) }),
+            navigationRouter: ChatNavigationRouter())
     }
 
     private func require(_ condition: Bool, _ expectation: String) throws { try check.require(condition, expectation) }

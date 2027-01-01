@@ -24,7 +24,8 @@ PEER_SOURCES = (
     "App/WebRTCPeerAdapter.swift", "App/SkydiveBrowserAuth.swift",
 )
 CHAT_MODEL_SOURCES = tuple(f"App/Chat/{name}.swift" for name in (
-    "ChatCards", "ChatModel", "ChatModelConnection", "ChatModelSending", "ChatNavigation", "ChatScroll", "ChatTimeline",
+    "ChatCards", "ChatModel", "ChatModelConnection", "ChatNavigation", "ChatScroll", "ChatTimeline",
+    "Conversation", "Conversations", "ConversationSending",
 ))
 
 
