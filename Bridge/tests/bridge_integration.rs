@@ -2938,6 +2938,7 @@ struct MockAdkLog {
     fail_alpha_transcripts: std::sync::atomic::AtomicBool,
     fail_input_results: std::sync::atomic::AtomicBool,
     routine_turns_running: std::sync::atomic::AtomicBool,
+    day_of_checks: std::sync::Mutex<Option<Vec<Value>>>,
     delivery: std::sync::Mutex<Option<(StatusCode, Value)>>,
     deny_read: std::sync::atomic::AtomicBool,
     delivered_origins: std::sync::Mutex<std::collections::HashMap<String, String>>,
@@ -3171,6 +3172,12 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
                             })),
                         );
                     }
+                    if let Some(runs) = log.day_of_checks.lock().unwrap().clone() {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({ "date": date, "days": [], "runs": runs })),
+                        );
+                    }
                     (
                         StatusCode::OK,
                         Json(json!({
@@ -3260,7 +3267,7 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
                                     "name": "야간 동기화",
                                     "status": "skipped",
                                     "action": "skip",
-                                    "result_json": { "reason": "check_not_met" },
+                                    "result_json": { "reason": "expired" },
                                     "error": null,
                                     "started_at": "2026-12-31T02:00:00Z",
                                     "finished_at": "2026-12-31T02:00:01Z",
@@ -3843,6 +3850,109 @@ async fn catchup_projects_decision_inbox_routines_and_transcript_replies() {
     let partial = body2["partial_errors"].as_array().unwrap();
     assert!(partial.iter().any(|e| e["source"] == "routines_yesterday"));
     assert!(partial.iter().any(|e| e["source"] == "transcripts:alpha"));
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn catchup_shows_only_the_real_results_of_a_day_of_checks() {
+    let (adk_url, log, server_handle) = start_mock_adk_server().await;
+    let h = TestHarness::with_adk(adk_url, Some("adk-secret".to_owned()), None, false);
+    let signer = DeviceSigner::generate();
+    let grant = h.pair_and_grant(&signer, &["alpha"]).await;
+
+    let runs: Vec<Value> = (0..288)
+        .rev()
+        .map(|check| {
+            let (id, status, action, result, error) = match check {
+                100 => (
+                    "run-ok-1".to_owned(),
+                    "succeeded",
+                    "agent",
+                    json!({ "reason": "input_enqueued" }),
+                    Value::Null,
+                ),
+                150 => (
+                    "run-failed".to_owned(),
+                    "failed",
+                    "agent",
+                    Value::Null,
+                    json!("wake check timeout (15s)"),
+                ),
+                200 => (
+                    "run-expired".to_owned(),
+                    "skipped",
+                    "skip",
+                    json!({ "reason": "expired" }),
+                    Value::Null,
+                ),
+                250 => (
+                    "run-no-reason".to_owned(),
+                    "skipped",
+                    "skip",
+                    Value::Null,
+                    Value::Null,
+                ),
+                _ => (
+                    format!("run-check-{check}"),
+                    "skipped",
+                    "skip",
+                    json!({ "reason": "check_not_met" }),
+                    Value::Null,
+                ),
+            };
+            let minute = 15 * 60 + check * 5;
+            let at = format!(
+                "2026-12-{}T{:02}:{:02}:00Z",
+                30 + minute / 1440,
+                minute / 60 % 24,
+                minute % 60
+            );
+            json!({
+                "id": id,
+                "routine_id": "rt-1",
+                "agent_id": "alpha",
+                "script_ref": "builtin/watch-mail",
+                "name": "택배 메일 확인",
+                "status": status,
+                "action": action,
+                "result_json": result,
+                "error": error,
+                "started_at": at,
+                "finished_at": at,
+                "created_at": at,
+                "updated_at": at
+            })
+        })
+        .collect();
+    *log.day_of_checks.lock().unwrap() = Some(runs);
+
+    let (status, _, body) = h
+        .device_req(
+            &signer,
+            Method::GET,
+            "/api/mobile/v1/catchup",
+            Some(&grant),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let shown: Vec<(&str, &str)> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["title"] == "택배 메일 확인")
+        .map(|item| (item["id"].as_str().unwrap(), item["kind"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("routine:run-no-reason", "skipped"),
+            ("routine:run-expired", "skipped"),
+            ("routine:run-failed", "failed"),
+            ("routine:run-ok-1", "completed"),
+        ]
+    );
 
     server_handle.abort();
 }
