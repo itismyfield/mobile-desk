@@ -22,7 +22,7 @@ private enum ControlEngineBridgeCheck {
             case attached, attachRejected, attachFollowUp, attachedAfterCancel
             case normal, wrongSource, changedSource, denied, waitingForGrant, rejectStart, rejectSupply, badEvent
             case submitted, interruptedSubmission, countedSubmission
-            case failed, uncertain, mismatched, invalidCount, unknown, cancelled, expired
+            case failed, textMissing, textHeldBack, uncertain, mismatched, invalidCount, unknown, cancelled, expired
         }
 
         struct State {
@@ -159,6 +159,8 @@ private enum ControlEngineBridgeCheck {
                 case .interruptedSubmission: finish(.transportError, .submitted)
                 case .countedSubmission: finish(.ok, .submitted, 1)
                 case .failed: finish(.protocolError, .failed)
+                case .textMissing: finish(.textUnconfirmed, .failed, stage: 8)
+                case .textHeldBack: finish(.textUnconfirmed, .notSent, stage: 8)
                 case .uncertain: finish(.ok, .uncertain)
                 case .mismatched: finish(.ok, .accepted, 1, stepID: UUID())
                 case .invalidCount: finish(.ok, .accepted, 0)
@@ -464,6 +466,19 @@ private enum ControlEngineBridgeCheck {
         }
     }
 
+    static func checkUnconfirmedText() async throws {
+        guard Engine.Status(rawValue: 12) == .textUnconfirmed else { throw Failure.abi }
+        for (mode, outcome) in [(Fixture.Mode.textMissing, ControlDeliveryOutcome.failed), (.textHeldBack, .notSent)] {
+            let fixture = Fixture(mode)
+            let wire = try await prepared(fixture)
+            let id = UUID()
+            guard await submit(wire, .typeText(text: "서울 날씨", field: "search"), id: id)
+                    == .init(stepID: id, outcome: outcome, reason: .textUnconfirmed),
+                  fixture.snapshot.requests.filter({ $0.kind == .runStep }).count == 1
+            else { throw Failure.delivery }
+        }
+    }
+
     static func checkCancellation() async throws {
         let waiting = Fixture(.waitingForGrant)
         let connecting = waiting.wire()
@@ -520,6 +535,7 @@ private enum ControlEngineBridgeCheck {
         try await checkSockets()
         try await checkSteps()
         try await checkDelivery()
+        try await checkUnconfirmedText()
         try await checkCancellation()
         print("ControlEngineBridgeCheck passed")
     }

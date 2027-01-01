@@ -433,6 +433,20 @@ struct ScreenControlCheck {
             }
             _ = try? await turn.value
         }
+
+        let live = Live()
+        let unfocused = ScreenControlCallLoop.Hooks(capture: base.capture, look: base.look, dispatch: { _ in
+            throw ScreenControlError.textUnconfirmed(sent: false)
+        }, speak: base.speak, goal: base.goal, act: base.act, hardStop: base.hardStop, teardown: base.teardown)
+        let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: unfocused)
+        let turn = Task { try await loop.receive(.final("go")) }
+        try await eventually { live.requests.count == 1 }
+        try live.complete("{\"commands\":[{\"type\":\"type\",\"text\":\"hi\",\"field\":\"focused\"}]}")
+        live.end()
+        try await eventually { live.requests.count == 2 }
+        let dropped = await loop.close().failure ?? ""
+        check(dropped.hasPrefix("type was not sent") && !dropped.contains("may have"))
+        _ = try? await turn.value
     }
 
     static func recovery() async throws {
@@ -450,6 +464,27 @@ struct ScreenControlCheck {
         check(turns[1].message.contains("Previous batch stopped: tap") && turns[1].completed == [wait])
         check(turns[1].frame.bytes != turns[0].frame.bytes)
         check(turns[2].failure == "bad json" && turns[2].completed == [wait, wait] && turns[3].failure == nil)
+
+        let typed = ControlStep.typeText(text: "서울 날씨", field: "search")
+        for (outcome, expected) in [
+            (ControlDeliveryOutcome.failed, "type was sent, but the text did not show up on the screen. Check the field before typing again. Later commands, including return, were skipped."),
+            (.notSent, "type was not sent because the field lost its focus. Tap the field and type again. Later commands were skipped.")
+        ] {
+            let lost = Recorder()
+            let base = lost.hooks
+            let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, look: base.look, dispatch: { step in
+                guard try await base.dispatch(step), step == typed else { return true }
+                let delivery = ControlStepDelivery(stepID: UUID(), outcome: outcome, reason: .textUnconfirmed)
+                return try ControlExecutionResult.blocked(reason: .textUnconfirmed, report: .init(
+                    executedSteps: 0, stoppedStepID: delivery.stepID, lastDelivery: delivery, effect: .unconfirmed, screenRevision: 0
+                )).deliveredToScreen()
+            }, speak: base.speak, goal: base.goal, act: base.act, hardStop: base.hardStop, teardown: base.teardown)
+            let retyping = ScriptedModel([[.act(tap), .act(typed), .act(.key(.init(rawValue: "return")))], [.answer("done")]])
+            try await ScreenControlCallLoop(model: retyping, instructions: "", hooks: hooks).receive(.final("go"))
+            check(lost.entries == ["frame", tap.screenControlSummary, "type", "frame", "say done"])
+            let told = await retyping.turns[1]
+            check(told.failure == expected && told.completed == [tap] && !told.message.contains("서울"))
+        }
 
         let fixed = Recorder(frozen: true)
         let varied = ScriptedModel([[.act(wait)], [.act(wait)], [.act(.home)], [.act(wait)],

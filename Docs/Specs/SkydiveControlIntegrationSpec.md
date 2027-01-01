@@ -90,7 +90,7 @@
 | 내부 전달 상태 | 조건 | `computer.command.results` | 승인·후속 동작 |
 | --- | --- | --- | --- |
 | **수락 (`accepted`)** 또는 **제출 완료 (`submitted`)** | 명시적 응답 확인(`accepted`) 또는 누름·뗌(또는 전체 키 시퀀스)을 오류·취소 없이 끝까지 전송 완료(`submitted`, 화면 효과는 미확인) | `status: "succeeded"` (AI의 새 `command_id` 이중 클릭/발송 방지) | **작업 단위 승인 유지**, 같은 배치의 다음 동작을 중간 화면 재확인 없이 바로 실행 |
-| **미전송 / 실패 (`not_sent`, `failed`)** | 검증 거절, 차단, 미지원, 첫 바이트 전 전송 실패 | `status: "failed"`, `code: "execution_failed"` | 해당 배치의 남은 명령 즉시 중단 |
+| **미전송 / 실패 (`not_sent`, `failed`)** | 검증 거절, 차단, 미지원, 첫 바이트 전 전송 실패, [글이 들어간 것을 확인하지 못함](DeviceControlSpec.md#글-입력-확인) | `status: "failed"`, `code: "execution_failed"` | 해당 배치의 남은 명령 즉시 중단 |
 | **진짜 불확실 (`uncertain`)** | 일부만 전송 후 연결 단절, 전송 도중 취소·시간 초과, 응답 유실·파손 | `status: "failed"`, `code: "execution_failed"` | **작업 승인 즉시 철회**, 남은 명령·재전송 0회. 소유자 재승인 전까지 모든 입력 차단 |
 
 ### 4.3 `computer.command.results` 와이어 형식과 멱등성
@@ -105,7 +105,7 @@
 ### 5.1 배치·안전 검사·신선도 규칙
 
 - `computer.commands`의 `updates` 배열을 순서대로 훑어 `op == "ready"`이고 비어 있지 않은 `command_id`와 `command`가 있는 항목만 처리한다.
-- **배치 중단**: 한 배치 안에서 어느 명령 하나라도 실패하면, 같은 배치에 이미 도착한 뒤쪽 명령은 실행하지 않고 모두 `failed`로 답하며 재확인 화면 송출 전까지 다음 입력 명령을 받지 않는다.
+- **배치 중단**: 한 배치 안에서 어느 명령 하나라도 실패하면, 같은 배치에 이미 도착한 뒤쪽 명령은 실행하지 않고 모두 `failed`로 답하며 재확인 화면 송출 전까지 다음 입력 명령을 받지 않는다. 글이 들어간 것을 확인하지 못했을 때도 같아서, 뒤따르는 Return은 보내지 않는다.
 - **안전 검사 중 도착**: `computer.safety.started` 이후 `computer.safety.finished` 전에 도착한 입력 명령은 보류하지 않고 즉시 `failed`로 답한다. `computer.safety.finished`의 `outcome == "blocked"`이면 해당 단계만 취소하고 통화는 유지한다.
 - **신선도 (`input_video_capture_ntp_ms`)**: 명령에 `input_video_capture_ntp_ms`가 존재할 때만 로컬 마지막 송출 시각과 대조해, AI가 본 프레임 이후 화면이 바뀌었으면 실행하지 않고 `failed`로 답한다.
 

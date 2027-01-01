@@ -10,6 +10,7 @@ enum ScreenControlError: Error, Equatable {
     case http(Int)
     case actionFailed, dictationFailed
     case notSent(String)
+    case textUnconfirmed(sent: Bool)
 
     static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         do { return try JSONDecoder().decode(type, from: data) }

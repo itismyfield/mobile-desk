@@ -1,5 +1,6 @@
 pub mod apns;
 pub mod batch;
+pub mod call_device;
 pub mod changes;
 mod clock;
 pub mod coords;
@@ -9,4 +10,3 @@ pub mod goal_daemon;
 pub mod hold_client;
 pub mod keychain;
 pub mod session;
-mod typing;

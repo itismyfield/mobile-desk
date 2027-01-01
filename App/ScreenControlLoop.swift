@@ -374,6 +374,12 @@ actor ScreenControlCallLoop {
                     turn.failure = "\(step.screenControlSummary) was not sent because \(reason). Later commands were skipped."
                     updateWork(id, completed: turn.completed, failure: turn.failure)
                     return unfinished
+                } catch ScreenControlError.textUnconfirmed(let sent) {
+                    turn.failure = sent
+                        ? "type was sent, but the text did not show up on the screen. Check the field before typing again. Later commands, including return, were skipped."
+                        : "type was not sent because the field lost its focus. Tap the field and type again. Later commands were skipped."
+                    updateWork(id, completed: turn.completed, failure: turn.failure)
+                    return unfinished
                 } catch let error where !(error is CancellationError) {
                     turn.failure = "\(step.screenControlSummary) failed (\(error)) and may have partly run. Later commands were skipped."
                     return unfinished

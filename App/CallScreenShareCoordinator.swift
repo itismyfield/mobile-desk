@@ -903,6 +903,18 @@ final class ConnectedTunnel: TunnelControlMessenger {
         #endif
     }
 
+    func controlAddresses() async -> [String] {
+        if let channel, let status = try? await channel.status() { return status.controlAddresses }
+        #if os(iOS) && canImport(NetworkExtension)
+        guard let id = TunnelIPC.providerBundleIdentifier(),
+              let manager = try? await TunnelIPC.existing(providerBundleIdentifier: id),
+              manager.connection.status == .connected else { return [] }
+        return (try? await TunnelIPC(manager: manager, ports: { _ in nil }).status())?.controlAddresses ?? []
+        #else
+        return []
+        #endif
+    }
+
     func setActivityPushTokens(_ tokens: ActivityPushTokens) async {
         if let channel {
             try? await channel.setActivityPushTokens(tokens)

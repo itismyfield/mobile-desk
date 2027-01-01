@@ -386,10 +386,12 @@ extension CallRuntime {
             guard let self, self.connectionID == id, self.isScreenSharing, !Task.isCancelled else {
                 throw ScreenControlError.notSent("screen sharing is not on")
             }
-            guard case .blocked(let reason, let report) = await self.execute(step) else { return true }
-            guard report.effect == .notChecked else { return false }
-            throw ScreenControlError.notSent(ControlImageProblem(detail: report.lastDelivery?.detail)?.modelReason
-                ?? "device control was not available (\(reason))")
+            let result = await self.execute(step)
+            if case .blocked(let reason, let report) = result, reason != .textUnconfirmed, report.effect == .notChecked {
+                throw ScreenControlError.notSent(ControlImageProblem(detail: report.lastDelivery?.detail)?.modelReason
+                    ?? "device control was not available (\(reason))")
+            }
+            return try result.deliveredToScreen()
         }, speak: { @MainActor [weak self] text in
             guard let self, self.connectionID == id, !Task.isCancelled else { return }
             self.inkText = text
@@ -446,7 +448,7 @@ extension CallRuntime {
         do {
             _ = try await session.start(
                 agentID: connect.agentID,
-                deviceUDID: nil,
+                controlAddresses: await connectedTunnel.controlAddresses(),
                 callInstructionPacket: request.packet.instructions,
                 model: connect.model,
                 effort: connect.effort
