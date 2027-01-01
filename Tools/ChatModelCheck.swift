@@ -1170,6 +1170,7 @@ private enum ChatModelCheck {
         try expect(b.model.messages.map(\.text) == ["to one", "one"] && b.count("reply:one") == 1 && a.count("reply:one") == 0, "closing one of two screens keeps the wait and announces on the one left")
         try expect(other.model.waitingForReply, "closing a screen leaves other conversations waiting")
 
+        try await eventually("both waits subscribe") { await f.server.requests["GET events"] == 2 }
         await f.server.resetCounts()
         other.model.stop()
         await f.server.setDelayedReply(reply("turn-b", "two", minute: 1), afterEmptyPolls: 2, for: "beta")
@@ -1265,21 +1266,17 @@ private enum ChatModelCheck {
     }
 
     private static func cardsOnTwoScreens(_ folder: URL) async throws {
-        func count(screens: Int) async throws -> Int {
-            let server = CardServer(), inbox = CardInbox(post: server.post), f = try await Fixture(folder, inbox: inbox)
-            try await f.open()
-            var open = [f.screen]
-            if screens == 2 { open.append(try await f.openScreen("beta")) }
-            let follows = open.map { screen in
-                Task { await screen.model.followCards(settle: .milliseconds(20), busy: .milliseconds(100), idle: .milliseconds(100)) }
-            }
-            try await Task.sleep(for: .milliseconds(480))
-            follows.forEach { $0.cancel() }
-            for follow in follows { await follow.value }
-            return server.queries.count
+        let counted = CardServer(), pair = try await Fixture(folder, inbox: CardInbox(post: counted.post))
+        try await pair.open()
+        let started = ContinuousClock.now
+        let follows = [pair.screen, try await pair.openScreen("beta")].map { screen in
+            Task { await screen.model.followCards(settle: .zero, busy: .milliseconds(100), idle: .milliseconds(100)) }
         }
-        let one = try await count(screens: 1), two = try await count(screens: 2)
-        try expect(one > 2 && abs(two - one) <= 1, "two screens check cards as often as one, \(two) and \(one) times")
+        try await eventually("two screens check cards nine times") { counted.queries.count >= 9 }
+        let spent = ContinuousClock.now - started
+        follows.forEach { $0.cancel() }
+        for follow in follows { await follow.value }
+        try expect(spent >= .milliseconds(700), "two screens check cards as often as one, not nine times in \(spent)")
 
         let server = CardServer(), inbox = CardInbox(post: server.post), f = try await Fixture(folder, inbox: inbox), a = f.screen
         try await f.open()
@@ -1379,8 +1376,10 @@ private enum ChatModelCheck {
         a.model.refreshAll()
         try await eventually("an early page waits") { await f.server.heldAnswers == 1 }
         await f.server.setMessages(talk(1...2), for: "alpha")
-        try await sendFrom(a, "user 2", turn: "turn-2", on: f.server)
-        try await eventually("the reply arrives first") { !a.model.waitingForReply }
+        await f.server.setNextTurnID("turn-2")
+        a.model.draft = "user 2"
+        a.model.sendDraft()
+        try await eventually("the reply arrives first") { a.count("reply:assistant 2") == 1 && !a.model.waitingForReply }
         await f.server.releaseAnswers()
         try await eventually("the early page arrives last") { !a.model.busy }
         try expect(a.model.messages == talk(1...2), "a page asked for before the reply does not hide it, not \(a.model.messages.map(\.text))")
