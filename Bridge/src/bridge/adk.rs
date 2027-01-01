@@ -344,6 +344,19 @@ impl AdkClient {
         self.send_json(Method::GET, &path, None, &[], true).await
     }
 
+    pub async fn fetch_input_result(
+        &self,
+        agent_id: &str,
+        origin_id: &str,
+    ) -> Result<(StatusCode, Value), Failure> {
+        let path = format!(
+            "/api/agents/{}/input-result?origin_id={}",
+            encode_query_value(agent_id),
+            encode_query_value(origin_id)
+        );
+        self.send_json(Method::GET, &path, None, &[], true).await
+    }
+
     pub async fn fetch_agent_transcripts(
         &self,
         agent_id: &str,

@@ -545,7 +545,9 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
             id: item.id,
             sourceLabel: resolvedSource,
             agentID: item.agentID,
-            title: item.title,
+            title: item.title.isEmpty
+                ? AppStrings.text("autoEditorTitle", defaultValue: "자동 작업")
+                : item.title,
             summary: item.summary,
             status: status,
             headlineMetric: metric,
