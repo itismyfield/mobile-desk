@@ -229,16 +229,9 @@ extension ChatModel {
                         return
                     }
                     offlineCache = false
-                    nextBefore = page.nextBefore
                     let reply = pending.reply(in: page.messages)
                     let alreadyShown = messages.contains { $0.id == reply?.id }
-                    let merged = mergeMessages(
-                        page.messages,
-                        preservingOlderFrom: messages,
-                        agentID: agentID,
-                        channelID: channelID
-                    )
-                    applyUpdatedMessages(merged, preserveReadingPosition: true)
+                    showNewest(page, agentID: agentID, channelID: channelID, preserveReadingPosition: true)
                     if let reply {
                         notice = nil
                         if !alreadyShown {

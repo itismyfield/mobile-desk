@@ -435,14 +435,7 @@ final class ChatModel {
                     guard selectedAgentID == agentID,
                           selectedChannelID == channelID,
                           conversationSwitchToken == token else { return }
-                    nextBefore = page.nextBefore
-                    let merged = mergeMessages(
-                        page.messages,
-                        preservingOlderFrom: sameConversation ? messages : [],
-                        agentID: agentID,
-                        channelID: channelID
-                    )
-                    applyUpdatedMessages(merged, preserveReadingPosition: true)
+                    showNewest(page, agentID: agentID, channelID: channelID, preserveReadingPosition: true)
                     if pendingTurns(agentID: agentID, channelID: channelID).isEmpty {
                         scroll.resetGeometry()
                     }
@@ -497,14 +490,7 @@ final class ChatModel {
             guard selectedAgentID == agentID,
                   selectedChannelID == channelID,
                   conversationSwitchToken == token else { return }
-            nextBefore = page.nextBefore
-            let merged = mergeMessages(
-                page.messages,
-                preservingOlderFrom: messages,
-                agentID: agentID,
-                channelID: channelID
-            )
-            applyUpdatedMessages(merged, preserveReadingPosition: preserveReadingPosition)
+            showNewest(page, agentID: agentID, channelID: channelID, preserveReadingPosition: preserveReadingPosition)
             offlineCache = false
         } catch BridgeError.unauthorized {
             guard grantVersion == startGrant else { return }
@@ -548,12 +534,14 @@ final class ChatModel {
                 )
                 guard selectedAgentID == ids.agentID,
                       selectedChannelID == ids.channelID,
-                      conversationSwitchToken == token else { return }
+                      conversationSwitchToken == token,
+                      nextBefore == cursor else { return }
                 let existingIDs = Set(messages.map(\.id))
                 let olderIDs = Set(page.messages.map(\.id))
                 nextBefore = page.nextBefore
                 if !olderIDs.isSubset(of: existingIDs) {
-                    messages = page.messages + messages.filter { !olderIDs.contains($0.id) }
+                    let start = messages.firstIndex { olderIDs.contains($0.id) } ?? 0
+                    messages = messages[..<start] + page.messages + messages[start...].filter { !olderIDs.contains($0.id) }
                     if let anchorID {
                         restorePosition(anchorID)
                     }
@@ -707,28 +695,30 @@ final class ChatModel {
         }
     }
 
+    func showNewest(
+        _ page: BridgeMessagesPage,
+        agentID: String,
+        channelID: String?,
+        preserveReadingPosition: Bool
+    ) {
+        let start = messages.firstIndex {
+            $0.id == page.messages.first?.id
+                && (page.nextBefore == nil || $0.createdAt == page.messages.first?.createdAt)
+        } ?? 0
+        let older = messages[..<start]
+        if older.isEmpty || nextBefore == nil || page.nextBefore == nil {
+            nextBefore = page.nextBefore
+        }
+        let merged = mergeMessages(older + page.messages, agentID: agentID, channelID: channelID)
+        applyUpdatedMessages(merged, preserveReadingPosition: preserveReadingPosition)
+    }
+
     func mergeMessages(
-        _ fetched: [BridgeMessage],
-        preservingOlderFrom existing: [BridgeMessage] = [],
+        _ loaded: [BridgeMessage],
         agentID: String,
         channelID: String?
     ) -> [BridgeMessage] {
-        var combined: [BridgeMessage]
-        if existing.isEmpty {
-            combined = fetched
-        } else {
-            let fetchedIDs = Set(fetched.map(\.id))
-            let earliestFetchedTimestamp = fetched.first?.createdAt
-            let older = existing.filter { old in
-                guard !fetchedIDs.contains(old.id) else { return false }
-                if let cutoff = earliestFetchedTimestamp {
-                    return old.createdAt <= cutoff
-                }
-                return false
-            }
-            combined = older + fetched
-        }
-
+        var combined = loaded
         for pending in pendingTurns(agentID: agentID, channelID: channelID) {
             let hasUser = combined.contains { msg in
                 msg.role == "user" && (msg.id == pending.userMessage.id
@@ -746,6 +736,7 @@ final class ChatModel {
         preserveReadingPosition: Bool
     ) {
         let wasEmpty = messages.isEmpty
+        let oldestID = messages.first?.id
         let oldLastAssistantID = messages.last(where: { $0.role == "assistant" })?.id
         let newLastAssistantID = updated.last(where: { $0.role == "assistant" })?.id
         let arrivedNewReply = newLastAssistantID != nil && newLastAssistantID != oldLastAssistantID
@@ -762,6 +753,9 @@ final class ChatModel {
                 scroll.request(to: ChatScroll.bottomID, anchor: .bottom, animated: !wasEmpty)
             } else {
                 scroll.hasUnreadBelow = true
+                if let oldestID, let first = updated.first, !updated.contains(where: { $0.id == oldestID }) {
+                    scroll.request(to: first.id, anchor: .top, animated: false)
+                }
             }
         } else if scroll.isNearBottom {
             if wasEmpty && !updated.isEmpty {

@@ -24,6 +24,7 @@ private actor Server {
     private var pages: [String: [BridgeMessage]] = [:]
     private var delayedReplies: [String: (remainingPolls: Int, messages: [BridgeMessage])] = [:]
     private var olderPages: [String: [BridgeMessage]] = [:]
+    private var histories: [String: [BridgeMessage]] = [:]
     private var nextTurnID = "turn-new"
     private var statuses: [String: (code: Int, error: String)] = [:]
     private var held: Set<String> = []
@@ -40,6 +41,7 @@ private actor Server {
     }
     func setNextTurnID(_ turnID: String) { nextTurnID = turnID }
     func setOlder(_ messages: [BridgeMessage], for key: String) { olderPages[key] = messages }
+    func setHistory(_ messages: [BridgeMessage], for key: String) { histories[key] = messages }
     func setModel(_ model: String?, for key: String) { modelByKey[key] = model }
     func setModelOutcome(_ outcome: String) { modelOutcome = outcome }
     func setStopAlreadyIdle(_ value: Bool) { stopAlreadyIdle = value }
@@ -71,7 +73,8 @@ private actor Server {
         let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let channel = query["channel_id"] ?? query["watch_channel"] ?? body?["channel_id"] as? String
         let key = BridgeClient.conversationKey(agentID: agentID, channelID: channel)
-        while (last == "messages" || last == "events"), method == "GET", held.contains(key) {
+        while (last == "messages" || last == "events"), method == "GET",
+              held.contains(key) || (query["before"] != nil && held.contains("older \(key)")) {
             try? await Task.sleep(for: .milliseconds(2))
         }
         if last == "messages", method == "POST", let origin = body?["origin_id"] as? String { origins.append(origin) }
@@ -86,6 +89,13 @@ private actor Server {
         case "GET agents", "POST redeem":
             return try reply(#"{"agents":["alpha","beta"],"agent_details":[{"id":"alpha","name":"Alpha"},{"id":"beta","name":"Beta"}],"grant_version":"grant-1","expires_in":3600}"#)
         case "GET messages":
+            if let history = histories[key] {
+                let end = query["before"].flatMap { Int($0) } ?? history.count
+                let start = max(0, end - 2 * (Int(query["limit"] ?? "") ?? 20))
+                let encoded = try JSONEncoder().encode(Array(history[start..<end]))
+                let next = start > 0 ? "\"\(start)\"" : "null"
+                return try reply(#"{"agent_id":"\#(agentID)","messages":\#(String(decoding: encoded, as: UTF8.self)),"next_before":\#(next)}"#)
+            }
             let older = query["before"] != nil
             if !older, var delayed = delayedReplies[key] {
                 if delayed.remainingPolls > 0 {
@@ -127,6 +137,17 @@ private func message(_ id: String, _ role: String, _ text: String, minute: Int) 
         id: "\(id):\(role)", turnID: id, role: role, text: text,
         createdAt: "2027-01-01T00:\(minute < 10 ? "0" : "")\(minute):00Z", channelID: nil, model: nil
     )
+}
+
+private func talk(_ turns: ClosedRange<Int>) -> [BridgeMessage] {
+    turns.flatMap { turn in
+        ["user", "assistant"].map { role in
+            BridgeMessage(
+                id: "turn-\(turn):\(role)", turnID: "turn-\(turn)", role: role, text: "\(role) \(turn)",
+                createdAt: String(format: "2027-01-01T%02d:%02d:00Z", turn / 60, turn % 60), channelID: nil, model: nil
+            )
+        }
+    }
 }
 
 private func cardJSON(
@@ -243,6 +264,9 @@ private enum ChatModelCheck {
         try await failures(folder)
         try await readingPosition(folder)
         try await olderMessages(folder)
+        try await longAbsence(folder)
+        try await longAbsenceAfterSending(folder)
+        try await longAbsenceWhileLoadingOlder(folder)
         try await attachments(folder)
         try await connecting(folder)
         try await sharedAccess(folder)
@@ -716,6 +740,63 @@ private enum ChatModelCheck {
         try await eventually("older messages load") { !f.model.loadingOlder }
         try expect(f.model.messages.map(\.text) == ["one", "two"] && f.model.nextBefore == nil, "older messages go on top without duplicates")
         try expect(restored == ["t2:assistant"], "loading older messages keeps the reading position")
+    }
+
+    private static func longAbsence(_ folder: URL) async throws {
+        let f = try await Fixture(folder) {
+            $0.messagesByAgent["alpha"] = talk(1...20)
+            $0.scrollAnchorByConversation["alpha"] = "turn-5:assistant"
+        }
+        await f.server.setHistory(talk(1...60), for: "alpha")
+        try await f.open()
+        try expect(f.model.messages == talk(41...60) && f.model.nextBefore != nil, "a page that does not reach the saved messages is not joined to them")
+        try expect(f.model.scroll.takePendingTarget() == "turn-41:user" && f.model.scroll.pendingAnchor == .top && f.model.scroll.hasUnreadBelow, "someone who was reading the saved messages starts at the oldest loaded one")
+        var restored: [String] = []
+        func loadOlder() async throws {
+            f.model.loadOlderMessages { restored.append($0) }
+            try await eventually("older messages load") { !f.model.loadingOlder }
+        }
+        try await loadOlder()
+        try expect(f.model.messages == talk(21...60), "the missing messages fill in before the newest ones")
+
+        await f.server.setHistory(talk(1...63), for: "alpha")
+        f.model.refreshAll()
+        try await eventually("new messages load") { !f.model.busy }
+        try expect(f.model.messages == talk(21...63), "new messages that reach the loaded ones keep them")
+        try await loadOlder()
+        try expect(f.model.messages == talk(1...63) && f.model.nextBefore == nil, "loading older messages continues from the oldest loaded one")
+        try expect(restored == ["turn-41:user", "turn-21:user"], "each older page keeps the reading position")
+
+        f.model.refreshAll()
+        try await eventually("the chat refreshes") { !f.model.busy }
+        try await loadOlder()
+        try expect(f.model.messages == talk(1...63) && restored.count == 2, "a page that is already loaded changes nothing")
+    }
+
+    private static func longAbsenceAfterSending(_ folder: URL) async throws {
+        let sent = BridgeMessage(
+            id: "turn-41:user", turnID: "turn-41", role: "user", text: "user 41",
+            createdAt: "2027-01-01T00:40:30Z", channelID: nil, model: nil
+        )
+        let f = try await Fixture(folder) { $0.messagesByAgent["alpha"] = talk(1...20) + [sent] }
+        await f.server.setHistory(talk(1...60), for: "alpha")
+        try await f.open()
+        try expect(f.model.messages == talk(41...60), "a message sent from here does not hide the missing ones before it")
+    }
+
+    private static func longAbsenceWhileLoadingOlder(_ folder: URL) async throws {
+        let f = try await Fixture(folder)
+        await f.server.setHistory(talk(1...60), for: "alpha")
+        try await f.open()
+        for (newest, expected) in [(62, talk(21...62)), (120, talk(101...120))] {
+            await f.server.hold("older alpha")
+            f.model.loadOlderMessages { _ in }
+            await f.server.setHistory(talk(1...newest), for: "alpha")
+            await f.model.switchConversation(toAgentID: "alpha", channelID: nil)
+            await f.server.release("older alpha")
+            try await eventually("the older page arrives") { !f.model.loadingOlder }
+            try expect(f.model.messages == expected, "an older page joins only the messages it was asked for")
+        }
     }
 
     private static func attachments(_ folder: URL) async throws {
