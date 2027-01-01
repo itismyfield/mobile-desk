@@ -28,20 +28,20 @@ struct CallView: View {
                     Label {
                         Text(verbatim: text).font(.body).textSelection(.enabled)
                     } icon: {
-                        Image(systemName: "text.bubble.fill").foregroundStyle(.teal)
+                        Image(systemName: "text.bubble.fill").foregroundStyle(.activeText)
                     }
                 }
                 if let notice = runtime.memoryNotice {
                     Label {
                         Text(verbatim: notice)
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
                             .truncationMode(.tail)
                     } icon: {
                         Image(systemName: "brain")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                     }
                     .accessibilityIdentifier("callMemoryNotice")
                 }
@@ -49,12 +49,12 @@ struct CallView: View {
                     Label {
                         Text(verbatim: replyNotice)
                             .font(.footnote)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.warningText)
                             .fixedSize(horizontal: false, vertical: true)
                     } icon: {
                         Image(systemName: "exclamationmark.bubble.fill")
                             .font(.footnote)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.warningText)
                     }
                     .accessibilityIdentifier("callNotificationReplyNotice")
                 }
@@ -62,12 +62,12 @@ struct CallView: View {
                     Label {
                         Text(verbatim: setupNotice)
                             .font(.footnote)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.warningText)
                             .fixedSize(horizontal: false, vertical: true)
                     } icon: {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.footnote)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.warningText)
                     }
                     .accessibilityIdentifier("callSetupNotice")
                 }
@@ -76,7 +76,7 @@ struct CallView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: profileText("보내지 못한 요청", "Unsent request", locale: locale))
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(.warningText)
                             Text(verbatim: unsent)
                                 .font(.footnote)
                                 .foregroundStyle(.primary)
@@ -86,7 +86,7 @@ struct CallView: View {
                         Button(profileText("다시 보내기", "Retry", locale: locale)) {
                             Task { await draft.retry(with: runtime) }
                         }
-                        .buttonStyle(TouchTargetButtonStyle(.bordered))
+                        .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
                         .controlSize(.small)
                         .accessibilityIdentifier("callRetryUtteranceButton")
                     }
@@ -107,10 +107,10 @@ struct CallView: View {
                                 )
                                 Spacer()
                                 Text(verbatim: injectedMemoryStatusLabel)
-                                    .foregroundStyle(runtime.injectedMemoryState == .failed ? Color.red : Color.secondary)
+                                    .foregroundStyle(runtime.injectedMemoryState == .failed ? Color.dangerText : Color.secondaryText)
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.secondaryText)
                                     .accessibilityHidden(true)
                             }
                             .frame(minHeight: 44)
@@ -241,21 +241,21 @@ struct CallView: View {
                 case .awaitingAirplaneMode:
                     Label("cellularAskAirplaneMode", systemImage: "airplane")
                         .font(.headline)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.warningText)
                         .accessibilityIdentifier("cellularGuidanceTitle")
                     Text("cellularAskAirplaneModeBody")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                     HStack(spacing: 10) {
                         Button("cellularContinueWithoutAirplane") {
                             Task { await runtime.continueScreenShareWithoutAirplaneMode(report: AppHaptics.shared.finished) }
                         }
-                        .buttonStyle(TouchTargetButtonStyle(.bordered))
+                        .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
                         .accessibilityIdentifier("cellularBypassButton")
                         Button("cancel", role: .cancel) {
                             Task { await AppHaptics.shared.reporting { await runtime.cancelCellularPreparation() } }
                         }
-                        .buttonStyle(TouchTargetButtonStyle(.bordered))
+                        .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
                         .accessibilityIdentifier("cellularCancelButton")
                     }
                 case .openingControlLink:
@@ -268,40 +268,40 @@ struct CallView: View {
                     Button("cancel", role: .cancel) {
                         Task { await AppHaptics.shared.reporting { await runtime.cancelCellularPreparation() } }
                     }
-                    .buttonStyle(TouchTargetButtonStyle(.bordered))
+                    .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
                     .accessibilityIdentifier("cellularCancelButton")
                 case .controlLinkReadyWaitingInternet:
                     Label("cellularTurnOffAirplaneMode", systemImage: "checkmark.circle.fill")
                         .font(.headline)
-                        .foregroundStyle(.green)
+                        .foregroundStyle(.successText)
                         .accessibilityIdentifier("cellularGuidanceTitle")
                     Text("cellularWaitingInternetBody")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                     Button("cancel", role: .cancel) {
                         Task { await AppHaptics.shared.reporting { await runtime.cancelCellularPreparation() } }
                     }
-                    .buttonStyle(TouchTargetButtonStyle(.bordered))
+                    .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
                     .accessibilityIdentifier("cellularCancelButton")
                 case .controlLinkReady:
                     Label("cellularLinkReady", systemImage: "checkmark.circle.fill")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(.successText)
                         .accessibilityIdentifier("cellularGuidanceTitle")
                     Button("cancel", role: .cancel) {
                         Task { await AppHaptics.shared.reporting { await runtime.cancelCellularPreparation() } }
                     }
-                    .buttonStyle(TouchTargetButtonStyle(.bordered))
+                    .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
                     .accessibilityIdentifier("cellularCancelButton")
                 case .failed(let error):
                     Label(cellularErrorKey(error), systemImage: "exclamationmark.triangle.fill")
                         .font(.subheadline)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.dangerText)
                         .accessibilityIdentifier("cellularGuidanceTitle")
                     Button("cellularDismiss") {
                         runtime.dismissCellularFailure()
                     }
-                    .buttonStyle(TouchTargetButtonStyle(.bordered))
+                    .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
                     .accessibilityIdentifier("cellularDismissButton")
                 }
             }
@@ -383,15 +383,15 @@ struct CallView: View {
                     pcBridgeUnreachableInlineNotice
                 }
                 if let errorMessage, !hidesAccountError, errorMessage != status {
-                    Text(errorMessage).foregroundStyle(.red)
+                    Text(errorMessage).foregroundStyle(.dangerText)
                 }
                 if runtime.macControlPauseFailed {
-                    Text("callMacPauseFailed").foregroundStyle(.red)
+                    Text("callMacPauseFailed").foregroundStyle(.dangerText)
                 }
                 if runtime.endedForInactivity && !runtime.hasSession && !runtime.connecting && activeDiagnosticCode == nil {
                     Text("callEndedInactivity")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .accessibilityIdentifier("callEndedInactivity")
                 }
                 if let code = activeDiagnosticCode {
@@ -414,7 +414,7 @@ struct CallView: View {
                 if runtime.isReconnecting, runtime.isCallAudioPaused || runtime.connectionID == nil,
                    !runtime.connecting, !runtime.isAutoReconnectActive {
                     Button("retry") { connect(resume: true) }
-                        .buttonStyle(TouchTargetButtonStyle(.bordered))
+                        .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
                         .accessibilityIdentifier("callResumeButton")
                         .disabled(!canInteract())
                 }
@@ -432,7 +432,7 @@ struct CallView: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        .tint(.orange)
+                        .tint(.warningFill)
                         .accessibilityIdentifier("screenShareStopButton")
                     } else if !runtime.callAISelection.usesScreenControl && !runtime.isPCAgentCallActive &&
                                 !(!runtime.hasSession && runtime.callAISelection.backend == .pcAgent) {
@@ -453,21 +453,21 @@ struct CallView: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        .tint(.blue)
+                        .tint(.accentFill)
                         .disabled(!runtime.canStartScreenShare || !interactive)
                         .accessibilityIdentifier("screenShareStartButton")
                     }
                     if let error = runtime.screenShareError {
                         switch error {
                         case .cancelled, .stopped: EmptyView()
-                        case .microphoneDenied: Text("microphoneBlocked").foregroundStyle(.red)
+                        case .microphoneDenied: Text("microphoneBlocked").foregroundStyle(.dangerText)
                         case .microphoneRequired, .fullScreenRequired:
-                            Text(verbatim: profileText("전체 화면을 선택하고 마이크를 켜세요.", "Select full screen and turn on the microphone.", locale: locale)).foregroundStyle(.red)
-                        default: Text(verbatim: profileText("화면 공유 연결에 실패했습니다.", "Screen share connection failed.", locale: locale)).foregroundStyle(.red)
+                            Text(verbatim: profileText("전체 화면을 선택하고 마이크를 켜세요.", "Select full screen and turn on the microphone.", locale: locale)).foregroundStyle(.dangerText)
+                        default: Text(verbatim: profileText("화면 공유 연결에 실패했습니다.", "Screen share connection failed.", locale: locale)).foregroundStyle(.dangerText)
                         }
                     }
                     if let detail = runtime.screenShareDetail {
-                        Text(detail).font(.caption.monospaced()).foregroundStyle(.red)
+                        Text(detail).font(.caption.monospaced()).foregroundStyle(.dangerText)
                     }
                     #endif
                     if runtime.hasSession || runtime.connecting {
@@ -478,6 +478,7 @@ struct CallView: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
+                        .tint(.dangerFill)
                         .accessibilityIdentifier("callStopButton")
                         if case .live = runtime.state {
                             if dynamicTypeSize.isAccessibilitySize {
@@ -499,7 +500,7 @@ struct CallView: View {
                                     } label: {
                                         Text(verbatim: profileText("보내기", "Send", locale: locale)).frame(maxWidth: .infinity)
                                     }
-                                    .buttonStyle(TouchTargetButtonStyle(.bordered))
+                                    .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
                                     .controlSize(.regular)
                                     .accessibilityIdentifier("callTextSendButton")
                                     .disabled(!interactive || !draft.canSend)
@@ -519,7 +520,7 @@ struct CallView: View {
                                         }
                                         .disabled(!interactive)
                                     Button(profileText("보내기", "Send", locale: locale)) { submitText() }
-                                        .buttonStyle(TouchTargetButtonStyle(.bordered))
+                                        .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
                                         .controlSize(.regular)
                                         .accessibilityIdentifier("callTextSendButton")
                                         .disabled(!interactive || !draft.canSend)
@@ -535,7 +536,7 @@ struct CallView: View {
                             .frame(maxWidth: .infinity)
                         }
                         .disabled(!runtime.canStart || !canInteract() || (requiresChatGPTAccount && runtime.summary == nil))
-                        .tint(.green)
+                        .tint(.successFill)
                         .accessibilityIdentifier("callStartButton")
                     }
                 }
@@ -561,7 +562,7 @@ struct CallView: View {
             HStack(spacing: 6) {
                 Image(systemName: isPC ? "desktopcomputer" : "sparkles")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.accentText)
                     .accessibilityHidden(true)
                 Text(verbatim: selection.pillLabel(
                     locale: locale,
@@ -569,8 +570,7 @@ struct CallView: View {
                 ))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    .minimumScaleFactor(0.7)
+                    .fixedSize(horizontal: false, vertical: true)
                 if unreachable {
                     Circle()
                         .fill(Color.orange)
@@ -579,7 +579,7 @@ struct CallView: View {
                 }
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 13)
@@ -597,7 +597,7 @@ struct CallView: View {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.footnote)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warningText)
                     .accessibilityHidden(true)
                 Text(verbatim: isKorean ? "Mac에 연결되지 않습니다" : "Cannot reach your Mac")
                     .font(.footnote.weight(.semibold))
@@ -607,7 +607,7 @@ struct CallView: View {
                  ? "Mac에 연결하지 못했습니다. Mac이 켜져 있는지 확인하거나 ChatGPT로 통화하세요."
                  : "Couldn’t reach your Mac. Check that it’s awake, or call with ChatGPT.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondaryText)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button {
@@ -619,7 +619,7 @@ struct CallView: View {
                 Text(verbatim: isKorean ? "ChatGPT로 전환" : "Switch to ChatGPT")
                     .font(.footnote.weight(.semibold))
             }
-            .buttonStyle(TouchTargetButtonStyle(.bordered))
+            .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
             .controlSize(.small)
             .accessibilityIdentifier("callInlineSwitchToChatGPTButton")
         }
@@ -663,23 +663,31 @@ struct CallView: View {
             .accessibilityIdentifier("deviceEnrollmentButton")
             LabeledContent("callAudioMode") {
                 Text((runtime.activeAudioMode ?? audioMode) == .a2dpMediaCoexistence ? "callA2DP" : "callHFP")
+                    .foregroundStyle(.secondaryText)
             }
             .accessibilityIdentifier("callAudioMode")
         } footer: {
-            Text("callVPNHelp")
+            Text("callVPNHelp").foregroundStyle(.secondaryText)
         }
     }
 
     private func profileSection(_ summary: CallRuntime.Summary) -> some View {
-        Section("profileTitle") {
+        Section {
             LabeledContent("profileSystemPrompt") {
                 Text(summary.hasPrompt ? "profileCustomized" : "profileDefault")
+                    .foregroundStyle(.secondaryText)
             }
             .accessibilityIdentifier("callPromptStatus")
-            LabeledContent("callActiveSkills", value: summary.skills, format: .number)
-                .accessibilityIdentifier("callSkillCount")
-            LabeledContent("callApprovedMemories", value: summary.memories, format: .number)
-                .accessibilityIdentifier("callMemoryCount")
+            LabeledContent("callActiveSkills") {
+                Text(summary.skills, format: .number).foregroundStyle(.secondaryText)
+            }
+            .accessibilityIdentifier("callSkillCount")
+            LabeledContent("callApprovedMemories") {
+                Text(summary.memories, format: .number).foregroundStyle(.secondaryText)
+            }
+            .accessibilityIdentifier("callMemoryCount")
+        } header: {
+            Text("profileTitle").foregroundStyle(.secondaryText)
         }
     }
 
@@ -859,7 +867,7 @@ struct CallView: View {
             if diag.exchangeError != "none" || diag.remoteErrorCode != "none" {
                 Text("err=\(diag.exchangeError) remote=\(diag.remoteErrorCode)")
                     .font(.caption.monospaced())
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.dangerText)
             }
         }
     }
@@ -893,17 +901,17 @@ private struct CallInjectedMemoriesSheet: View {
                     HStack(spacing: 8) {
                         ProgressView()
                         Text(verbatim: profileText("불러오는 중", "Loading", locale: locale))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                     }
                     .accessibilityIdentifier("injectedMemoriesLoading")
                 case .failed where memories.isEmpty:
                     Text(verbatim: profileText("기억을 불러오지 못했습니다.", "Could not load memories.", locale: locale))
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.dangerText)
                         .accessibilityIdentifier("injectedMemoriesFailed")
                 case .idle where memories.isEmpty,
                      .loaded(0) where memories.isEmpty:
                     Text(verbatim: profileText("이번 통화에 넣은 기억이 없습니다.", "No memories were loaded for this call.", locale: locale))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .accessibilityIdentifier("injectedMemoriesEmpty")
                 default:
                     ForEach(Array(memories.enumerated()), id: \.offset) { _, note in
@@ -926,6 +934,7 @@ private struct CallInjectedMemoriesSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("done") { dismiss() }
+                        .tint(.primary)
                         .accessibilityIdentifier("injectedMemoriesClose")
                 }
             }

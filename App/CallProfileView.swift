@@ -71,7 +71,7 @@ struct CallProfileView: View {
                                     .foregroundStyle(.primary)
                                 Text(profile.hasPrompt ? "profileCustomized" : "profileDefault")
                                     .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.secondaryText)
                             }
                         } icon: {
                             Image(systemName: "text.alignleft")
@@ -80,7 +80,7 @@ struct CallProfileView: View {
                         Spacer()
                         Image(systemName: "chevron.right")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                             .accessibilityHidden(true)
                     }
                     .contentShape(Rectangle())
@@ -88,7 +88,7 @@ struct CallProfileView: View {
                 .buttonStyle(TouchTargetButtonStyle(.plain))
                 .accessibilityIdentifier("profilePrompt")
             } footer: {
-                Text("profileDelivery")
+                Text("profileDelivery").foregroundStyle(.secondaryText)
             }
 
             Section {
@@ -98,8 +98,8 @@ struct CallProfileView: View {
                             Text(verbatim: skill.title).foregroundStyle(.primary).lineLimit(2)
                             Spacer()
                             Text(skill.enabled ? "profileOn" : "profileOff")
-                                .font(.subheadline).foregroundStyle(skill.enabled ? .teal : Color.secondary)
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                                .font(.subheadline).foregroundStyle(skill.enabled ? .activeText : Color.secondaryText)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondaryText)
                         }
                     }
                     .accessibilityIdentifier("profileSkill-\(index)")
@@ -108,7 +108,10 @@ struct CallProfileView: View {
                     editor = .skill(profile.skills.count, CallSkill(title: "", steps: ""))
                 }
                 .accessibilityIdentifier("profileAdd")
-                Button("profileImport", systemImage: "tray.and.arrow.down") { importing = true }
+                Button { importing = true } label: {
+                    Label("profileImport", systemImage: "tray.and.arrow.down")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                     .accessibilityIdentifier("profileImport")
                 if reading { ProgressView() }
                 if profile.skills.count > 1 {
@@ -116,9 +119,10 @@ struct CallProfileView: View {
                         .accessibilityIdentifier("profileOrder")
                 }
             } header: {
-                Text("profileSkills")
+                Text("profileSkills").foregroundStyle(.secondaryText)
             } footer: {
                 Text(verbatim: profileText("새 스킬과 가져온 스킬은 켠 상태로 시작합니다.", "New and imported skills start enabled.", locale: locale))
+                    .foregroundStyle(.secondaryText)
             }
 
             Section {
@@ -126,6 +130,7 @@ struct CallProfileView: View {
                     .accessibilityIdentifier("profileMemento")
             } footer: {
                 Text(verbatim: profileText("통화를 시작할 때 저장된 기억을 ChatGPT에 보냅니다.", "Saved memories are sent to ChatGPT when you start a call.", locale: locale))
+                    .foregroundStyle(.secondaryText)
             }
         }
     }
@@ -180,10 +185,12 @@ private struct ProfileEditor: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(draft == profile ? "done" : "cancel", role: .cancel) { dismiss() }
+                            .tint(.primary)
                             .accessibilityIdentifier("profileCancel")
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("profileSave") { save(draft) }
+                            .tint(.primary)
                             .accessibilityIdentifier("profileSave")
                     }
                 }

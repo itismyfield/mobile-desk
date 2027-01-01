@@ -280,7 +280,7 @@ struct ChatMessageList: View {
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(TintedButtonStyle())
             .disabled(model.loadingOlder || model.offlineCache)
             .accessibilityIdentifier("loadOlderMessages")
             Spacer()
@@ -301,7 +301,7 @@ struct ChatMessageList: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
-                .background(Color.accentColor, in: Capsule())
+                .background(.accentFill, in: Capsule())
                 .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
             } else {
                 Image(systemName: "arrow.down")

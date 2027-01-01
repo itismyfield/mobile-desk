@@ -53,7 +53,7 @@ struct MementoView: View {
                 }
                 if let status {
                     Text(status)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.dangerText)
                         .accessibilityIdentifier("mementoStatus")
                 }
 
@@ -66,7 +66,7 @@ struct MementoView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("done") { dismiss() }.accessibilityIdentifier("mementoClose")
+                    Button("done") { dismiss() }.tint(.primary).accessibilityIdentifier("mementoClose")
                 }
             }
         }
@@ -123,23 +123,23 @@ struct MementoView: View {
         Section {
             if settings.endpoint.isEmpty {
                 Text(verbatim: profileText("연결 주소를 설정하면 통화 시작 기억을 불러옵니다.", "Configure the endpoint to load call-start memories.", locale: locale))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
             } else {
                 switch callStartState {
                 case .idle, .loading:
                     HStack(spacing: 8) {
                         ProgressView()
                         Text(verbatim: profileText("불러오는 중", "Loading", locale: locale))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                     }
                     .accessibilityIdentifier("mementoCallStartLoading")
                 case .failed(let detail):
                     VStack(alignment: .leading, spacing: 6) {
                         Text(verbatim: profileText("불러오지 못했습니다.", "Could not load.", locale: locale))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(.dangerText)
                         Text(detail)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                         Button(profileText("다시 불러오기", "Retry", locale: locale)) {
                             loadCallStartMemories(pressed: true)
                         }
@@ -149,7 +149,7 @@ struct MementoView: View {
                 case .loaded(let notes):
                     if notes.isEmpty {
                         Text(verbatim: profileText("아직 없습니다. 통화하면서 쌓입니다.", "None yet. They build up as you call.", locale: locale))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                             .accessibilityIdentifier("mementoCallStartEmpty")
                     } else {
                         ForEach(Array(notes.enumerated()), id: \.offset) { _, item in
@@ -176,7 +176,7 @@ struct MementoView: View {
                 "Searches across all existing memories, including ones not loaded at call start, without starting a call or sending to ChatGPT."
             , locale: locale))
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.secondaryText)
 
             TextField("mementoQuery", text: $query)
                 .accessibilityIdentifier("mementoQuery")
@@ -191,7 +191,7 @@ struct MementoView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: profileText("\(queryResult.notes.count)개 · \(seconds)초", "\(queryResult.notes.count) · \(seconds)s", locale: locale))
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .accessibilityIdentifier("mementoQuerySummary")
                     if queryResult.filteredSensitiveCount > 0 {
                         Text(verbatim: profileText(
@@ -199,13 +199,13 @@ struct MementoView: View {
                             "Excluded as sensitive: \(queryResult.filteredSensitiveCount)"
                         , locale: locale))
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .accessibilityIdentifier("mementoQueryFiltered")
                     }
                 }
                 if queryResult.notes.isEmpty {
                     Text(verbatim: profileText("일치하는 기억이 없습니다.", "No matching memories.", locale: locale))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                 } else {
                     ForEach(Array(queryResult.notes.enumerated()), id: \.offset) { _, item in
                         noteRow(item, allowDelete: item.workspace == activeWorkspace)
@@ -240,7 +240,7 @@ struct MementoView: View {
                     Text(verbatim: workspaceBadge(for: item, activeWorkspace: activeWorkspace))
                 }
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondaryText)
             }
         }
     }
@@ -314,7 +314,7 @@ struct MementoView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: label)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondaryText)
             field()
                 .accessibilityLabel(Text(verbatim: label))
         }
@@ -336,7 +336,7 @@ struct MementoView: View {
             let count = draft.content.utf16.count
             let tooLong = count > draft.type.limit
             Text(verbatim: "\(count) / \(draft.type.limit)")
-                .foregroundStyle(tooLong ? Color.red : Color.secondary)
+                .foregroundStyle(tooLong ? Color.dangerText : Color.secondaryText)
                 .accessibilityIdentifier("mementoLimit")
             Button("mementoRemember") { submitCompose(draft) }
                 .disabled(settings.endpoint.isEmpty || !draft.isComplete || tooLong)

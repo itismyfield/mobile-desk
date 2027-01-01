@@ -375,6 +375,7 @@ struct AutomationsView: View {
                         }
                     }
                     .disabled(isLoading)
+                    .tint(.primary)
                     .accessibilityLabel("autoRefresh")
                     .accessibilityIdentifier("automationsRefresh")
                 }
@@ -485,16 +486,28 @@ struct AutomationsView: View {
 
             if !endedAutomations.isEmpty {
                 Section {
-                    DisclosureGroup(isExpanded: $showsEnded) {
+                    Button {
+                        withAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion)) { showsEnded.toggle() }
+                    } label: {
+                        HStack {
+                            Text("autoEndedSection \(endedAutomations.count)")
+                                .foregroundStyle(.secondaryText)
+                            Spacer(minLength: 8)
+                            Image(systemName: showsEnded ? "chevron.down" : "chevron.forward")
+                                .font(.footnote.weight(.semibold))
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(showsEnded ? Text("card.expanded") : Text("card.collapsed"))
+                    .accessibilityIdentifier("automationsEnded")
+                    if showsEnded {
                         ForEach(endedAutomations) { automation in
                             automationRow(automation)
                         }
-                    } label: {
-                        Text("autoEndedSection \(endedAutomations.count)")
-                            .foregroundStyle(.secondary)
-                            .frame(minHeight: 44)
                     }
-                    .accessibilityIdentifier("automationsEnded")
                 }
             }
 
@@ -553,7 +566,7 @@ struct AutomationsView: View {
                             systemImage: automation.paused ? "play.circle" : "pause.circle"
                         )
                     }
-                    .tint(automation.paused ? .teal : .orange)
+                    .tint(automation.paused ? .activeFill : .warningFill)
                     .accessibilityIdentifier("swipeToggle-\(automation.id)")
                 }
             }
@@ -563,7 +576,7 @@ struct AutomationsView: View {
     private var offlineBannerRow: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "wifi.slash")
-                .foregroundStyle(.orange)
+                .foregroundStyle(.warningText)
                 .padding(.top, 2)
                 .accessibilityHidden(true)
 
@@ -588,7 +601,7 @@ struct AutomationsView: View {
     private func errorBannerRow(_ banner: AutomationsErrorBanner) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
+                .foregroundStyle(.dangerText)
                 .accessibilityHidden(true)
 
             switch banner {
@@ -611,7 +624,7 @@ struct AutomationsView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                     .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
             }
@@ -635,7 +648,7 @@ struct AutomationsView: View {
             HStack(spacing: 12) {
                 Image(systemName: template.triggerKind.iconName())
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                     .frame(width: 26, alignment: .center)
                     .accessibilityHidden(true)
 
@@ -645,7 +658,7 @@ struct AutomationsView: View {
                         .foregroundStyle(.primary)
                     Text(template.subtitleKey)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -665,14 +678,17 @@ struct AutomationsView: View {
             AppHaptics.shared.deckOpened()
             showingTriggerSheet = true
         } label: {
-            Label("autoCreateButton", systemImage: "plus")
-                .font(.headline)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 44)
+            Label { Text("autoCreateButton") } icon: {
+                Image(systemName: "plus").foregroundStyle(canWrite ? .white : .secondary)
+            }
+            .font(.headline)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: 44)
         }
         .buttonStyle(.borderedProminent)
+        .tint(.accentFill)
         .buttonBorderShape(.roundedRectangle(radius: 14))
         .disabled(!canWrite)
         .accessibilityIdentifier("automationsCreateButton")
@@ -702,7 +718,7 @@ struct AutomationsView: View {
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                             Text("autoUndoHint")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.secondaryText)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -711,7 +727,7 @@ struct AutomationsView: View {
                         }
                         .font(.subheadline.weight(.semibold))
                         .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
-                        .tint(.teal)
+                        .tint(.activeFill)
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("automationsUndoDelete")
                     }
@@ -1115,7 +1131,7 @@ private struct AutomationRowView: View {
                             .frame(width: 30, height: 30)
                         Image(systemName: automation.triggerKind.iconName(oneShot: automation.oneShot))
                             .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(isDimmed ? .tertiary : .secondary)
+                            .foregroundStyle(isDimmed ? Color(uiColor: .tertiaryLabel) : .secondaryText)
                     }
                     .padding(.top, dynamicTypeSize.isAccessibilitySize ? 4 : 0)
                     .accessibilityHidden(true)
@@ -1123,7 +1139,7 @@ private struct AutomationRowView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: automation.displayTitle)
                             .font(.body.weight(.medium))
-                            .foregroundStyle(isDimmed ? .secondary : .primary)
+                            .foregroundStyle(isDimmed ? .secondaryText : .primary)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
 
@@ -1156,12 +1172,12 @@ private struct AutomationRowView: View {
         if automation.inFlight {
             ProgressView()
                 .controlSize(.small)
-                .accessibilityLabel("autoRunning")
+                .accessibilityHidden(true)
         } else if automation.isEnded {
             HStack(spacing: 6) {
                 Text(automation.isExpired ? "autoExpired" : "autoCompleted")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
@@ -1190,32 +1206,32 @@ private struct AutomationRowView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: "\(agentName) · \(automation.scheduleLabel)")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondaryText)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
 
             if automation.inFlight {
                 Text("autoRunning")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.teal)
+                    .foregroundStyle(.activeText)
                     .fixedSize(horizontal: false, vertical: true)
             } else if automation.isExpired || automation.isCompleted {
                 if let lastRun = AutomationDateFormat.displayKST(automation.lastRunAt, locale: locale) {
                     Text(verbatim: lastRun)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else if automation.paused {
                 Text("autoPaused")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             } else if let nextDisplay = AutomationDateFormat.displayKST(automation.nextDueAt, locale: locale) {
                 Text("autoNextRun \(nextDisplay)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                     .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1266,16 +1282,16 @@ private struct AutomationDetailSheet: View {
                         LabeledContent("autoDetailStatus") {
                             HStack(spacing: 6) {
                                 ProgressView().controlSize(.mini)
-                                Text("autoRunning").foregroundStyle(.teal)
+                                Text("autoRunning").foregroundStyle(.activeText)
                             }
                         }
                     } else if automation.isExpired {
                         LabeledContent("autoDetailStatus") {
-                            Text("autoExpired").foregroundStyle(.secondary)
+                            Text("autoExpired").foregroundStyle(.secondaryText)
                         }
                     } else if automation.isCompleted {
                         LabeledContent("autoDetailStatus") {
-                            Text("autoCompleted").foregroundStyle(.green)
+                            Text("autoCompleted").foregroundStyle(.successText)
                         }
                     } else {
                         Toggle(
@@ -1320,7 +1336,7 @@ private struct AutomationDetailSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("done") { dismiss() }
+                    Button("done") { dismiss() }.tint(.primary)
                 }
             }
         }
