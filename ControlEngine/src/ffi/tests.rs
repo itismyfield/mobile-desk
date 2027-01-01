@@ -1117,6 +1117,49 @@ fn front_app(binding: Binding) -> Value {
 }
 
 #[test]
+fn unconfirmed_text_keeps_control() {
+    let _guard = SESSION_TEST.lock().unwrap();
+    for delivery in [Delivery::NotSent, Delivery::Failed] {
+        let device = prepared_hid();
+        let stop = Arc::new(Cancel::default());
+        let (tx, rx) = mpsc::channel::<Reply>();
+        let limit = Deadline::after(1_000_000_000);
+        let work = Work {
+            task: Task::Close,
+            binding: device.binding,
+            deadline: limit,
+            started: now(),
+            operation_id: Uuid::new_v4().into_bytes(),
+            step_id: Uuid::new_v4().into_bytes(),
+            peer: None,
+            on_event: None,
+            on_completion: callback,
+            context: ptr::from_ref(&tx) as usize,
+        };
+        let restore = Reservation::take(device.binding, Access::Input, stop.clone()).unwrap();
+        finish_work(
+            Running {
+                op: &Operation {
+                    stop,
+                    follow: Mutex::new(None),
+                },
+                work: &work,
+                stage: Stage::Input,
+                delivery,
+                limit,
+                restore: Some(restore),
+                error_detail: None,
+            },
+            Err(TextUnconfirmed),
+        );
+        let reply = rx.try_recv().unwrap();
+        assert_eq!((reply.0, reply.1), (12, delivery as i32));
+        assert!(reply.5.is_empty());
+        device.assert_tap(257, 1);
+    }
+}
+
+#[test]
 fn front_app_is_read_on_one_connection_and_close_says_goodbye() {
     let _guard = SESSION_TEST.lock().unwrap();
     let device = prepared_hid();

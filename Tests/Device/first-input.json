@@ -1,5 +1,5 @@
 {
-  "numbers": {"a": [100, 999], "b": [100, 999]},
+  "numbers": {"a": [100, 999], "b": [100, 999], "c": [100, 999], "d": [100, 999]},
   "steps": [
     {"open": "app"},
     {"share": true},
@@ -8,6 +8,11 @@
     {"start": "type"},
     {"see": "^\\W*{a}{b}\\W*$", "within": 90},
     {"stop": "type"},
+    {"open": "app"},
+    {"say": "방금 연 탭의 주소 창에 있는 숫자를 지우고 {c}{d}를 입력만 하고 이동은 하지 마. 다른 탭은 읽거나 바꾸지 마."},
+    {"start": "retype"},
+    {"see": "^\\W*{c}{d}\\W*$", "within": 90},
+    {"stop": "retype"},
     {"hang_up": true}
   ]
 }

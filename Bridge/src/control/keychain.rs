@@ -186,7 +186,11 @@ pub async fn load_proxy_token(proxy_addr: &str) -> Result<String, String> {
         .stderr(Stdio::null())
         .output()
         .await
-        .map_err(|e| format!("failed running macOS security CLI: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "no proxy token available for {proxy_addr}: failed running macOS security CLI: {e}"
+            )
+        })?;
     if !output.status.success() {
         return Err(format!(
             "no proxy token in macOS Keychain for {account}; tap this Mac in iPhone Tailscale Settings and run: control-ctl claim --proxy-addr {proxy_addr}"

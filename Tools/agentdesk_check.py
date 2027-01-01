@@ -28,8 +28,8 @@ DECISION = "Which color?"
 DEVICE_ORIGIN = "https://mobile.example.com"
 DEVICE_SOURCES = (
     "AgentCardSurface", "CardInbox", "CrateDeviceIdentity", "TunnelProtocol", "SharedWidgetStore", "Chat/ChatCards",
-    "Chat/ChatModel", "Chat/ChatModelConnection", "Chat/ChatModelSending", "Chat/ChatNavigation", "Chat/ChatScroll",
-    "Chat/ChatTimeline")
+    "Chat/ChatModel", "Chat/ChatModelConnection", "Chat/ChatNavigation", "Chat/ChatScroll", "Chat/ChatTimeline",
+    "Chat/Conversation", "Chat/Conversations", "Chat/ConversationSending")
 FIRST_EPHEMERAL_PORT = 49152
 DARWIN_USER_TEMP_DIR = 65537
 READY_SECONDS = 180
