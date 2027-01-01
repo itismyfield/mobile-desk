@@ -24,7 +24,7 @@ private extension SharedHandoffInbox {
         guard store.loadSnapshot() != nil, await Self.hasWidgets() else { return false }
         let request = BGAppRefreshTaskRequest(identifier: Self.refreshTaskID)
         request.earliestBeginDate = Date(timeIntervalSinceNow: Self.refreshInterval)
-        try? BGTaskScheduler.shared.submit(request)
+        try? await BGTaskScheduler.shared.submitTaskRequest(request)
         return true
     }
 
@@ -213,7 +213,7 @@ private final class CallLifecycle {
         unlocked = nextUnlocked
         let previous = pending == 0 ? nil : tail
         pending += 1
-        let apply: @MainActor @Sendable () async -> Void = {
+        tail = Task.immediate {
             await previous?.value
             if phaseChanged {
                 if nextForeground { runtime.enteredForeground() }
@@ -224,11 +224,6 @@ private final class CallLifecycle {
                 else { await runtime.screenLocked() }
             }
             self.pending -= 1
-        }
-        if #available(iOS 26, *) {
-            tail = Task.immediate(operation: apply)
-        } else {
-            tail = Task(operation: apply)
         }
     }
 }
@@ -566,7 +561,7 @@ struct MobileDesk: App {
             }
             .observeVPNStatusForProxy()
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
-                guard notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue,
+                guard notification.beganAudioInterruption,
                       let id = callRuntime.connectionID else { return }
                 Task { await callRuntime.interrupted(connectionID: id, routeLost: false) }
             }

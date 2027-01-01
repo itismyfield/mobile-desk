@@ -27,10 +27,10 @@ Mobile Desk is **not for App Store distribution**. Build it yourself from source
 | Mac agent chat and calls, Catch-Up, automations | Included | Included |
 | Share extension and agent status widgets | Included | Included; both need an App Group, and direct sharing needs Keychain Sharing |
 | Live ChatGPT calls | Off | Only if you supply a WebRTC framework |
-| Screen sharing, device control and enrollment | **Off** | **Off by default.** Needs iOS 27 and a [control-enabled build](Docs/DeviceBuild.md) |
+| Screen sharing, device control and enrollment | **Off** | **Off by default.** Needs a [control-enabled build](Docs/DeviceBuild.md) |
 | Tailscale VPN with Taildrop, Live Activity | Off | Included |
 
-The app itself runs on iOS 17 or later.
+Every build needs iOS 27 or iPadOS 27 or later.
 
 **Sharing:** Send text, links, photos or files to an agent from another app. When your Mac is reachable and Keychain Sharing is configured, the share sheet sends right away; otherwise it queues delivery for the next time you open Mobile Desk. There is no limit on the number or size of files you attach. Update the app and the bridge on your Mac together.
 
@@ -52,7 +52,7 @@ Tapping Stop ends control at once. On a locked device, iOS asks you to unlock fi
 
 ### Build for the simulator
 
-Use a Mac with Xcode (tested with 27.3), XcodeGen and Python 3. From the repository root, run the following commands. To launch, open the generated project, choose an iOS simulator and press Run. This unsigned build omits the device VPN extension and live WebRTC framework.
+Use a Mac with Xcode (tested with 27.3), XcodeGen and Python 3. From the repository root, run the following commands. To launch, open the generated project, choose an iOS 27 simulator and press Run. This unsigned build omits the device VPN extension and live WebRTC framework.
 
 ```sh
 xcodegen generate
@@ -135,10 +135,10 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 | Mac 에이전트 채팅과 통화, Catch-Up, 자동 작업 | 포함 | 포함 |
 | 다른 앱에서 공유하기, 에이전트 현황 위젯 | 포함 | 포함(App Group 필요, 바로 보내기는 키체인 공유 필요) |
 | ChatGPT 실시간 통화 | 꺼짐 | WebRTC를 따로 넣어야 사용 가능 |
-| 화면 공유, 기기 조작과 등록 | **꺼짐** | **기본은 꺼짐.** iOS 27과 [조작을 켠 빌드](Docs/DeviceBuild.md) 필요 |
+| 화면 공유, 기기 조작과 등록 | **꺼짐** | **기본은 꺼짐.** [조작을 켠 빌드](Docs/DeviceBuild.md) 필요 |
 | Tailscale VPN과 Taildrop, 실시간 현황 | 꺼짐 | 포함 |
 
-앱은 iOS 17 이상에서 실행됩니다.
+모든 빌드는 iOS 27 또는 iPadOS 27 이상이 필요합니다.
 
 **공유하기:** 다른 앱에서 글, 링크, 사진, 파일을 에이전트에게 보낼 수 있습니다. Mac에 연결돼 있고 키체인 공유가 설정돼 있으면 공유 창에서 바로 보내고, 연결되지 않으면 다음에 Mobile Desk를 열 때 전송합니다. 파일 개수와 크기에는 제한이 없습니다. 앱과 Mac의 브리지는 함께 업데이트하세요.
 
@@ -160,7 +160,7 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 
 ### 시뮬레이터에서 실행하기
 
-Mac에 Xcode(27.3에서 확인), XcodeGen, Python 3을 설치합니다. 저장소 최상위 폴더에서 아래 명령을 실행하고 Xcode에서 iOS 시뮬레이터를 선택한 뒤 실행 버튼을 누릅니다. 서명 없이 빌드하며 기기용 VPN 확장과 실시간 통화용 WebRTC는 포함하지 않습니다.
+Mac에 Xcode(27.3에서 확인), XcodeGen, Python 3을 설치합니다. 저장소 최상위 폴더에서 아래 명령을 실행하고 Xcode에서 iOS 27 시뮬레이터를 선택한 뒤 실행 버튼을 누릅니다. 서명 없이 빌드하며 기기용 VPN 확장과 실시간 통화용 WebRTC는 포함하지 않습니다.
 
 ```sh
 xcodegen generate

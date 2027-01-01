@@ -249,7 +249,6 @@ final class ControlLiveActivityCoalescer {
 import ActivityKit
 import AppIntents
 
-@available(iOS 17.0, *)
 struct ControlActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable, Sendable {
         let active: Bool
@@ -296,7 +295,6 @@ struct ControlActivityAttributes: ActivityAttributes {
     let title: String
 }
 
-@available(iOS 17.0, *)
 final class ControlActivityStopBus: @unchecked Sendable {
     static let shared = ControlActivityStopBus()
     private let lock = NSLock()
@@ -317,7 +315,6 @@ final class ControlActivityStopBus: @unchecked Sendable {
     }
 }
 
-@available(iOS 17.0, *)
 struct StopControlLiveActivityIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "goalStopTitle"
     static let description = IntentDescription("goalStopDescription")
@@ -331,7 +328,6 @@ struct StopControlLiveActivityIntent: LiveActivityIntent {
     }
 }
 
-@available(iOS 17.0, *)
 @MainActor
 final class ControlLiveActivityManager {
     private var activityID: String?
@@ -473,7 +469,6 @@ struct ActivityPushTokenSnapshot: Equatable, Sendable, CustomStringConvertible {
     var description: String { "ActivityPushTokenSnapshot(redacted)" }
 }
 
-@available(iOS 17.0, *)
 @MainActor
 final class ActivityPushTokenObserver {
     static let shared = ActivityPushTokenObserver()
@@ -526,19 +521,17 @@ final class ActivityPushTokenObserver {
             pushCurrentIfAvailable(force: true)
             return
         }
-        if #available(iOS 17.2, *) {
-            if let existing = Activity<ControlActivityAttributes>.pushToStartToken {
-                self.pushToStartToken = Self.hex(existing)
-                Task { [weak self] in
-                    await self?.emit()
-                }
+        if let existing = Activity<ControlActivityAttributes>.pushToStartToken {
+            self.pushToStartToken = Self.hex(existing)
+            Task { [weak self] in
+                await self?.emit()
             }
-            startTask = Task { [weak self] in
-                for await data in Activity<ControlActivityAttributes>.pushToStartTokenUpdates {
-                    guard let self, !Task.isCancelled else { break }
-                    self.pushToStartToken = Self.hex(data)
-                    await self.emit()
-                }
+        }
+        startTask = Task { [weak self] in
+            for await data in Activity<ControlActivityAttributes>.pushToStartTokenUpdates {
+                guard let self, !Task.isCancelled else { break }
+                self.pushToStartToken = Self.hex(data)
+                await self.emit()
             }
         }
         for existing in Activity<ControlActivityAttributes>.activities {

@@ -8,9 +8,7 @@ struct MobileDeskWidgetBundle: WidgetBundle {
     var body: some Widget {
         AgentStatusWidget()
         ControlLiveActivityWidget()
-        if #available(iOS 18.0, *) {
-            CallToggleControlWidget()
-        }
+        CallToggleControlWidget()
     }
 }
 
@@ -114,7 +112,6 @@ private struct StopControlButton: View {
     }
 }
 
-@available(iOS 18.0, *)
 struct CallToggleControlWidget: ControlWidget {
     static let kind = "MobileDeskCallToggle"
 

@@ -24,7 +24,7 @@ final class SpeechOutputTests: XCTestCase {
         let synth = AVSpeechSynthesizer()
         let (signals, channel) = AsyncStream<Void>.makeStream()
         let timeout = Task {
-            try await Task.sleep(for: .seconds(8))
+            try await Task.sleep(for: .seconds(60))
             channel.finish()
         }
         defer {

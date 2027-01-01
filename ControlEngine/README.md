@@ -58,9 +58,9 @@ C ABI 1의 완료 콜백은 `status`, `delivery`, `accepted_count`를 따로 반
 
 ```sh
 rustup target add aarch64-apple-ios
-IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --release --locked --target aarch64-apple-ios
+IPHONEOS_DEPLOYMENT_TARGET=27.0 cargo build --release --locked --target aarch64-apple-ios
 cargo tree --locked --target aarch64-apple-ios -e features -i idevice
 ```
 
-Xcode에서 arm64 아카이브와 C 헤더를 Swift에 연결한다. 요청·이벤트·완료의 크기 128·56·64바이트와 필드 오프셋, iOS 17 최소 버전, 27 이상 등록 분기, 앱과 확장 서명·권한을 확인한다. 실기기에서는 개발자 모드와 해당 OS용 DDI, VPN 경로 및 취소, §2.1.3 신원 실증, §8의 자체 표적과 협력 앱을 따로 검증한다. 홈 누름 50 ms, 탭 유지 45 ms, 드래그 시작 대기 400 ms는 실기기 측정 전의 구현값이다.
+Xcode에서 arm64 아카이브와 C 헤더를 Swift에 연결한다. 요청·이벤트·완료의 크기 128·56·64바이트와 필드 오프셋, iOS 27 최소 버전, 앱과 확장 서명·권한을 확인한다. 실기기에서는 개발자 모드와 해당 OS용 DDI, VPN 경로 및 취소, §2.1.3 신원 실증, §8의 자체 표적과 협력 앱을 따로 검증한다. 홈 누름 50 ms, 탭 유지 45 ms, 드래그 시작 대기 400 ms는 실기기 측정 전의 구현값이다.
 

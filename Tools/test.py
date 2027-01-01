@@ -358,10 +358,10 @@ def speech_quality_check():
           *lab, "Tools/SpeechQualityCheck.swift", "-o", "build/speech-quality-check")
     check("build/speech-quality-check")
     sdk = tool("xcrun", "--sdk", "iphoneos", "--show-sdk-path", output=PIPE).decode().strip()
-    check("swiftc", "-typecheck", "-sdk", sdk, "-target", "arm64-apple-ios17.0",
+    check("swiftc", "-typecheck", "-sdk", sdk, "-target", "arm64-apple-ios27.0",
           "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           *lab, "Tools/SpeechQuality/SpeechQualityApp.swift",
-          "App/SpeechLocale.swift", "App/SpeechVoice.swift")
+          "App/AudioInterruption.swift", "App/SpeechLocale.swift", "App/SpeechVoice.swift")
 
 
 def call_runtime_check():
@@ -394,11 +394,11 @@ def call_runtime_check():
         "App/ScreenShareCapture.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift",
     )
     for flags, suffix in [((), ""), (("-D", "MOBILE_DESK_LOCAL_TUNNEL_TEST"), "-local")]:
-        check("swiftc", "-frontend", "-parse", *sdk_flags, "-target", "arm64-apple-ios17.0",
+        check("swiftc", "-frontend", "-parse", *sdk_flags, "-target", "arm64-apple-ios27.0",
               "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
               "-D", "MOBILE_DESK_CONTROL_ENGINE", *flags, *sorted(Path("App").rglob("*.swift")))
         if sys.platform == "darwin":
-            check("swiftc", "-typecheck", *sdk_flags, "-target", "arm64-apple-ios17.0",
+            check("swiftc", "-typecheck", *sdk_flags, "-target", "arm64-apple-ios27.0",
                   "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
                   "App/AppStrings.swift", "App/ControlLiveActivity.swift", "App/CellularControlStart.swift",
                   "App/CallAppIntents.swift", "App/SharedWidgetStore.swift",

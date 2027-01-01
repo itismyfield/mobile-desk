@@ -415,9 +415,10 @@ enum ScreenShareCapture {
 
     static var isSupported: Bool {
         #if canImport(ScreenCaptureKit) && os(iOS)
-        if #available(iOS 27.0, *) { return true }
-        #endif
+        return true
+        #else
         return false
+        #endif
     }
 
     static func requireSupport() throws {
@@ -470,25 +471,24 @@ extension ScreenShareCapture {
         onDiagnostic: @escaping @MainActor (String) -> Void = { _ in }
     ) async throws -> any ScreenShareSession {
         #if canImport(ScreenCaptureKit)
-        if #available(iOS 27.0, *) {
-            guard await AVAudioApplication.requestRecordPermission() else {
-                onDiagnostic("stage=mic_permission err=denied scr=0 mic=0")
-                throw ScreenShareError.microphoneDenied
-            }
-            try Task.checkCancellation()
-            let session = ScreenKitSession(video: video, microphone: microphone,
-                                           onReady: onReady, onEnd: onEnd, onDiagnostic: onDiagnostic)
-            do {
-                try session.activateAudioSession()
-            } catch {
-                onDiagnostic(session.formatDiagnostic(stage: "audio_session_pre", error: error))
-                throw ScreenShareError.captureFailed
-            }
-            session.present()
-            return session
+        guard await AVAudioApplication.requestRecordPermission() else {
+            onDiagnostic("stage=mic_permission err=denied scr=0 mic=0")
+            throw ScreenShareError.microphoneDenied
         }
-        #endif
+        try Task.checkCancellation()
+        let session = ScreenKitSession(video: video, microphone: microphone,
+                                       onReady: onReady, onEnd: onEnd, onDiagnostic: onDiagnostic)
+        do {
+            try session.activateAudioSession()
+        } catch {
+            onDiagnostic(session.formatDiagnostic(stage: "audio_session_pre", error: error))
+            throw ScreenShareError.captureFailed
+        }
+        session.present()
+        return session
+        #else
         throw ScreenShareError.unsupportedOS
+        #endif
     }
 
     #if canImport(WebRTC)
@@ -522,7 +522,6 @@ private extension ScreenPicture {
     }
 }
 
-@available(iOS 27.0, *)
 @MainActor
 private final class ScreenKitSession: NSObject, ScreenShareSession, SCContentSharingPickerObserver,
                                       SCStreamOutput, SCStreamDelegate {
@@ -645,12 +644,7 @@ private final class ScreenKitSession: NSObject, ScreenShareSession, SCContentSha
 
     func activateAudioSession() throws {
         let audio = AVAudioSession.sharedInstance()
-        var options: AVAudioSession.CategoryOptions = [.mixWithOthers, .defaultToSpeaker]
-        #if compiler(>=6.2)
-        options.insert(.allowBluetoothHFP)
-        #else
-        options.insert(.allowBluetooth)
-        #endif
+        let options: AVAudioSession.CategoryOptions = [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP]
         try audio.setCategory(.playAndRecord, mode: .default, options: options)
         try audio.setActive(true)
         AppHaptics.enableDuringRecording(on: audio)
@@ -855,15 +849,9 @@ private final class ScreenKitSession: NSObject, ScreenShareSession, SCContentSha
         if let rawOrientation, rawOrientation != 0 {
             effectiveRaw = rawOrientation
         } else if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
-            let interfaceRaw: Int
-            if #available(iOS 26.0, *) {
-                interfaceRaw = scene.effectiveGeometry.interfaceOrientation.rawValue
-            } else {
-                interfaceRaw = scene.interfaceOrientation.rawValue
-            }
             effectiveRaw = ScreenFrameGeometry.fallbackOrientation(
                 bufferSize: bounds.size, screenSize: scene.screen.bounds.size,
-                interfaceOrientationRawValue: interfaceRaw
+                interfaceOrientationRawValue: scene.effectiveGeometry.interfaceOrientation.rawValue
             )
         } else {
             effectiveRaw = 1

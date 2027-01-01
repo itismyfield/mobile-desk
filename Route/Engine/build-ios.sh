@@ -6,7 +6,7 @@ mkdir -p "$output"
 output=$(cd "$output" && pwd)
 cd "$(dirname "$0")"
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
-target="arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET:-17.0}"
+target="arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET:-27.0}"
 export GOOS=ios GOARCH=arm64 CGO_ENABLED=1 GOWORK=off
 CC=$(xcrun --sdk iphoneos --find clang)
 export CC

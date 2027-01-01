@@ -4,7 +4,7 @@
 
 ## 1. 목적과 원칙
 
-1. **음성 우선 기본값 유지**: 기본 통화 시작은 iOS 17+ 전역에서 음성 전용이다. 화면 공유와 `session.computer`는 iOS 27 이상에서 소유자가 명시적으로 화면 조작 모드를 선택하고 시스템 화면 공유를 시작할 때만 활성화한다(iOS 17~26은 음성 통화만 제공).
+1. **음성 우선 기본값 유지**: 기본 통화 시작은 음성 전용이다. 화면 공유와 `session.computer`는 소유자가 명시적으로 화면 조작 모드를 선택하고 시스템 화면 공유를 시작할 때만 활성화한다. 앱 최소 버전은 iOS 27.0이다.
 2. **단일 변환 층**: Skydive의 `computer.*` 프로토콜을 내부 `ControlStep`으로 변환하는 어댑터를 통화 경계 한 곳에만 둔다. 모든 실행은 기존 `ControlExecutor` → `ControlEngine` 관문을 거친다(화면 안전 검사와 일마다 사전 승인은 수행하지 않으며, 결제·부탁하지 않은 영구 삭제/외부 전송 직전에만 `[[mobiledesk:ask:질문]]`으로 확인한다).
 3. **비공개 데이터 비노출**: `computer.command.results`와 로그에는 화면 글자, 입력 텍스트, 자격 증명, 페어링 자료, 번들 ID, 원문 접근성 트리를 넣지 않는다.
 4. **외부 `control.steps` 제거**: 실제 Skydive 서버와 무관한 외부 와이어 포맷 `control.steps` 수신 경로와 `computer.confirm.reply`는 제거하고, `DeviceControlSpec.md` §6.1(354행)과 부록 A.3을 이 계약으로 대체한다.
@@ -14,7 +14,7 @@
 ### 2.1 사전 영상 크기 확정 및 `session.computer` (`App/CallTransport.swift`)
 
 - 음성 전용 통화(`computerEnabled == false`): 기존과 동일하게 `type`, `context`, `history`, `state_snapshot`만 보낸다.
-- 화면 조작 통화(`computerEnabled == true`, iOS 27+):
+- 화면 조작 통화(`computerEnabled == true`):
   1. 통화 SDP offer를 보내기 **전에** `ScreenCaptureKit`에서 첫 화면 크기를 먼저 확인해 세션의 고정 영상 크기 `(videoWidth, videoHeight)`(긴 변 최대 1536px, 짝수 폭·높이)를 확정한다.
   2. 확정된 `(videoWidth, videoHeight)`를 `session.context` 조작 지시문에 함께 넣어 AI가 정확한 영상 픽셀 좌표를 계산할 수 있게 한다.
   3. `session.context` UTF-8 바이트를 보존하면서 `session.computer` 객체를 함께 전송한다.
@@ -53,11 +53,11 @@
   - 설정 화면 열기: `[[mobiledesk:open_setting:<이름>]]`. 이름과 주소는 [기기 조작 명세](DeviceControlSpec.md#설정-화면)의 20개뿐이다. 다른 이름이나 주소는 실행하지 않고 열 수 있는 이름을 화면에 알린다. 화면을 열기만 하고 스위치는 누르지 않는다. 허락, 멈춤, 잠금 확인은 앱 열기와 같으며 추가로 묻지 않는다.
   - 어댑터가 표식을 가로채 일반 키 입력으로 보내지 않고 `ControlStep.openApp` / `ControlStep.openURL` / `ControlStep.openSetting`으로 전달한다. 열 수 있는 앱을 목록으로 가리지 않는다.
 
-## 3. 화면 공유 영상 트랙 (`ScreenCaptureKit`, iOS 27+) 및 안전 검사 주기
+## 3. 화면 공유 영상 트랙 (`ScreenCaptureKit`) 및 안전 검사 주기
 
 ### 3.1 권한·배경 모드·시작 조건
 
-- ReplayKit Broadcast Upload Extension을 쓰지 않고 앱 내부에서 iOS 27 공개 **`ScreenCaptureKit`(`SCContentSharingPicker`, `SCStream`, 마이크 출력)** 을 사용한다.
+- ReplayKit Broadcast Upload Extension을 쓰지 않고 앱 내부에서 공개 **`ScreenCaptureKit`(`SCContentSharingPicker`, `SCStream`, 마이크 출력)** 을 사용한다.
 - `Tools/device_project.yml`의 `UIBackgroundModes`에 `audio`, `processing`과 함께 `screen-capture`를 추가한다.
 - 시작 순서: 마이크 권한 확인 → `SCContentSharingPicker` 표시(전체 화면 선택 + 마이크 조절 표시) → 소유자가 **전체 화면**과 **마이크 켜짐**을 모두 선택한 경우에만 스트림과 통화를 시작한다. 단일 창만 선택하거나 마이크를 끄면 시작을 거절한다.
 

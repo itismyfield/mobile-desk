@@ -111,7 +111,7 @@ enum SpeechVoiceCheck {
             precondition(format(raw).isEmpty)
             precondition(SpeechVoice(text: " \n\(raw)\t ", language: "ko", catalog: catalog) == nil)
             #if canImport(AVFAudio)
-            if #available(iOS 17.0, macOS 14.0, *) {
+            if #available(macOS 14.0, *) {
                 precondition(SpeechVoice.utterance(for: " \n\(raw)\t ", language: "ko")?.speechString == raw)
             }
             #endif
@@ -138,7 +138,7 @@ enum SpeechVoiceCheck {
         }
 
         #if canImport(AVFAudio)
-        if #available(iOS 17.0, macOS 14.0, *) {
+        if #available(macOS 14.0, *) {
             let installed = SpeechVoiceCatalog.installed()
             precondition(SpeechVoice.utterance(for: " \(url) ", language: "ko")?.speechString == url)
             if let korean = installed.select(language: "ko") {

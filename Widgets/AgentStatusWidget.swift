@@ -2,7 +2,6 @@
 import SwiftUI
 import WidgetKit
 
-@available(iOS 17.0, *)
 struct AgentStatusEntry: TimelineEntry {
     let date: Date
     let snapshot: SharedAgentStatusSnapshot?
@@ -13,7 +12,6 @@ struct AgentStatusEntry: TimelineEntry {
     }
 }
 
-@available(iOS 17.0, *)
 struct AgentStatusProvider: TimelineProvider {
     func placeholder(in context: Context) -> AgentStatusEntry {
         AgentStatusEntry(date: .now, snapshot: Self.sample)
@@ -53,7 +51,6 @@ struct AgentStatusProvider: TimelineProvider {
     }
 }
 
-@available(iOS 17.0, *)
 struct AgentStatusWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "MobileDeskAgentStatus", provider: AgentStatusProvider()) { entry in
@@ -68,7 +65,6 @@ struct AgentStatusWidget: Widget {
     }
 }
 
-@available(iOS 17.0, *)
 private struct AgentStatusWidgetView: View {
     @Environment(\.widgetFamily) private var family
     let entry: AgentStatusEntry
@@ -192,7 +188,6 @@ private struct AgentStatusWidgetView: View {
     }
 }
 
-@available(iOS 17.0, *)
 private struct StatusSummaryColumn: View {
     let snapshot: SharedAgentStatusSnapshot
     let date: Date
@@ -246,7 +241,6 @@ private struct StatusSummaryColumn: View {
     }
 }
 
-@available(iOS 17.0, *)
 private struct StatusItemList: View {
     let snapshot: SharedAgentStatusSnapshot
 
@@ -296,7 +290,6 @@ private struct StatusItemList: View {
     }
 }
 
-@available(iOS 17.0, *)
 private extension SharedStatusItem {
     var link: URL {
         SharedWidgetLink.agent(id: agentID, channelID: channelID).url
@@ -312,7 +305,6 @@ private extension SharedStatusItem {
     }
 }
 
-@available(iOS 17.0, *)
 private extension SharedAgentState {
     var symbolName: String {
         switch self {

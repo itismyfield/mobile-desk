@@ -1,7 +1,7 @@
 # BotAvatarsKit — bot-avatars for SwiftUI
 
 The animated bot avatars from [bot-avatars](https://github.com/Jakubantalik/Libraries.dev/tree/3ea7a872c6d1e4ce0176c52925307891dde8d855/packages/bot-avatars), rebuilt for
-iOS 17+ on SwiftUI's `Canvas`. Same eighteen shapes, faces and states, same
+iOS 27+ on SwiftUI's `Canvas`. Same eighteen shapes, faces and states, same
 rig (a line-for-line port of the web engine), same plastic material — the
 baked pillow form, the matcap with its bin hysteresis and cross-fade, the
 per-texel cap and the matcap-sampled sides — with a tap for the click and a

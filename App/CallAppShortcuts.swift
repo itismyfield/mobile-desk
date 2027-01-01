@@ -1,7 +1,6 @@
 #if os(iOS) && canImport(AppIntents)
 import AppIntents
 
-@available(iOS 17.0, *)
 struct MobileDeskAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(

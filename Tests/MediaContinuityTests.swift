@@ -79,14 +79,14 @@ final class MediaContinuityTests: XCTestCase {
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
         engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
+        try engine.connectNode(player, to: engine.mainMixerNode, format: format)
         defer {
             player.stop()
             engine.stop()
         }
         player.scheduleBuffer(silence, at: nil, options: .loops, completionHandler: nil)
         try engine.start()
-        player.play()
+        try player.playAudio()
 
         func waitForProgress(from start: AVAudioFramePosition) -> Bool {
             let target = start + AVAudioFramePosition(format.sampleRate * 0.25)

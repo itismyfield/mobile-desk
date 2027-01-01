@@ -168,8 +168,7 @@ struct SpeechQualityView: View {
         }
         .onChange(of: phase) { if phase == .active { lab.refreshVoices() } else { lab.stop() } }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
-            if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                == AVAudioSession.InterruptionType.began.rawValue { lab.stop() }
+            if note.beganAudioInterruption { lab.stop() }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
             if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
