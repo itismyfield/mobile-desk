@@ -32,6 +32,7 @@ const STOP_UNCONFIRMED: &str = "맡긴 일을 멈췄는지 확인하지 못했�
 
 const WORK_DONE: &str = "맡긴 일이 끝났어요. 답은 채팅에 있어요.";
 const WORK_NOT_DONE: &str = "맡긴 일을 끝내지 못했어요. 채팅에서 확인해 주세요.";
+pub(crate) const ACTIONS_UNTOLD: &str = "처리 결과를 전하지 못했어요. 다시 물어봐 주세요.";
 
 pub(crate) enum Order {
     Work { task: String, talk: Vec<String> },
@@ -70,7 +71,9 @@ impl Reports {
     }
 
     pub(crate) fn fallback(&self) -> &'static str {
-        if self.ended.iter().all(|report| report.state == "completed") {
+        if self.ended.is_empty() {
+            ACTIONS_UNTOLD
+        } else if self.ended.iter().all(|report| report.state == "completed") {
             WORK_DONE
         } else {
             WORK_NOT_DONE

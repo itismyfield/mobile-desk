@@ -79,7 +79,9 @@ pub(crate) const APP: i64 = 70;
 const KEYBOARD: i64 = 80;
 const WIDGET: i64 = 90;
 
-fn tree() -> BTreeMap<i64, Vec<(u64, Node)>> {
+type Tree = BTreeMap<i64, Vec<(u64, Node)>>;
+
+fn tree() -> Tree {
     let int = Node::Int;
     BTreeMap::from([
         (
@@ -180,7 +182,7 @@ fn tree() -> BTreeMap<i64, Vec<(u64, Node)>> {
 
 pub(crate) struct Phone {
     wire: DuplexStream,
-    tree: BTreeMap<i64, Vec<(u64, Node)>>,
+    tree: Box<dyn Fn() -> Tree + Send>,
     hold_until: usize,
     pub(crate) mute: bool,
     host_version: Option<Value>,
@@ -264,7 +266,7 @@ impl Phone {
                         continue;
                     }
                     for id in held.drain(..) {
-                        let entries = self.tree[&id]
+                        let entries = (self.tree)()[&id]
                             .iter()
                             .map(|(key, value)| (Node::Int(*key as i64), value.clone()))
                             .collect();
@@ -284,11 +286,47 @@ impl Phone {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Shown {
+    pub(crate) kind: i64,
+    pub(crate) label: String,
+    pub(crate) value: String,
+    pub(crate) focused: bool,
+    pub(crate) y: i32,
+}
+
+pub(crate) const TEXT_FIELD: i64 = 49;
+pub(crate) const IMAGE: i64 = 43;
+
+pub(crate) fn phone_showing(
+    (width, height): (i32, i32),
+    shown: impl Fn() -> Vec<Shown> + Send + 'static,
+) -> (DuplexStream, Phone) {
+    let (host, mut phone) = phone();
+    phone.tree = Box::new(move || {
+        let shown = shown();
+        let ids: Vec<_> = (2..).take(shown.len()).map(|id| (APP, id)).collect();
+        let root = (1, vec![frame(0, 0, width, height), children(&ids)]);
+        let items = shown.into_iter().zip(2..).map(|(item, id)| {
+            let fields = vec![
+                (attribute::KIND, Node::Int(item.kind)),
+                (attribute::LABEL, text(&item.label)),
+                (attribute::VALUE, text(&item.value)),
+                (attribute::FOCUSED, Node::Bool(item.focused)),
+                frame(0, item.y, width, 40),
+            ];
+            (id, fields)
+        });
+        std::iter::once(root).chain(items).collect()
+    });
+    (host, phone)
+}
+
 pub(crate) fn phone() -> (DuplexStream, Phone) {
     let (host, wire) = duplex(1 << 20);
     let phone = Phone {
         wire,
-        tree: tree(),
+        tree: Box::new(tree),
         hold_until: 0,
         mute: false,
         host_version: None,

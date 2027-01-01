@@ -578,6 +578,9 @@
 "memoryErrorSensitive" = "Sensitive information can’t be saved.";
 "memoryErrorTooLong" = "That memory is too long to save.";
 "memoryErrorSaveFailed" = "Couldn’t save that memory.";
+"memoryRecallEmpty" = "No matching memories.";
+"memoryRecallFailed" = "Couldn’t look up memories.";
+"callActionInvalid" = "The request wasn’t valid, so nothing was done.";
 "catchUpStatusInProgress" = "In progress";
 "catchUpStatusNeedsReply" = "Needs reply";
 "catchUpStatusStalled" = "Stalled";

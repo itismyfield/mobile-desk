@@ -14,7 +14,7 @@ enum SkydiveRejectionReason: String, Sendable, Equatable {
 }
 
 @MainActor
-protocol SkydiveCommandHost: AnyObject {
+protocol SkydiveCommandHost: CallActionHost {
     func confirm(_ question: String) async -> Bool
     func cancelConfirmation()
     func stopControl() async
@@ -23,9 +23,7 @@ protocol SkydiveCommandHost: AnyObject {
     func showInk(_ text: String?) async
     func clearAnnotations()
     func recordRejection(_ reason: SkydiveRejectionReason)
-    func rememberMemory(topic: String, content: String) async -> String?
-    func rememberMemoryAuto(topic: String, content: String) -> Bool
-    func recallMemory(query: String) -> Bool
+    func deliverResult(of request: CallActionRequest, label: String, callID: Int?) -> Bool
     func updateGoal(_ goal: String)
     func reportTaskFailure(_ reason: String)
 }
@@ -33,18 +31,6 @@ protocol SkydiveCommandHost: AnyObject {
 extension SkydiveCommandHost {
     func cancelCurrentControl() async {
         await stopControl()
-    }
-
-    func rememberMemory(topic: String, content: String) async -> String? {
-        nil
-    }
-
-    func rememberMemoryAuto(topic: String, content: String) -> Bool {
-        true
-    }
-
-    func recallMemory(query: String) -> Bool {
-        true
     }
 
     func updateGoal(_ goal: String) {}
@@ -67,7 +53,8 @@ final class SkydiveCommandAdapter {
 
     private weak var host: (any SkydiveCommandHost)?
     private let now: () -> Instant
-    private let rememberTimeout: Duration
+    private let callID: Int?
+    private let confirmationTimeout: Duration
     private var layout: ScreenVideoLayout?
     private var ledger = [String: SkydiveCommandResult]()
     private let onLedgerUpdate: ((String, SkydiveCommandResult) -> Void)?
@@ -78,7 +65,7 @@ final class SkydiveCommandAdapter {
     private var gesture: Gesture?
     private var heldModifiers = Set<String>()
     private var waiting: Task<Void, Error>?
-    private var cancelRemember: (() -> Void)?
+    private var cancelConfirmed: (() -> Void)?
     private var pendingQuestionID: String?
     private var input: Task<ControlExecutionResult, Never>?
     private var closed = false
@@ -87,16 +74,17 @@ final class SkydiveCommandAdapter {
     private(set) var hangupID: String?
 
     init(
-        host: any SkydiveCommandHost, layout: ScreenVideoLayout?,
+        host: any SkydiveCommandHost, layout: ScreenVideoLayout?, callID: Int? = nil,
         now: @escaping () -> Instant = { .now },
-        rememberTimeout: Duration = .seconds(5),
+        confirmationTimeout: Duration = .seconds(5),
         initialLedger: [String: SkydiveCommandResult] = [:],
         onLedgerUpdate: ((String, SkydiveCommandResult) -> Void)? = nil
     ) {
         self.host = host
         self.layout = layout
         self.now = now
-        self.rememberTimeout = rememberTimeout
+        self.callID = callID
+        self.confirmationTimeout = confirmationTimeout
         self.ledger = initialLedger
         self.onLedgerUpdate = onLedgerUpdate
     }
@@ -121,8 +109,8 @@ final class SkydiveCommandAdapter {
     func close() {
         closed = true
         batchTail = nil
-        let cancel = cancelRemember
-        cancelRemember = nil
+        let cancel = cancelConfirmed
+        cancelConfirmed = nil
         cancel?()
         revoke()
     }
@@ -233,9 +221,6 @@ final class SkydiveCommandAdapter {
     }
 
     private static let askPrefix = "[[mobiledesk:ask:"
-    private static let rememberPrefix = "[[mobiledesk:remember:"
-    private static let rememberAutoPrefix = "[[mobiledesk:remember_auto:"
-    private static let recallPrefix = "[[mobiledesk:recall:"
     private static let openSettingPrefix = "[[mobiledesk:open_setting:"
     private static let goalPrefix = "[[mobiledesk:goal:"
     private static let failedPrefix = "[[mobiledesk:failed:"
@@ -248,41 +233,12 @@ final class SkydiveCommandAdapter {
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-        guard !flattened.isEmpty,
+        guard !flattened.isEmpty, !CallMarker.isPresent(in: flattened),
               !CallInstructionAssembler.containsSensitiveData(payload),
               !CallInstructionAssembler.containsSensitiveData(flattened) else {
             return nil
         }
         return flattened
-    }
-
-    private static func parseRecallQuery(_ raw: String) -> String? {
-        guard raw.hasSuffix("]]") else { return nil }
-        let payload = String(raw.dropFirst(Self.recallPrefix.count).dropLast(2))
-        guard !payload.contains("]]") else { return nil }
-        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private static func parseRememberPayload(_ raw: String, prefix: String) -> (topic: String, content: String)? {
-        guard raw.hasSuffix("]]") else { return nil }
-        let payload = String(raw.dropFirst(prefix.count).dropLast(2))
-        guard !payload.contains("]]") else { return nil }
-        let parts = payload.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
-        let topic: String
-        let content: String
-        if parts.count == 2 {
-            topic = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
-            content = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            topic = ""
-            content = payload.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard !content.isEmpty,
-              !CallInstructionAssembler.containsSensitiveData(topic + "\n" + content) else {
-            return nil
-        }
-        return (topic, content)
     }
 
     private func perform(_ command: SkydiveCommand, body: Object, ask: Bool, revision: Int) async -> Bool {
@@ -301,7 +257,9 @@ final class SkydiveCommandAdapter {
             await host.stopControl()
             return true
         case "computer.ink":
-            await host.showInk(body["text"] as? String)
+            let text = body["text"] as? String
+            guard !CallMarker.isPresent(in: text ?? "") else { return fail(.invalid) }
+            await host.showInk(text)
             return true
         case "computer.annotations.clear":
             host.clearAnnotations()
@@ -325,33 +283,17 @@ final class SkydiveCommandAdapter {
                 }
                 return true
             }
-            if raw.hasPrefix(Self.recallPrefix) {
+            if let parts = CallMarker.parts(of: raw), let action = CallAction.named(parts.name) {
                 guard !closed else { return false }
-                guard let query = Self.parseRecallQuery(raw) else {
-                    return fail(.invalid)
+                guard let request = CallActionRequest(name: parts.name, markerValue: parts.value) else { return fail(.invalid) }
+                switch action.reply {
+                case .confirmed:
+                    guard await runConfirmed(request, host: host), !closed else { return fail(.deliveryFailed) }
+                case .silent:
+                    guard await request.run(on: host, callID: callID).succeeded else { return fail(.invalid) }
+                case .later(let label):
+                    guard host.deliverResult(of: request, label: label, callID: callID) else { return fail(.invalid) }
                 }
-                guard host.recallMemory(query: query) else {
-                    return fail(.invalid)
-                }
-                return true
-            }
-            if raw.hasPrefix(Self.rememberAutoPrefix) {
-                guard !closed else { return false }
-                guard let parsed = Self.parseRememberPayload(raw, prefix: Self.rememberAutoPrefix) else {
-                    return fail(.invalid)
-                }
-                guard host.rememberMemoryAuto(topic: parsed.topic, content: parsed.content) else {
-                    return fail(.invalid)
-                }
-                return true
-            }
-            if raw.hasPrefix(Self.rememberPrefix) {
-                guard !closed else { return false }
-                guard let parsed = Self.parseRememberPayload(raw, prefix: Self.rememberPrefix) else {
-                    return fail(.invalid)
-                }
-                let reason = await runRemember(host: host, topic: parsed.topic, content: parsed.content)
-                guard reason == nil, !closed else { return fail(.deliveryFailed) }
                 return true
             }
         }
@@ -367,7 +309,7 @@ final class SkydiveCommandAdapter {
             } else {
                 question = nil
             }
-            guard let question, question.contains(where: { !$0.isWhitespace }) else {
+            guard let question, question.contains(where: { !$0.isWhitespace }), !CallMarker.isPresent(in: question) else {
                 generation += 1
                 heldModifiers.removeAll()
                 return fail(.invalid)
@@ -520,34 +462,34 @@ final class SkydiveCommandAdapter {
         return report.lastDelivery?.outcome == .accepted || report.lastDelivery?.outcome == .submitted
     }
 
-    private func runRemember(host: any SkydiveCommandHost, topic: String, content: String) async -> String? {
-        let timeout = rememberTimeout
-        let task = Task<String?, Never> { await host.rememberMemory(topic: topic, content: content) }
+    private func runConfirmed(_ request: CallActionRequest, host: any SkydiveCommandHost) async -> Bool {
+        let timeout = confirmationTimeout
+        let task = Task { await request.run(on: host, callID: callID).succeeded }
         return await withCheckedContinuation { continuation in
             var resumed = false
             var timer: Task<Void, Never>?
             var waiter: Task<Void, Never>?
-            @MainActor func finish(_ value: String?) {
+            @MainActor func finish(_ value: Bool) {
                 guard !resumed else { return }
                 resumed = true
-                self.cancelRemember = nil
+                self.cancelConfirmed = nil
                 timer?.cancel()
                 waiter?.cancel()
                 continuation.resume(returning: value)
             }
-            cancelRemember = {
+            cancelConfirmed = {
                 task.cancel()
-                finish("cancelled")
+                finish(false)
             }
             waiter = Task { @MainActor in
                 let result = await task.value
-                finish(task.isCancelled ? "cancelled" : result)
+                finish(!task.isCancelled && result)
             }
             timer = Task { @MainActor in
                 do {
                     try await Task.sleep(for: timeout)
                     task.cancel()
-                    finish("timeout")
+                    finish(false)
                 } catch {}
             }
         }
@@ -606,9 +548,10 @@ final class SkydiveCommandAdapter {
 
     private static func textStep(_ text: String) -> ControlStep? {
         let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard raw.hasPrefix("[[mobiledesk:") else { return .typeText(text: text, field: "focused") }
+        guard CallMarker.isPresent(in: text) else { return .typeText(text: text, field: "focused") }
+        guard raw.hasPrefix(CallMarker.prefix) else { return nil }
         guard raw.hasSuffix("]]") else { return nil }
-        let inner = String(raw.dropFirst("[[mobiledesk:".count).dropLast(2))
+        let inner = String(raw.dropFirst(CallMarker.prefix.count).dropLast(2))
         if inner == "app_switcher" { return .key(.appSwitcher) }
         let parts = inner.split(separator: ":", maxSplits: 1)
         guard parts.count == 2, !parts[1].contains("]]") else { return nil }

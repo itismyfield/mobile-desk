@@ -2,6 +2,8 @@ use super::hid_peer::{HidPeer, Input, Received, with_paused_clock};
 use super::*;
 use idevice::RemoteXpcClient;
 
+mod typing;
+
 pub(crate) const PANEL: Panel = Panel {
     width: 600,
     height: 800,
@@ -424,7 +426,7 @@ impl Session {
             }),
             keyboard: None,
             screen_text: None,
-            front_app_failures: 0,
+            screen_failures: 0,
             test: Some(test),
         }
     }
@@ -455,7 +457,7 @@ impl TestDevice {
     pub(super) fn socket(&self, name: &str) -> Option<Wire> {
         let mut state = self.state.lock().unwrap();
         let wire = match name {
-            HID => state.hid_peer.as_ref()?.dial(),
+            HID | PASTEBOARD => state.hid_peer.as_ref()?.dial(),
             screen_text::SERVICE => state.screen_text.pop_front()?,
             _ => return None,
         };

@@ -29,6 +29,7 @@ struct ControlEngineBridge: Sendable {
     enum Status: Int32, Error {
         case ok, invalidRequest, unsupported, blocked, cancelled, expired, transportError
         case trustRejected, identityUnverified, identityMismatch, protocolError, internalError
+        case textUnconfirmed
 
         var reason: ControlBlockReason {
             switch self {
@@ -40,6 +41,7 @@ struct ControlEngineBridge: Sendable {
             case .trustRejected: .trustRejected
             case .identityUnverified: .identityUnverified
             case .identityMismatch: .identityMismatch
+            case .textUnconfirmed: .textUnconfirmed
             default: .driverFailed
             }
         }

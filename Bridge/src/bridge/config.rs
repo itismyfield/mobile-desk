@@ -332,6 +332,7 @@ pub struct BridgeConfig {
     pub escalate_effort: String,
     pub steering_mode: SteeringMode,
     pub interim_delay_ms: u64,
+    pub action_wait_ms: u64,
     pub call_idle_timeout_ms: u64,
     pub grant_ttl_secs: i64,
     pub pairing_ttl_secs: i64,
@@ -364,6 +365,10 @@ impl BridgeConfig {
 
     pub fn default_mirror_sender_label() -> String {
         "폰".to_owned()
+    }
+
+    pub fn default_action_wait_ms() -> u64 {
+        20_000
     }
 
     pub fn default_call_idle_timeout_ms() -> u64 {
@@ -403,6 +408,7 @@ pub(crate) mod fixtures {
             escalate_effort: "high".to_owned(),
             steering_mode: crate::bridge::config::SteeringMode::StreamJson,
             interim_delay_ms: 2500,
+            action_wait_ms: BridgeConfig::default_action_wait_ms(),
             call_idle_timeout_ms: BridgeConfig::default_call_idle_timeout_ms(),
             grant_ttl_secs: 3600,
             pairing_ttl_secs: 300,

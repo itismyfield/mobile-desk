@@ -65,6 +65,7 @@ enum ControlBlockReason: Sendable, Equatable {
     case notArmed, expired, cancelled, driverFailed
     case invalidRequest, unsupportedVersion, unsupported
     case duplicateStep, routeLost, trustRejected, identityUnverified, identityMismatch, deliveryUncertain
+    case textUnconfirmed
 }
 
 enum ControlDeliveryOutcome: String, Codable, Sendable, Equatable {

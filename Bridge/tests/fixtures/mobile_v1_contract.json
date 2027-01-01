@@ -51,12 +51,14 @@
           "multiple": false,
           "options": [
             {
+              "detail": "팀 기기에만 설치하고 언제든 내릴 수 있습니다.",
               "label": "내부 테스트",
               "ordinal": 1,
               "recommendation_percent": 85,
               "recommended": true
             },
             {
+              "detail": null,
               "label": "외부 공개",
               "ordinal": 2,
               "recommendation_percent": 15,
@@ -80,6 +82,7 @@
           "multiple": false,
           "options": [
             {
+              "detail": null,
               "label": "승인",
               "ordinal": 1,
               "recommendation_percent": 95,
@@ -157,6 +160,7 @@
           "multiple": false,
           "options": [
             {
+              "detail": null,
               "label": "진행",
               "ordinal": 1,
               "recommendation_percent": 80,
