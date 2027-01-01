@@ -148,7 +148,6 @@ struct AgentPickerSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("cancel") { dismiss() }
                         .tint(.primary)
-                        .frame(minWidth: 44, minHeight: 44)
                 }
             }
         }
