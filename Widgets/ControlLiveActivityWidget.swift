@@ -34,12 +34,19 @@ struct ControlLiveActivityWidget: Widget {
             .activityBackgroundTint(Color(uiColor: .systemBackground))
             .activitySystemActionForegroundColor(.primary)
         } dynamicIsland: { context in
-            DynamicIsland {
+            let needsAnswer = context.state.urgency == .needsAnswer
+            return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 8) {
-                        Image(systemName: context.state.source.symbolName)
+                        Image(systemName: needsAnswer ? "questionmark.circle.fill" : context.state.source.symbolName)
+                            .foregroundStyle(needsAnswer ? .orange : .primary)
                             .accessibilityHidden(true)
-                        Text(context.state.source.displayTitle)
+                        if needsAnswer {
+                            Text("callTaskNeedsAnswer")
+                                .foregroundStyle(.orange)
+                        } else {
+                            Text(context.state.source.displayTitle)
+                        }
                     }
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
@@ -62,11 +69,18 @@ struct ControlLiveActivityWidget: Widget {
                     .padding(.trailing, 8)
                 }
             } compactLeading: {
-                Image(systemName: context.state.source.symbolName)
-                    .foregroundStyle(.green)
-                    .accessibilityLabel(context.state.source.displayTitle)
+                Image(systemName: needsAnswer ? "questionmark.circle.fill" : context.state.source.symbolName)
+                    .foregroundStyle(needsAnswer ? .orange : .green)
+                    .accessibilityLabel(needsAnswer ? Text("callTaskNeedsAnswer") : Text(context.state.source.displayTitle))
             } compactTrailing: {
-                if context.state.compactGoal.isEmpty {
+                if needsAnswer {
+                    Text("callTaskNeedsAnswer")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 68)
+                } else if context.state.compactGoal.isEmpty {
                     Circle().fill(.green).frame(width: 8, height: 8)
                         .accessibilityLabel("goalDefault")
                 } else {
@@ -77,8 +91,9 @@ struct ControlLiveActivityWidget: Widget {
                         .frame(maxWidth: 64)
                 }
             } minimal: {
-                Image(systemName: context.state.source.symbolName)
-                    .accessibilityLabel(context.state.source.displayTitle)
+                Image(systemName: needsAnswer ? "questionmark.circle.fill" : context.state.source.symbolName)
+                    .foregroundStyle(needsAnswer ? .orange : .primary)
+                    .accessibilityLabel(needsAnswer ? Text("callTaskNeedsAnswer") : Text(context.state.source.displayTitle))
             }
         }
     }

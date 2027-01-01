@@ -10,3 +10,4 @@ pub mod revocation;
 pub mod runner;
 pub mod server;
 pub mod state;
+pub mod task_events;

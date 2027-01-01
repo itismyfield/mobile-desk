@@ -1,9 +1,9 @@
 use crate::control::batch::{
     ActionChannel, BatchError, ControlDriver, ScreenElement, ScreenSnapshot,
-    is_retriable_presend_error, normalize_open_url, parse_screen_output_for_display,
-    parse_screenshot_output,
+    is_retriable_presend_error, normalize_open_url, parse_screenshot_output,
 };
 use crate::control::coords::{DisplayMetrics, parse_display_info};
+use crate::control::session::{Device, ScreenshotCommand};
 use idevice::{
     IdeviceService, ReadWrite, RsdService,
     core_device::{
@@ -532,13 +532,6 @@ pub fn select_touch_surface(surfaces: &[HidSurface], unique_id: Option<&str>) ->
         .map_or(DIGITIZER_SURFACE_MAIN_TOUCHSCREEN, |s| s.service_id)
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ScreenCommandConfig {
-    pub udid: String,
-    pub elements_cmd: Option<String>,
-    pub screenshot_cmd: Option<String>,
-}
-
 pub fn split_command_line(raw: &str) -> Result<Vec<String>, BatchError> {
     let mut parts = Vec::new();
     let mut current = String::new();
@@ -646,6 +639,7 @@ pub fn snapshot_of(screen: Screen, display: &DisplayMetrics) -> Result<ScreenSna
     Ok(ScreenSnapshot {
         elements,
         screenshot_path: None,
+        app: Some(screen.app),
     })
 }
 
@@ -678,7 +672,7 @@ pub struct LiveDeviceSession {
     keyboard: Option<ActiveKeyboard>,
     pasteboard: Option<PasteboardServiceClient<Wire>>,
     app_service: Option<PreparedAppService>,
-    screen_commands: Option<ScreenCommandConfig>,
+    screenshot_command: Option<ScreenshotCommand>,
     screen_text: Arc<Mutex<Option<screen_text::Session<Wire>>>>,
 }
 
@@ -737,7 +731,7 @@ impl LiveDeviceSession {
             keyboard: None,
             pasteboard: None,
             app_service: None,
-            screen_commands: None,
+            screenshot_command: None,
             screen_text: Arc::default(),
         })
     }
@@ -839,6 +833,7 @@ impl LiveDeviceSession {
             .reconnect_target
             .clone()
             .ok_or_else(|| BatchError::Driver("session reconnect target unavailable".into()))?;
+        self.close_reader().await;
         self.touch_hid = None;
         self.keyboard = None;
         self.pasteboard = None;
@@ -853,29 +848,6 @@ impl LiveDeviceSession {
         self.transport = fresh.transport;
         self.display = fresh.display;
         Ok(())
-    }
-
-    pub fn set_screen_commands(
-        &mut self,
-        udid: String,
-        elements_cmd: Option<String>,
-        screenshot_cmd: Option<String>,
-    ) {
-        let elements_cmd = elements_cmd.filter(|s| !s.trim().is_empty());
-        let screenshot_cmd = screenshot_cmd.filter(|s| !s.trim().is_empty());
-        if elements_cmd.is_some() || screenshot_cmd.is_some() {
-            self.screen_commands = Some(ScreenCommandConfig {
-                udid,
-                elements_cmd,
-                screenshot_cmd,
-            });
-        } else {
-            self.screen_commands = None;
-        }
-    }
-
-    pub fn display_metrics(&self) -> &DisplayMetrics {
-        &self.display
     }
 
     async fn connect_service(&mut self, name: &str) -> Result<Wire, BatchError> {
@@ -906,17 +878,6 @@ impl LiveDeviceSession {
             .take_screenshot()
             .await
             .map_err(|err| BatchError::Driver(format!("take_screenshot failed: {err}")))
-    }
-
-    pub async fn take_screenshot(&mut self) -> Result<Vec<u8>, BatchError> {
-        match self.take_screenshot_once().await {
-            Ok(bytes) => Ok(bytes),
-            Err(err) if self.reconnect_target.is_some() && is_retriable_presend_error(&err) => {
-                self.reconnect_session().await?;
-                self.take_screenshot_once().await
-            }
-            Err(err) => Err(err),
-        }
     }
 
     async fn ensure_touch_once(&mut self) -> Result<(), BatchError> {
@@ -1037,29 +998,6 @@ impl LiveDeviceSession {
         }
     }
 
-    pub async fn launch_no_activate(
-        &mut self,
-        bundle_id: &str,
-        env: &BTreeMap<String, String>,
-        terminate_existing: bool,
-    ) -> Result<u32, BatchError> {
-        let (env_dict, platform_options) = build_launch_no_activate_options(env);
-        let mut client = self.take_launch_app_service().await?;
-        let launched = client
-            .launch_application(
-                bundle_id,
-                &[],
-                terminate_existing,
-                false,
-                Some(env_dict),
-                Some(platform_options),
-                None,
-            )
-            .await
-            .map_err(|err| BatchError::Driver(format!("launch-no-activate failed: {err}")))?;
-        Ok(launched.pid)
-    }
-
     async fn read_screen_text_once(&mut self) -> Result<Screen, BatchError> {
         let mut slot = self.screen_text.clone().lock_owned().await;
         let mut session = match slot.take() {
@@ -1088,7 +1026,12 @@ impl LiveDeviceSession {
     }
 
     async fn read_screen_text(&mut self) -> Result<ScreenSnapshot, BatchError> {
-        let screen = match self.read_screen_text_once().await {
+        let held = self.screen_text.lock().await.is_some();
+        let mut read = self.read_screen_text_once().await;
+        if held && read.is_err() {
+            read = self.read_screen_text_once().await;
+        }
+        let screen = match read {
             Ok(screen) => screen,
             Err(err) if self.reconnect_target.is_some() && err != read_failed(Status::Expired) => {
                 self.reconnect_session().await?;
@@ -1102,14 +1045,65 @@ impl LiveDeviceSession {
         snapshot_of(screen, &self.display)
     }
 
-    pub async fn cleanup(&mut self) {
+    async fn close_reader(&mut self) {
         if let Some(session) = self.screen_text.lock().await.take() {
             let _ = session.close().await;
         }
+    }
+}
+
+impl Device for LiveDeviceSession {
+    fn set_screenshot_command(&mut self, command: Option<ScreenshotCommand>) {
+        self.screenshot_command = command;
+    }
+
+    async fn take_screenshot(&mut self) -> Result<Vec<u8>, BatchError> {
+        match self.take_screenshot_once().await {
+            Ok(bytes) => Ok(bytes),
+            Err(err) if self.reconnect_target.is_some() && is_retriable_presend_error(&err) => {
+                self.reconnect_session().await?;
+                self.take_screenshot_once().await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn launch_no_activate(
+        &mut self,
+        bundle_id: &str,
+        env: &BTreeMap<String, String>,
+        terminate_existing: bool,
+    ) -> Result<u32, BatchError> {
+        let (env_dict, platform_options) = build_launch_no_activate_options(env);
+        let mut client = self.take_launch_app_service().await?;
+        let launched = client
+            .launch_application(
+                bundle_id,
+                &[],
+                terminate_existing,
+                false,
+                Some(env_dict),
+                Some(platform_options),
+                None,
+            )
+            .await
+            .map_err(|err| BatchError::Driver(format!("launch-no-activate failed: {err}")))?;
+        Ok(launched.pid)
+    }
+
+    async fn end_command(&mut self) {
         if let Some(mut kb) = self.keyboard.take() {
             let _ = kb.hid.reset_main_keyboard(&mut kb.service).await;
             let _ = kb.hid.remove_main_keyboard(&mut kb.service).await;
         }
+        self.touch_hid = None;
+        self.pasteboard = None;
+        self.app_service = None;
+    }
+
+    async fn close(&mut self) {
+        self.close_reader().await;
+        self.end_command().await;
     }
 }
 
@@ -1254,20 +1248,12 @@ impl ControlDriver for LiveDeviceSession {
         &mut self,
         include_screenshot: bool,
     ) -> Result<ScreenSnapshot, BatchError> {
-        let cfg = self.screen_commands.clone().unwrap_or_default();
-        let mut snapshot = match cfg.elements_cmd.as_deref() {
-            Some(command) => {
-                let raw = run_screen_command(command, &cfg.udid).await?;
-                parse_screen_output_for_display(&raw, &self.display)?
-            }
-            None => self.read_screen_text().await?,
-        };
+        let mut snapshot = self.read_screen_text().await?;
         if include_screenshot
-            && snapshot.screenshot_path.is_none()
-            && let Some(shot_cmd) = cfg.screenshot_cmd.as_deref()
-            && let Ok(raw_shot) = run_screen_command(shot_cmd, &cfg.udid).await
+            && let Some(shot) = self.screenshot_command.clone()
+            && let Ok(raw) = run_screen_command(&shot.command, &shot.udid).await
         {
-            snapshot.screenshot_path = parse_screenshot_output(&raw_shot);
+            snapshot.screenshot_path = parse_screenshot_output(&raw);
         }
         Ok(snapshot)
     }

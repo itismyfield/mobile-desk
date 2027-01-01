@@ -21,6 +21,7 @@ struct CallProfileView: View {
                         Text("profileReadHint")
                     } actions: {
                         Button("retry", action: load)
+                            .buttonStyle(TouchTargetButtonStyle(.automatic))
                     }
                 } else {
                     settings.disabled(reading)
@@ -44,6 +45,7 @@ struct CallProfileView: View {
                     editor = .skill(profile.skills.count, document.draft())
                 } catch {
                     importFailed = true
+                    AppHaptics.shared.replyFailed()
                 }
             }
         }
@@ -79,7 +81,7 @@ struct CallProfileView: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TouchTargetButtonStyle(.plain))
                 .accessibilityIdentifier("profilePrompt")
             } footer: {
                 Text("profileDelivery")
@@ -246,8 +248,14 @@ private struct ProfileEditor: View {
                     .accessibilityIdentifier("profileExport")
                     .fileExporter(isPresented: $exporting, document: SkillFileDocument(skill: original),
                                   contentType: .skillMarkdown, defaultFilename: "SKILL.md") { result in
-                        if case .failure = result {
-                            Task { @MainActor in error = "profileExportFailed" }
+                        Task { @MainActor in
+                            switch result {
+                            case .success:
+                                AppHaptics.shared.replySent()
+                            case .failure:
+                                error = "profileExportFailed"
+                                AppHaptics.shared.replyFailed()
+                            }
                         }
                     }
                 Button("profileDelete", role: .destructive) { confirmingDelete = true }
@@ -273,12 +281,14 @@ private struct ProfileEditor: View {
         do {
             try CallProfileStore.application().save(next)
             profile = next
+            AppHaptics.shared.replySent()
             return true
         } catch CallProfileError.invalidSkill {
             error = "profileInvalidSkill"
         } catch {
             self.error = "profileStorage"
         }
+        AppHaptics.shared.replyFailed()
         return false
     }
 }

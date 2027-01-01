@@ -336,7 +336,7 @@ struct CatchUpCardContentView: View {
     private func send() {
         guard isTopCard, !sending, !recording,
               let text = clean(callbacks.draftText()) else { return }
-        AppHaptics.shared.replySent()
+        AppHaptics.shared.tapFeedback()
         callbacks.submitFreeformReply(text)
     }
 
@@ -374,6 +374,7 @@ struct CatchUpCardContentView: View {
                 .background(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .fill(Color(uiColor: .tertiarySystemFill))
+                        .onTapGesture { composerFocused = true }
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)

@@ -724,7 +724,7 @@ struct AutomationTriggerSheet: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TouchTargetButtonStyle(.plain))
         .disabled(isSelecting)
         .accessibilityIdentifier("triggerRow-\(kind.rawValue)")
         .contextMenu {
@@ -797,6 +797,7 @@ struct AutomationEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var draft: AutomationDraftModel
     let agents: [BridgeAgent]
     let availableTriggers: [BridgeAutomationTriggerKind]
@@ -990,6 +991,30 @@ struct AutomationEditorSheet: View {
         }
     }
 
+    private var weekdayButtons: some View {
+        ForEach(Self.weekdayItems, id: \.cron) { item in
+            let selected = draft.selectedWeekdays.contains(item.cron)
+            Button {
+                draft.toggleWeekday(item.cron)
+            } label: {
+                Text(item.key)
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 44)
+                    .background(
+                        selected ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
+                        in: Circle()
+                    )
+                    .foregroundStyle(selected ? .white : .primary)
+                    .padding(.horizontal, 3)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("editorWeekday-\(item.cron)")
+        }
+    }
+
     private var timeConfigSection: some View {
         let now = Date()
         let preview = draft.nextScheduledPreview(now: now, locale: locale)
@@ -1020,25 +1045,14 @@ struct AutomationEditorSheet: View {
                 .accessibilityIdentifier("editorRepeatMode")
 
                 if draft.repeatMode == .weekly {
-                    HStack(spacing: 6) {
-                        ForEach(Self.weekdayItems, id: \.cron) { item in
-                            let selected = draft.selectedWeekdays.contains(item.cron)
-                            Button {
-                                draft.toggleWeekday(item.cron)
-                            } label: {
-                                Text(item.key)
-                                    .font(.subheadline.weight(selected ? .semibold : .regular))
-                                    .frame(maxWidth: .infinity)
-                                    .frame(minHeight: 44)
-                                    .background(
-                                        selected ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
-                                        in: Circle()
-                                    )
-                                    .foregroundStyle(selected ? .white : .primary)
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 0)], spacing: 8) {
+                                weekdayButtons
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                            .accessibilityIdentifier("editorWeekday-\(item.cron)")
+                        } else {
+                            HStack(spacing: 0) { weekdayButtons }
+                                .padding(.horizontal, -3)
                         }
                     }
                     .padding(.vertical, 4)

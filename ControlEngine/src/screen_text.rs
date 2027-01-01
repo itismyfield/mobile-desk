@@ -290,7 +290,7 @@ impl Frame {
         let top = self.y.max(bounds.y);
         let right = (self.x + self.width).min(bounds.x + bounds.width);
         let bottom = (self.y + self.height).min(bounds.y + bounds.height);
-        (right > left && bottom > top).then(|| ((left + right) / 2.0, (top + bottom) / 2.0))
+        (right > left && bottom > top).then_some(((left + right) / 2.0, (top + bottom) / 2.0))
     }
 }
 
@@ -393,6 +393,7 @@ pub struct Element {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
+    pub app: i64,
     pub width: f64,
     pub height: f64,
     pub elements: Vec<Element>,
@@ -617,6 +618,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             .and_then(Item::frame)
             .ok_or(Status::Protocol)?;
         Ok(Screen {
+            app: items[0].pid,
             width: bounds.width,
             height: bounds.height,
             elements: flatten(&items, bounds),

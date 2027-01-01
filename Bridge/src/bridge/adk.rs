@@ -339,6 +339,11 @@ impl AdkClient {
             .await
     }
 
+    pub async fn fetch_agent_turn(&self, agent_id: &str) -> Result<(StatusCode, Value), Failure> {
+        let path = format!("/api/agents/{}/turn", encode_query_value(agent_id));
+        self.send_json(Method::GET, &path, None, &[], true).await
+    }
+
     pub async fn fetch_agent_transcripts(
         &self,
         agent_id: &str,

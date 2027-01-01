@@ -119,7 +119,15 @@ enum TunnelProtocolCheck {
         }
     }
 
+    static func connectionEdge() throws {
+        var edge = TunnelConnectionEdge()
+        let seen = [false, true, true, true, false, false, true, true].map { edge.becameConnected($0) }
+        try expect(seen == [false, true, false, false, false, false, true, false],
+                   "a connection is reported once until it drops")
+    }
+
     static func main() async throws {
+        try connectionEdge()
         let grant = TunnelGrant(grantID: UUID(), expiresAt: .now + .seconds(30), ports: ports)
         let proxyConfig = TunnelProxyConfiguration(
             trustData: Data([1, 2, 3]),

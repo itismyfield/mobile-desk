@@ -4,7 +4,7 @@ struct ChatOfflineBanner: View {
     let model: ChatModel
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
+        AdaptiveAccessibilityStack(horizontalSpacing: 12) {
             Image(systemName: "wifi.slash")
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.orange)
@@ -22,7 +22,7 @@ struct ChatOfflineBanner: View {
             Button("chatReconnectBridge") {
                 model.refreshAll()
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(TouchTargetButtonStyle(.bordered))
             .controlSize(.small)
             .frame(minHeight: 44)
             .disabled(model.busy)
@@ -59,7 +59,7 @@ struct ChatMissingSelectionBanner: View {
                 Button("chatChooseAnotherAgent") {
                     showingAgentPicker = true
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("chooseAnotherAgent")
             }
@@ -82,7 +82,7 @@ struct ChatMissingSelectionBanner: View {
                 Button("chatChooseAnotherChannel") {
                     showingAgentPicker = true
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("chooseAnotherChannel")
             }
@@ -193,6 +193,7 @@ struct ChatWorkingStatus: View {
                 model.cancelWaiting()
             }
             .font(.footnote.weight(.medium))
+            .buttonStyle(TouchTargetButtonStyle(.automatic))
             .frame(minHeight: 44)
             .accessibilityIdentifier("cancelWait")
         }

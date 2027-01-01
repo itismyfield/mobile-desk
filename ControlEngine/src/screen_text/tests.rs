@@ -304,6 +304,7 @@ async fn reads_text_and_positions_of_the_front_app() {
     session.close().await.unwrap();
     let phone = served.await.unwrap();
 
+    assert_eq!(screen.app, APP);
     assert_eq!((screen.width, screen.height), (390.0, 844.0));
     let seen: Vec<_> = screen
         .elements

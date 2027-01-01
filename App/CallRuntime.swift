@@ -222,6 +222,15 @@ final class CallRuntime: SkydiveCommandHost {
     let transport: (any CallTransport)?
     let coordinator: CallCoordinator
     let reconnect: CallReconnectController
+    let taskStatus = CallTaskStatusController()
+    let taskEventBridgeClient: BridgeClient
+    let taskEventStream: (@Sendable (UInt64?) async -> AsyncStream<BridgeTaskFinishedEvent>)?
+    let onAckTaskEvent: (@Sendable (String) async -> Void)?
+    let onUnspokenTaskNotification: (@MainActor (BridgeTaskFinishedEvent) -> Void)?
+    var taskEventStreamTask: Task<Void, Never>?
+    var taskAnnouncementRetryTask: Task<Void, Never>?
+    var lastTaskEventSeq: UInt64?
+    var isTaskAnnouncementSpeaking = false
     var callCommandLedger = [String: SkydiveCommandResult]()
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
     var testHarness = CallRuntimeTestHarness()
@@ -397,8 +406,16 @@ final class CallRuntime: SkydiveCommandHost {
         bridgeSpeechPermission: (@MainActor () async -> Bool)? = nil,
         bridgeDictationRetryDelays: [Duration] = [.milliseconds(300), .milliseconds(800)],
         screenControlCredentials: ScreenControlCredentials? = nil,
-        screenControlSend: @escaping ScreenControlTransport = ScreenControlCredentials.send
+        screenControlSend: @escaping ScreenControlTransport = ScreenControlCredentials.send,
+        taskEventBridgeClient: BridgeClient = .shared,
+        taskEventStream: (@Sendable (UInt64?) async -> AsyncStream<BridgeTaskFinishedEvent>)? = nil,
+        onAckTaskEvent: (@Sendable (String) async -> Void)? = nil,
+        onUnspokenTaskNotification: (@MainActor (BridgeTaskFinishedEvent) -> Void)? = nil
     ) {
+        self.taskEventBridgeClient = taskEventBridgeClient
+        self.taskEventStream = taskEventStream
+        self.onAckTaskEvent = onAckTaskEvent
+        self.onUnspokenTaskNotification = onUnspokenTaskNotification
         self.screenControlCredentials = screenControlCredentials
         self.screenControlModel = screenControlCredentials.map {
             OpenAIResponsesScreenControlClient(keychain: $0, send: screenControlSend)
@@ -498,9 +515,11 @@ final class CallRuntime: SkydiveCommandHost {
                 self.idleMonitor.beginInkPlayback(connectionID: self.connectionID)
             case .finished:
                 self.idleMonitor.endInkPlayback(connectionID: self.connectionID, finished: true)
+                self.taskAnnouncementPlaybackDidFinish(finished: true)
                 self.bridgeSpeechPlaybackDidFinish()
             case .cancelled:
                 self.idleMonitor.endInkPlayback(connectionID: self.connectionID, finished: false)
+                self.taskAnnouncementPlaybackDidFinish(finished: false)
                 self.bridgeSpeechPlaybackDidFinish()
             }
         }
@@ -888,6 +907,7 @@ final class CallRuntime: SkydiveCommandHost {
         let previousInjectedMemories = injectedMemories
         let previousInjectedMemoryState = injectedMemoryState
         if !resume {
+            taskStatus.resetCard()
             injectedMemories = []
             injectedMemoryState = .loading
         }
@@ -1119,6 +1139,15 @@ final class CallRuntime: SkydiveCommandHost {
             clearRecallTasks()
             clearMemoryNotice()
             if !hasSession {
+                if case .ended(.connectionFailed) = state {
+                    markCurrentTaskUnknownIfInProgress()
+                } else if case .ended(.remoteEnded) = state {
+                    markCurrentTaskUnknownIfInProgress()
+                } else if case .ended(.ownerStop) = state {
+                    if taskStatus.isTaskActive {
+                        taskStatus.markStopped()
+                    }
+                }
                 callCommandLedger.removeAll()
                 clearKnownMemories()
                 injectedMemories = []
@@ -1161,6 +1190,10 @@ final class CallRuntime: SkydiveCommandHost {
             idleMonitor.stop()
         }
         syncLiveActivityOnPublish()
+        syncTaskEventSubscription()
+        if case .live = state {
+            flushTaskAnnouncementsIfReady()
+        }
         if let announcement = reconnect.syncPhase(sessionState: state) {
             postReconnectAnnouncement(announcement)
         }
@@ -1267,6 +1300,9 @@ final class CallRuntime: SkydiveCommandHost {
         }
         goalText = nil
         liveActivityText = nil
+        if taskStatus.isTaskActive {
+            taskStatus.markStopped()
+        }
         transientNoticeTask?.cancel()
         transientNoticeTask = nil
         #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
@@ -1300,6 +1336,9 @@ final class CallRuntime: SkydiveCommandHost {
     func cancelCurrentControl() async {
         goalText = nil
         liveActivityText = nil
+        if taskStatus.isTaskActive {
+            taskStatus.markStopped()
+        }
         transientNoticeTask?.cancel()
         transientNoticeTask = nil
         #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
@@ -1319,6 +1358,8 @@ final class CallRuntime: SkydiveCommandHost {
         idleMonitor.beginCommandExecution(connectionID: activeConnectionID)
         defer { idleMonitor.endCommandExecution(connectionID: activeConnectionID) }
         let question = Question(text: text)
+        taskStatus.requestAnswer(question: text)
+        syncLiveActivityOnPublish()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 answer = continuation
@@ -1336,6 +1377,12 @@ final class CallRuntime: SkydiveCommandHost {
         guard ownerConsent?.id == id else { return }
         let allowed = allow && coordinator.canControl
         ownerConsent = nil
+        if allowed {
+            taskStatus.clearAnswerRequest()
+        } else if taskStatus.card?.state == .needsAnswer {
+            taskStatus.markStopped()
+        }
+        syncLiveActivityOnPublish()
         if userInitiated {
             stopInkSpeech()
             idleMonitor.recordUserRequest(connectionID: connectionID, expectsResponse: false)
@@ -1609,6 +1656,9 @@ final class CallRuntime: SkydiveCommandHost {
             #endif
             runtime.coordinator.turnCompleted(connectionID: connectionID, turn: live.turn)
             runtime.idleMonitor.turnCompleted(connectionID: connectionID)
+            if runtime.taskStatus.card?.state == .inProgress {
+                runtime.taskStatus.markDone()
+            }
             runtime.publish()
         }
 
@@ -1641,6 +1691,9 @@ final class CallRuntime: SkydiveCommandHost {
                 return
             }
             if fatalCodes.contains(code) {
+                if runtime.taskStatus.isTaskActive {
+                    runtime.failCurrentTask(reason: code, speak: true)
+                }
                 await runtime.connectionFailed(connectionID: connectionID)
                 return
             }

@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct CatchUpBundleBanner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let store: CatchUpStore
 
@@ -119,13 +120,13 @@ struct CatchUpBundleBanner: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                             .multilineTextAlignment(.leading)
-                            .lineLimit(2)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
 
                         if !store.engine.bundleSubtitle.isEmpty {
                             Text(verbatim: store.engine.bundleSubtitle)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         }
                         if let message = store.bannerWarningMessage {
                             warning(message)
@@ -302,7 +303,7 @@ struct CatchUpDeckOverlay: View {
                         .zIndex(20)
 
                     if let currentCard = store.engine.currentCard,
-                       !(dynamicTypeSize.isAccessibilitySize && isComposerFocused) {
+                       !(isComposerFocused && (dynamicTypeSize.isAccessibilitySize || verticalSizeClass == .compact)) {
                         swipeHintBar(
                             card: currentCard,
                             cardWidth: cardWidth,
@@ -445,7 +446,9 @@ struct CatchUpDeckOverlay: View {
 
                 if store.engine.currentCard != nil {
                     HStack(spacing: 8) {
-                        progressDots
+                        if !dynamicTypeSize.isAccessibilitySize {
+                            progressDots
+                        }
                         Text(verbatim: "\(store.engine.progressCurrentPosition)/\(max(1, store.engine.passTotal))")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
@@ -558,13 +561,13 @@ struct CatchUpDeckOverlay: View {
             Text(verbatim: notice)
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.primary)
-                .lineLimit(2)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(.regularMaterial, in: Capsule())
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
-            Capsule()
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.10), radius: 10, y: 4)

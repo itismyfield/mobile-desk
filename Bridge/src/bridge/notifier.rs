@@ -4,6 +4,7 @@ use crate::bridge::config::{AgentCatalog, BridgeConfig};
 use crate::bridge::revocation::Revocations;
 use crate::bridge::server::Clock;
 use crate::bridge::state::atomic_write_private;
+use crate::bridge::task_events::TaskEventHub;
 use crate::control::keychain::{
     NotifyError, NotifyKind, ProxyNotifyPayload, load_proxy_token, send_proxy_notification,
 };
@@ -164,6 +165,23 @@ impl NotifyTracker {
         self.seen.contains(id)
     }
 
+    fn remove_acked(&mut self, hub: &TaskEventHub, device_key: Option<&str>) {
+        let mut remaining = Vec::with_capacity(self.deferred.len());
+        let mut changed = false;
+        for item in std::mem::take(&mut self.deferred) {
+            if hub.is_acked_for(device_key, &item.id) {
+                self.mark_seen(&item.id);
+                changed = true;
+            } else {
+                remaining.push(item);
+            }
+        }
+        self.deferred = remaining;
+        if changed {
+            self.dirty = true;
+        }
+    }
+
     fn discard_deferred(&mut self) {
         for item in std::mem::take(&mut self.deferred) {
             self.mark_seen(&item.id);
@@ -296,6 +314,7 @@ fn delivery(list: &Revocations, key: Option<&str>, now: i64) -> Delivery {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn poll_and_push_once(
     adk: &AdkClient,
     catalog: &AgentCatalog,
@@ -303,14 +322,17 @@ async fn poll_and_push_once(
     explicit_token: Option<&str>,
     now: i64,
     tracker: &mut NotifyTracker,
+    hub: &TaskEventHub,
     permission: impl Fn() -> Delivery,
 ) -> usize {
+    let bound_key = tracker.bound_key.clone();
+    tracker.remove_acked(hub, bound_key.as_deref());
     let allowed = catalog.known_ids();
     let catchup = match project_catchup(adk, &allowed, now).await {
         Ok(catchup) => catchup,
         Err(failure) => {
             tracker.note_failure("catchup_failed", failure.1);
-            return push_deferred(phone_addr, explicit_token, tracker, permission).await;
+            return push_deferred(phone_addr, explicit_token, tracker, hub, permission).await;
         }
     };
     let mut partial_sources: Vec<&str> = catchup
@@ -340,12 +362,18 @@ async fn poll_and_push_once(
         |agent_id| catalog.get(agent_id).map(|info| info.display_name()),
     );
     for item in pending {
+        if hub.is_acked_for(tracker.bound_key.as_deref(), &item.id) {
+            tracker.mark_seen(&item.id);
+            continue;
+        }
+        let agent_name = catalog.get(&item.agent_id).map(|info| info.display_name());
+        let _ = hub.publish_notifier_item(&item, agent_name);
         if !tracker.deferred.iter().any(|p| p.id == item.id) {
             tracker.deferred.push(item);
             tracker.dirty = true;
         }
     }
-    let pushed = push_deferred(phone_addr, explicit_token, tracker, permission).await;
+    let pushed = push_deferred(phone_addr, explicit_token, tracker, hub, permission).await;
     if !partial_sources.is_empty() {
         let kind = format!("partial_catchup:{}", partial_sources.join(","));
         tracker.note_failure(&kind, "upstream source error");
@@ -357,10 +385,16 @@ async fn push_deferred(
     phone_addr: &str,
     explicit_token: Option<&str>,
     tracker: &mut NotifyTracker,
+    hub: &TaskEventHub,
     permission: impl Fn() -> Delivery,
 ) -> usize {
+    let device_key = tracker.bound_key.clone();
+    tracker.remove_acked(hub, device_key.as_deref());
     if tracker.deferred.is_empty() {
         tracker.note_recovered();
+        return 0;
+    }
+    if hub.has_in_call_subscriber_for(device_key.as_deref()) {
         return 0;
     }
     match permission() {
@@ -441,6 +475,7 @@ pub(crate) fn spawn_notifier(
     catalog: Arc<AgentCatalog>,
     clock: Clock,
     mut lists: watch::Receiver<Revocations>,
+    hub: Arc<TaskEventHub>,
     mut stop: broadcast::Receiver<()>,
 ) -> Option<JoinHandle<()>> {
     let phone_addr = config
@@ -473,6 +508,7 @@ pub(crate) fn spawn_notifier(
         let key = tracker.bound_key.clone();
         let latest = lists.clone();
         let permission = || delivery(&latest.borrow(), key.as_deref(), clock());
+        let mut hub_state = hub.subscribe_state();
         let mut interval = tokio::time::interval(Duration::from_secs(poll_secs));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -482,7 +518,14 @@ pub(crate) fn spawn_notifier(
                 changed = lists.changed() => {
                     if changed.is_err() { break; }
                     if tracker.deferred.is_empty() { continue; }
-                    push_deferred(&phone_addr, explicit_token.as_deref(), &mut tracker, permission).await;
+                    push_deferred(&phone_addr, explicit_token.as_deref(), &mut tracker, &hub, permission).await;
+                }
+                changed = hub_state.changed() => {
+                    if changed.is_err() { break; }
+                    tracker.remove_acked(&hub, key.as_deref());
+                    if !tracker.deferred.is_empty() {
+                        push_deferred(&phone_addr, explicit_token.as_deref(), &mut tracker, &hub, permission).await;
+                    }
                 }
                 _ = interval.tick() => {
                     let _ = poll_and_push_once(
@@ -492,6 +535,7 @@ pub(crate) fn spawn_notifier(
                         explicit_token.as_deref(),
                         (clock)(),
                         &mut tracker,
+                        &hub,
                         permission,
                     )
                     .await;
@@ -857,6 +901,7 @@ mod tests {
         let adk = AdkClient::from_config(&config);
         let catalog = test_catalog();
         let mut tracker = NotifyTracker::default();
+        let hub = TaskEventHub::default();
 
         let pushed0 = poll_and_push_once(
             &adk,
@@ -865,6 +910,7 @@ mod tests {
             Some("test-token"),
             1_767_160_000,
             &mut tracker,
+            &hub,
             || Delivery::Send,
         )
         .await;
@@ -879,6 +925,7 @@ mod tests {
             Some("test-token"),
             1_767_160_030,
             &mut tracker,
+            &hub,
             || Delivery::Send,
         )
         .await;
@@ -893,6 +940,7 @@ mod tests {
             Some("test-token"),
             1_767_160_060,
             &mut tracker,
+            &hub,
             || Delivery::Send,
         )
         .await;
@@ -991,6 +1039,7 @@ mod tests {
         let adk = AdkClient::from_config(&config);
         let catalog = test_catalog();
         let mut tracker = NotifyTracker::default();
+        let hub = TaskEventHub::default();
 
         assert_eq!(
             poll_and_push_once(
@@ -1000,6 +1049,7 @@ mod tests {
                 Some("test-token"),
                 1_767_160_000,
                 &mut tracker,
+                &hub,
                 || Delivery::Send,
             )
             .await,
@@ -1015,6 +1065,7 @@ mod tests {
                 Some("test-token"),
                 1_767_160_030,
                 &mut tracker,
+                &hub,
                 || Delivery::Send,
             )
             .await,
@@ -1030,6 +1081,7 @@ mod tests {
                 Some("test-token"),
                 1_767_160_060,
                 &mut tracker,
+                &hub,
                 || Delivery::Send,
             )
             .await,
@@ -1045,6 +1097,7 @@ mod tests {
                 Some("test-token"),
                 1_767_160_090,
                 &mut tracker,
+                &hub,
                 || Delivery::Send,
             )
             .await,
@@ -1082,7 +1135,8 @@ mod tests {
                 title: "done".into(),
                 body: String::new(),
             });
-            let sent = push_deferred(address, Some("test-token"), &mut tracker, || {
+            let hub = TaskEventHub::default();
+            let sent = push_deferred(address, Some("test-token"), &mut tracker, &hub, || {
                 delivery(&list, target, 100)
             })
             .await;
@@ -1117,7 +1171,8 @@ mod tests {
         tracker.deferred.push(payload);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("queue.json");
-        let sent = push_deferred(&address, Some("test-token"), &mut tracker, || {
+        let hub = TaskEventHub::default();
+        let sent = push_deferred(&address, Some("test-token"), &mut tracker, &hub, || {
             Delivery::Send
         })
         .await;
@@ -1234,6 +1289,7 @@ mod tests {
         let adk = AdkClient::from_config(&config);
         let catalog = test_catalog();
         let mut tracker = NotifyTracker::default();
+        let hub = TaskEventHub::default();
 
         let pushed0 = poll_and_push_once(
             &adk,
@@ -1242,6 +1298,7 @@ mod tests {
             Some("test-token"),
             1_767_160_000,
             &mut tracker,
+            &hub,
             || Delivery::Send,
         )
         .await;
@@ -1263,6 +1320,7 @@ mod tests {
             Some("test-token"),
             1_767_160_030,
             &mut tracker,
+            &hub,
             || delivery(&list, Some(&key), now),
         )
         .await;
@@ -1277,7 +1335,7 @@ mod tests {
         list.fetched_at = Some(now);
         assert_eq!(delivery(&list, None, now), Delivery::Block);
         assert_eq!(delivery(&list, Some(&key), now + 45), Delivery::Send);
-        let failed = push_deferred(&phone_addr, Some("test-token"), &mut tracker, || {
+        let failed = push_deferred(&phone_addr, Some("test-token"), &mut tracker, &hub, || {
             delivery(&list, Some(&key), now)
         })
         .await;
@@ -1291,6 +1349,7 @@ mod tests {
             Some("test-token"),
             1_767_160_060,
             &mut tracker,
+            &hub,
             || delivery(&list, Some(&key), now + 30),
         )
         .await;
@@ -1304,5 +1363,77 @@ mod tests {
         adk_server.await.unwrap();
         let received_ids = phone_server.await.unwrap();
         assert_eq!(received_ids, vec!["decision:req-1", "decision:req-1"]);
+    }
+
+    #[tokio::test]
+    async fn in_call_defers_push_and_flushes_only_unacked_on_call_end() {
+        let phone_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let phone_addr = phone_listener.local_addr().unwrap().to_string();
+        let phone_server = tokio::spawn(async move {
+            let (stream, _) = phone_listener.accept().await.unwrap();
+            let (read_half, mut write_half) = stream.into_split();
+            let mut br = BufReader::new(read_half);
+            let mut req_line = String::new();
+            br.read_line(&mut req_line).await.unwrap();
+            let mut content_len = 0usize;
+            loop {
+                let mut hdr = String::new();
+                let n = br.read_line(&mut hdr).await.unwrap();
+                if n == 0 || hdr == "\r\n" || hdr == "\n" {
+                    break;
+                }
+                if let Some(v) = hdr.strip_prefix("Content-Length:") {
+                    content_len = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0u8; content_len];
+            br.read_exact(&mut body).await.unwrap();
+            let payload: ProxyNotifyPayload = serde_json::from_slice(&body).unwrap();
+            let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"ok\":true,\"delivered\":true,\"footprint\":100,\"peak_footprint\":200}\n";
+            write_half.write_all(resp.as_bytes()).await.unwrap();
+            let _ = write_half.shutdown().await;
+            payload.id
+        });
+
+        let hub = Arc::new(TaskEventHub::default());
+        let dev_key = "B".repeat(43);
+        let (_replay, _rx, in_call_guard) = hub.subscribe(&dev_key, None, true);
+        let mut tracker = NotifyTracker::default();
+        tracker.bind(&phone_addr, Some(&dev_key));
+        let spoken = catchup_item_to_notify_payload(
+            &sample_item("routine:spoken-1", "completed", "alpha", "Build", "Done"),
+            Some("Alpha"),
+        )
+        .unwrap();
+        let unspoken = catchup_item_to_notify_payload(
+            &sample_item("routine:unspoken-2", "failed", "alpha", "Deploy", "Timeout"),
+            Some("Alpha"),
+        )
+        .unwrap();
+        tracker.deferred.push(spoken.clone());
+        tracker.deferred.push(unspoken.clone());
+
+        assert_eq!(
+            push_deferred(&phone_addr, Some("test-token"), &mut tracker, &hub, || {
+                Delivery::Send
+            })
+            .await,
+            0
+        );
+        assert_eq!(tracker.deferred.len(), 2);
+
+        hub.ack(&dev_key, &spoken.id);
+        drop(in_call_guard);
+
+        let sent = push_deferred(&phone_addr, Some("test-token"), &mut tracker, &hub, || {
+            Delivery::Send
+        })
+        .await;
+        assert_eq!(sent, 1);
+        assert!(tracker.contains("routine:spoken-1"));
+        assert!(tracker.contains("routine:unspoken-2"));
+        assert!(tracker.deferred.is_empty());
+        let delivered_id = phone_server.await.unwrap();
+        assert_eq!(delivered_id, "routine:unspoken-2");
     }
 }

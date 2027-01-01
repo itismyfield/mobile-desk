@@ -58,7 +58,7 @@ struct AgentCardView: View {
             case .expired: Label("card.expired", systemImage: "clock")
             case .failed:
                 Text("card.failed")
-                Button("retry") { Task { await session.retry() } }.frame(minHeight: 44)
+                Button("retry") { Task { await session.retry() } }.buttonStyle(TouchTargetButtonStyle(.automatic)).frame(minHeight: 44)
             }
         }
         .font(CardFont.body)
@@ -86,7 +86,10 @@ struct AgentCardView: View {
         .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: session.phase)
         .onChange(of: session.phase) { old, new in
             if new == .failed { AppHaptics.shared.replyFailed() }
-            else if old == .sending && new != .expired { AppHaptics.shared.replySent() }
+            else if old == .sending { new == .expired ? AppHaptics.shared.replyFailed() : AppHaptics.shared.replySent() }
+        }
+        .onChange(of: session.invalidSelection) { _, invalid in
+            if invalid { AppHaptics.shared.replyFailed() }
         }
         .environment(\.openURL, OpenURLAction { CardValue.string($0.absoluteString).https == nil ? .discarded : .systemAction })
         .sheet(isPresented: Binding(get: { modal != nil }, set: { if !$0 { modal = nil } })) {
@@ -181,7 +184,7 @@ struct AgentCardView: View {
             } else { button.buttonStyle(.bordered) }
         case "LinkButton":
             if let url = card.resolve(node["url"]).https {
-                Link(destination: url) { Label(card.label(node), systemImage: "arrow.up.right").frame(minHeight: 44) }.disabled(session.phase == .sending)
+                Link(destination: url) { Label(card.label(node), systemImage: "arrow.up.right").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }.disabled(session.phase == .sending)
             } else { fallback }
         case "Overflow":
             Menu {
@@ -189,7 +192,7 @@ struct AgentCardView: View {
             } label: { Label("card.more", systemImage: "ellipsis.circle").frame(minWidth: 44, minHeight: 44) }.disabled(session.phase == .sending)
         case "ChoicePicker", "Select": AgentCardPicker(session: session, node: node).disabled(locked)
         case "Modal":
-            Button { modal = node } label: { Text(verbatim: card.label(node)).font(CardFont.label).frame(minHeight: 30) }
+            Button { modal = node } label: { Text(verbatim: card.label(node)).font(CardFont.label).frame(minWidth: 24, minHeight: 30) }
                 .buttonStyle(.borderedProminent).disabled(locked)
         case "Chart": AgentCardChart(node: node)
         default: fallback

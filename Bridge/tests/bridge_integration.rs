@@ -405,7 +405,6 @@ impl TestHarness {
             public_origin: PUBLIC_ORIGIN.to_owned(),
             state_dir: state_dir.to_path_buf(),
             control_ctl: "control-ctl".to_owned(),
-            elements_cmd: None,
             screenshot_cmd: None,
             claude_bin: runner_path.to_string_lossy().into_owned(),
             mcp_config: None,
@@ -863,51 +862,32 @@ async fn atomic_0600_state_persists_across_restart_and_supports_string_yaml_chan
 #[tokio::test]
 async fn system_prompt_and_markdown_stripping_match_spec() {
     let h = TestHarness::new(2500);
-    let prompt_without_elements = assemble_system_prompt(
+    let prompt = assemble_system_prompt(
         &h.app.config,
         &h.app.catalog,
         "alpha",
         Some("TEST-UDID"),
         Some("Speak concisely in Korean."),
     );
-    assert!(prompt_without_elements.contains("You are Alpha assistant."));
-    assert!(prompt_without_elements.contains("Speak concisely in Korean."));
-    assert!(prompt_without_elements.contains("control-ctl batch TEST-UDID"));
-    assert!(prompt_without_elements.contains("tap_text"));
-    assert!(prompt_without_elements.contains("same_screen"));
-    assert!(prompt_without_elements.contains("wait_for_text"));
-    assert!(prompt_without_elements.contains("wait_for_text_gone"));
-    assert!(prompt_without_elements.contains("wait_for_stable"));
-    assert!(prompt_without_elements.contains("trailing `screen`"));
-    assert!(
-        prompt_without_elements.contains("Inspect UI elements: `control-ctl elements TEST-UDID`")
-    );
-    assert!(prompt_without_elements.contains("call memory"));
-    assert!(
-        prompt_without_elements.contains("NEVER pass `--terminate-existing` during an active call")
-    );
-    assert!(prompt_without_elements.contains("agentdesk send-to-agent --from alpha --to <peer>"));
-    assert!(prompt_without_elements.contains("beta: Beta (베타 홈) [스마트홈, 캠핑]"));
-    assert!(!prompt_without_elements.contains("- alpha:"));
-
-    let mut with_elements_cfg = (*h.app.config).clone();
-    with_elements_cfg.elements_cmd = Some("screen-elements".to_owned());
-    let prompt_with_elements = assemble_system_prompt(
-        &with_elements_cfg,
-        &h.app.catalog,
-        "alpha",
-        Some("TEST-UDID"),
-        Some("Speak concisely in Korean."),
-    );
-    assert!(prompt_with_elements.contains("tap_text"));
-    assert!(prompt_with_elements.contains("same_screen"));
-    assert!(prompt_with_elements.contains("ambiguous_tap_text"));
-    assert!(prompt_with_elements.contains("wait_for_text"));
-    assert!(prompt_with_elements.contains("wait_for_text_gone"));
-    assert!(prompt_with_elements.contains("wait_for_stable"));
-    assert!(prompt_with_elements.contains("trailing `screen`"));
-    assert!(prompt_with_elements.contains("Inspect UI elements: `screen-elements TEST-UDID`"));
-    assert!(prompt_with_elements.contains("call memory"));
+    assert!(prompt.contains("You are Alpha assistant."));
+    assert!(prompt.contains("Speak concisely in Korean."));
+    assert!(prompt.contains("control-ctl batch TEST-UDID"));
+    assert!(prompt.contains("tap_text"));
+    assert!(prompt.contains("same_screen"));
+    assert!(prompt.contains("wait_for_text"));
+    assert!(prompt.contains("wait_for_text_gone"));
+    assert!(prompt.contains("wait_for_stable"));
+    assert!(prompt.contains("trailing `screen`"));
+    assert!(prompt.contains("ambiguous_tap_text"));
+    assert!(prompt.contains("changes_since"));
+    assert!(prompt.contains("`--full`"));
+    assert!(prompt.contains("`--id <new unique value>`"));
+    assert!(prompt.contains("Inspect the whole screen: `control-ctl elements TEST-UDID`"));
+    assert!(prompt.contains("call memory"));
+    assert!(prompt.contains("NEVER pass `--terminate-existing` during an active call"));
+    assert!(prompt.contains("agentdesk send-to-agent --from alpha --to <peer>"));
+    assert!(prompt.contains("beta: Beta (베타 홈) [스마트홈, 캠핑]"));
+    assert!(!prompt.contains("- alpha:"));
 
     assert_eq!(
         strip_spoken_markdown("## 제목\n**중요** `코드`입니다.\n```json\n{}\n```\n끝"),

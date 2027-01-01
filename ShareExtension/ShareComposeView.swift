@@ -37,7 +37,7 @@ struct ShareComposeView: View {
                         Text("shareQueuedOfflineBody")
                     } actions: {
                         Button("done") { model.dismissAfterQueue() }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
                     }
                 case .revoked:
                     ContentUnavailableView {
@@ -46,7 +46,7 @@ struct ShareComposeView: View {
                         Text("shareRevokedBody")
                     } actions: {
                         Button("done") { model.cancel() }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
                     }
                 }
             }
@@ -76,6 +76,16 @@ struct ShareComposeView: View {
                 Button("cancel", role: .cancel) {}
             } message: {
                 Text("shareSendFailedBody")
+            }
+            .onChange(of: model.phase) { _, phase in
+                switch phase {
+                case .queuedOffline: AppHaptics.shared.replySent()
+                case .revoked: AppHaptics.shared.replyFailed()
+                default: break
+                }
+            }
+            .onChange(of: model.saveFailed || model.sendFailed) { _, failed in
+                if failed { AppHaptics.shared.replyFailed() }
             }
         }
     }

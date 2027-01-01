@@ -8,6 +8,7 @@ struct ControlEnrollmentView: View {
     @State private var ddiManifestURL = DeviceImageSettings.loadManifestURL()
     @State private var ddiStatus: DeviceImageCacheStatus = .unconfigured
     @State private var ddiErrorKey: LocalizedStringKey?
+    @FocusState private var editingManifestURL: Bool
     var embedded = false
 
     var body: some View {
@@ -45,6 +46,14 @@ struct ControlEnrollmentView: View {
             refreshDDIStatus()
         }
         .onDisappear { controller.cancelEnrollment() }
+        .onChange(of: controller.state) { old, new in
+            guard old.inProgress else { return }
+            switch new {
+            case .completed: AppHaptics.shared.replySent()
+            case .failed(let issue) where issue != .cancelled: AppHaptics.shared.replyFailed()
+            default: break
+            }
+        }
     }
 
     private var status: some View {
@@ -134,6 +143,13 @@ struct ControlEnrollmentView: View {
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
                 .textFieldStyle(.roundedBorder)
+                .focused($editingManifestURL)
+                .background {
+                    Color.clear
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                        .onTapGesture { editingManifestURL = true }
+                }
                 .accessibilityIdentifier("ddiManifestURLField")
             if let ddiErrorKey {
                 Text(ddiErrorKey).font(.footnote).foregroundStyle(.red)
@@ -142,14 +158,14 @@ struct ControlEnrollmentView: View {
                 Label("profileSave", systemImage: "checkmark.circle")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(TouchTargetButtonStyle(.bordered))
             .accessibilityIdentifier("ddiManifestURLSave")
             if ddiStatus.canClearCache {
                 Button(role: .destructive, action: clearDDICache) {
                     Label("ddiCacheClear", systemImage: "trash")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(TouchTargetButtonStyle(.bordered))
                 .accessibilityIdentifier("ddiCacheClear")
             }
         }
@@ -169,18 +185,34 @@ struct ControlEnrollmentView: View {
             do {
                 try await DeviceImageCache.shared.updateManifestURL(ddiManifestURL)
                 ddiErrorKey = nil
+                AppHaptics.shared.replySent()
                 ddiStatus = await DeviceImageCache.shared.status()
                 _ = await DeviceImageCache.shared.proactiveRefreshIfNeeded()
                 ddiStatus = await DeviceImageCache.shared.status()
             } catch {
                 ddiErrorKey = "ddiServerInvalidURL"
+                AppHaptics.shared.replyFailed()
             }
+        }
+    }
+
+    private func deleteEnrollment() {
+        controller.deleteEnrollment()
+        if case .failed = controller.state {
+            AppHaptics.shared.replyFailed()
+        } else {
+            AppHaptics.shared.replySent()
         }
     }
 
     private func clearDDICache() {
         Task {
-            try? await DeviceImageCache.shared.clearCache()
+            do {
+                try await DeviceImageCache.shared.clearCache()
+                AppHaptics.shared.replySent()
+            } catch {
+                AppHaptics.shared.replyFailed()
+            }
             ddiStatus = await DeviceImageCache.shared.status()
         }
     }
@@ -216,9 +248,10 @@ struct ControlEnrollmentView: View {
             Text("enrollmentCleanupReason").foregroundStyle(.secondary)
             Text("enrollmentCleanupSteps")
             Divider()
-            Button(role: .destructive, action: controller.deleteEnrollment) {
+            Button(role: .destructive, action: deleteEnrollment) {
                 Label("enrollmentDelete", systemImage: "trash")
                     .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .disabled(controller.busy)
             .accessibilityIdentifier("controlEnrollmentDelete")

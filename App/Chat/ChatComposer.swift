@@ -4,6 +4,7 @@ import UIKit
 
 struct ChatComposer: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Bindable var model: ChatModel
     let voice: Voice
     @Binding var showingPhotoPicker: Bool
@@ -28,6 +29,7 @@ struct ChatComposer: View {
                             voice.stop()
                         }
                         .font(.caption.weight(.semibold))
+                        .buttonStyle(TouchTargetButtonStyle(.automatic))
                         .frame(minWidth: 44, minHeight: 36)
                         .accessibilityIdentifier("stop")
                     }
@@ -111,9 +113,14 @@ struct ChatComposer: View {
         }
     }
 
+    private var maxLines: Int {
+        if verticalSizeClass == .compact { return dynamicTypeSize.isAccessibilitySize ? 1 : 2 }
+        return dynamicTypeSize.isAccessibilitySize ? 3 : 6
+    }
+
     private var textField: some View {
         TextField("draft", text: $model.draft, axis: .vertical)
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 1...4 : 1...6)
+            .lineLimit(1...maxLines)
             .focused($editing)
             .disabled(voice.listening || model.isSendingCurrentConversation || model.hasMissingSelection)
             .padding(.horizontal, 14)
@@ -122,6 +129,7 @@ struct ChatComposer: View {
             .background(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                    .onTapGesture { editing = true }
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -226,6 +234,7 @@ struct ChatComposer: View {
                                 .symbolRenderingMode(.palette)
                                 .foregroundStyle(.white, Color(uiColor: .systemGray))
                                 .frame(width: 44, height: 44, alignment: .topTrailing)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(model.isSendingCurrentConversation)

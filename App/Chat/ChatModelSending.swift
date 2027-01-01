@@ -207,6 +207,29 @@ extension ChatModel {
                     waitingForReply = false
                 }
             }
+            let signalResult = await waitForTaskFinishedSignal(
+                agentID: agentID,
+                channelID: channelID,
+                turnID: pending.turnID,
+                token: token
+            )
+            if Task.isCancelled { return }
+            switch signalResult {
+            case .unauthorized:
+                await clearLocalState(clearStore: true)
+                notice = "deviceDenied"
+                return
+            case .inaccessible:
+                guard selectedAgentID == agentID,
+                      selectedChannelID == channelID,
+                      conversationSwitchToken == token else { return }
+                clearInaccessibleConversation(agentID: agentID, channelID: channelID)
+                notice = "bridgeSelectedAgentUnavailable"
+                return
+            case .finished, .fallbackPolling:
+                break
+            }
+
             for attempt in 0..<30 {
                 if attempt > 0 {
                     try? await Task.sleep(for: replyPollInterval)
@@ -263,6 +286,100 @@ extension ChatModel {
             }
             notice = "bridgeReplyPending"
         }
+    }
+
+    private enum ReplySignalOutcome: Equatable {
+        case finished
+        case fallbackPolling
+        case unauthorized
+        case inaccessible
+    }
+
+    private func waitForTaskFinishedSignal(
+        agentID: String,
+        channelID: String?,
+        turnID: String?,
+        token: Int
+    ) async -> ReplySignalOutcome {
+        let bridgeClient = client
+        let outcome: ReplySignalOutcome
+        do {
+            let (status, bytes) = try await bridgeClient.openTaskEventStream(
+                inCall: false,
+                watchAgentID: agentID,
+                watchChannelID: channelID,
+                watchTurnID: turnID
+            )
+            if status == 401 {
+                outcome = .unauthorized
+            } else if status == 403 {
+                outcome = .inaccessible
+            } else if status == 200 {
+                var decoder = BridgeTaskEventLineDecoder()
+                var parser = BridgeTaskEventSSEParser()
+                var resolved: ReplySignalOutcome = .fallbackPolling
+                for try await byte in bytes {
+                    if Task.isCancelled {
+                        resolved = .fallbackPolling
+                        break
+                    }
+                    if let line = decoder.append(byte),
+                       let event = parser.feedLine(line),
+                       Self.matchesTurnFinished(event, agentID: agentID, channelID: channelID, turnID: turnID) {
+                        resolved = .finished
+                        break
+                    }
+                }
+                if resolved != .finished,
+                   let trailing = decoder.flush(),
+                   let event = parser.feedLine(trailing),
+                   Self.matchesTurnFinished(event, agentID: agentID, channelID: channelID, turnID: turnID) {
+                    resolved = .finished
+                }
+                if resolved != .finished,
+                   let finalEvent = parser.finish(),
+                   Self.matchesTurnFinished(finalEvent, agentID: agentID, channelID: channelID, turnID: turnID) {
+                    resolved = .finished
+                }
+                outcome = resolved
+            } else {
+                outcome = .fallbackPolling
+            }
+        } catch BridgeError.unauthorized {
+            outcome = .unauthorized
+        } catch BridgeError.forbidden {
+            outcome = .inaccessible
+        } catch {
+            outcome = .fallbackPolling
+        }
+        guard selectedAgentID == agentID,
+              selectedChannelID == channelID,
+              conversationSwitchToken == token else {
+            return .fallbackPolling
+        }
+        return outcome
+    }
+
+    nonisolated private static func matchesTurnFinished(
+        _ event: BridgeTaskFinishedEvent,
+        agentID: String,
+        channelID: String?,
+        turnID: String?
+    ) -> Bool {
+        guard event.source == "agent_turn", event.agentID == agentID else { return false }
+        let expectedChannel = channelID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let eventChannel = event.channelID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let expectedChannel, !expectedChannel.isEmpty,
+           let eventChannel, !eventChannel.isEmpty,
+           expectedChannel != eventChannel {
+            return false
+        }
+        if let turnID, !turnID.isEmpty,
+           let eventTurnID = event.turnID, !eventTurnID.isEmpty,
+           turnID != eventTurnID {
+            return false
+        }
+        return true
     }
 
     func cancelWaiting() {

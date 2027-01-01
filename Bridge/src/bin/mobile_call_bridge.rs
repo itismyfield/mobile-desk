@@ -51,9 +51,6 @@ struct Cli {
     )]
     control_ctl: String,
 
-    #[arg(long, env = "MOBILE_CALL_BRIDGE_ELEMENTS_CMD")]
-    elements_cmd: Option<String>,
-
     #[arg(long, env = "MOBILE_CALL_BRIDGE_SCREENSHOT_CMD")]
     screenshot_cmd: Option<String>,
 
@@ -274,7 +271,6 @@ async fn run(cli: Cli) -> Result<(), String> {
         public_origin: cli.public_origin,
         state_dir,
         control_ctl: cli.control_ctl,
-        elements_cmd: cli.elements_cmd,
         screenshot_cmd: cli.screenshot_cmd,
         claude_bin: cli.claude_bin,
         mcp_config: cli.mcp_config,

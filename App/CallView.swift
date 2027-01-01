@@ -11,6 +11,7 @@ struct CallView: View {
     @State private var errorCode: DiagnosticErrorCode?
     @State private var dialing: Task<Void, Never>?
     @State private var draftText = ""
+    @FocusState private var draftFocused: Bool
     @State private var sendingText = false
     @State private var showingInjectedMemories = false
     @State private var showingCallAISelector = false
@@ -84,9 +85,15 @@ struct CallView: View {
                         }
                         Spacer()
                         Button(profileText("다시 보내기", "Retry", locale: locale)) {
-                            Task { _ = await runtime.retryFailedPCAgentUtterance() }
+                            Task {
+                                if await runtime.retryFailedPCAgentUtterance() {
+                                    AppHaptics.shared.replySent()
+                                } else {
+                                    AppHaptics.shared.replyFailed()
+                                }
+                            }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(TouchTargetButtonStyle(.bordered))
                         .controlSize(.small)
                         .accessibilityIdentifier("callRetryUtteranceButton")
                     }
@@ -113,6 +120,8 @@ struct CallView: View {
                                     .foregroundStyle(.secondary)
                                     .accessibilityHidden(true)
                             }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("callInjectedMemoriesButton")
@@ -193,7 +202,7 @@ struct CallView: View {
             errorCode = nil
             #if os(iOS)
             #if DEBUG
-            if CallAISelectorDemoMode.fromProcessArguments() == nil {
+            if CallAISelectorDemoMode.fromProcessArguments() == nil && CallTaskStatusController.demoState() == nil {
                 await runtime.requestNotificationPermissionIfNeeded()
             }
             #else
@@ -243,12 +252,12 @@ struct CallView: View {
                         Button("cellularContinueWithoutAirplane") {
                             Task { await runtime.continueScreenShareWithoutAirplaneMode() }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(TouchTargetButtonStyle(.bordered))
                         .accessibilityIdentifier("cellularBypassButton")
                         Button("cancel", role: .cancel) {
                             Task { await runtime.cancelCellularPreparation() }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(TouchTargetButtonStyle(.bordered))
                         .accessibilityIdentifier("cellularCancelButton")
                     }
                 case .openingControlLink:
@@ -261,7 +270,7 @@ struct CallView: View {
                     Button("cancel", role: .cancel) {
                         Task { await runtime.cancelCellularPreparation() }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(TouchTargetButtonStyle(.bordered))
                     .accessibilityIdentifier("cellularCancelButton")
                 case .controlLinkReadyWaitingInternet:
                     Label("cellularTurnOffAirplaneMode", systemImage: "checkmark.circle.fill")
@@ -274,7 +283,7 @@ struct CallView: View {
                     Button("cancel", role: .cancel) {
                         Task { await runtime.cancelCellularPreparation() }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(TouchTargetButtonStyle(.bordered))
                     .accessibilityIdentifier("cellularCancelButton")
                 case .controlLinkReady:
                     Label("cellularLinkReady", systemImage: "checkmark.circle.fill")
@@ -284,7 +293,7 @@ struct CallView: View {
                     Button("cancel", role: .cancel) {
                         Task { await runtime.cancelCellularPreparation() }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(TouchTargetButtonStyle(.bordered))
                     .accessibilityIdentifier("cellularCancelButton")
                 case .failed(let error):
                     Label(cellularErrorKey(error), systemImage: "exclamationmark.triangle.fill")
@@ -294,7 +303,7 @@ struct CallView: View {
                     Button("cellularDismiss") {
                         runtime.dismissCellularFailure()
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(TouchTargetButtonStyle(.bordered))
                     .accessibilityIdentifier("cellularDismissButton")
                 }
             }
@@ -366,6 +375,10 @@ struct CallView: View {
                     .font(.title3.weight(.semibold))
                     .accessibilityIdentifier("callStatus")
                 callAISelectorPill
+                if let taskCard = runtime.taskStatus.card {
+                    CallTaskCardView(card: taskCard, defaults: runtime.defaults)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 380)
+                }
                 if runtime.callAISelection.backend == .pcAgent &&
                     runtime.pcBridgeStatus == .unreachable &&
                     !runtime.hasSession && !runtime.connecting {
@@ -403,7 +416,7 @@ struct CallView: View {
                 if case .reconnecting = runtime.state, runtime.connectionID == nil,
                    !runtime.connecting, !runtime.isAutoReconnectActive {
                     Button("retry") { connect(resume: true) }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(TouchTargetButtonStyle(.bordered))
                         .accessibilityIdentifier("callResumeButton")
                         .disabled(!canInteract())
                 }
@@ -472,14 +485,21 @@ struct CallView: View {
                                     TextField(profileText("통화 중 글 입력", "Type a message in call", locale: locale), text: $draftText)
                                         .textFieldStyle(.roundedBorder)
                                         .multilineTextAlignment(.leading)
+                                        .focused($draftFocused)
                                         .accessibilityIdentifier("callTextInput")
+                                        .background {
+                                            Color.clear
+                                                .frame(minHeight: 44)
+                                                .contentShape(Rectangle())
+                                                .onTapGesture { draftFocused = true }
+                                        }
                                         .disabled(!interactive || sendingText)
                                     Button {
                                         submitText()
                                     } label: {
                                         Text(verbatim: profileText("보내기", "Send", locale: locale)).frame(maxWidth: .infinity)
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(TouchTargetButtonStyle(.bordered))
                                     .controlSize(.regular)
                                     .accessibilityIdentifier("callTextSendButton")
                                     .disabled(!interactive || sendingText || SkydiveChannelCodec.sanitizedTextInput(draftText) == nil)
@@ -489,10 +509,17 @@ struct CallView: View {
                                     TextField(profileText("통화 중 글 입력", "Type a message in call", locale: locale), text: $draftText)
                                         .textFieldStyle(.roundedBorder)
                                         .multilineTextAlignment(.leading)
+                                        .focused($draftFocused)
                                         .accessibilityIdentifier("callTextInput")
+                                        .background {
+                                            Color.clear
+                                                .frame(minHeight: 44)
+                                                .contentShape(Rectangle())
+                                                .onTapGesture { draftFocused = true }
+                                        }
                                         .disabled(!interactive || sendingText)
                                     Button(profileText("보내기", "Send", locale: locale)) { submitText() }
-                                        .buttonStyle(.bordered)
+                                        .buttonStyle(TouchTargetButtonStyle(.bordered))
                                         .controlSize(.regular)
                                         .accessibilityIdentifier("callTextSendButton")
                                         .disabled(!interactive || sendingText || SkydiveChannelCodec.sanitizedTextInput(draftText) == nil)
@@ -559,7 +586,7 @@ struct CallView: View {
             .padding(.vertical, 7)
             .background(Color(uiColor: .secondarySystemFill), in: Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TouchTargetButtonStyle(.plain))
         .disabled(!runtime.canConfigure || !canInteract())
         .accessibilityIdentifier("callAISelectorButton")
     }
@@ -591,7 +618,7 @@ struct CallView: View {
                 Text(verbatim: isKorean ? "ChatGPT로 전환" : "Switch to ChatGPT")
                     .font(.footnote.weight(.semibold))
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(TouchTargetButtonStyle(.bordered))
             .controlSize(.small)
             .accessibilityIdentifier("callInlineSwitchToChatGPTButton")
         }
@@ -621,7 +648,7 @@ struct CallView: View {
                         .accessibilityIdentifier("callSignInButton")
                 }
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(TouchTargetButtonStyle(.borderless))
             .disabled(!runtime.canConfigure || !canInteract())
             .accessibilityElement(children: .contain)
         }
@@ -725,6 +752,9 @@ struct CallView: View {
             defer { sendingText = false }
             if await runtime.sendText(text) {
                 draftText = ""
+                AppHaptics.shared.replySent()
+            } else {
+                AppHaptics.shared.replyFailed()
             }
         }
     }

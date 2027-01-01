@@ -7,12 +7,13 @@ use crate::control::goal::{
     ProxyActivityTokensResponse, ProxyGoalPayload, ProxyGoalResponse, fetch_proxy_activity_tokens,
     send_proxy_goal, validate_goal,
 };
+use crate::control::session::{CommandResult, DeviceHandle, DeviceRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Mutex, Notify};
 
@@ -42,6 +43,12 @@ pub enum GoalDaemonRequest {
     },
     Status,
     Stop,
+    Control(DeviceRequest),
+}
+
+#[derive(Serialize, Deserialize)]
+struct ControlReply {
+    result: CommandResult,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1171,7 +1178,11 @@ impl GoalDaemon {
         None
     }
 
-    pub async fn serve(self: Arc<Self>, sock_path: &Path) -> Result<(), String> {
+    pub async fn serve(
+        self: Arc<Self>,
+        sock_path: &Path,
+        device: Option<DeviceHandle>,
+    ) -> Result<(), String> {
         prepare_socket_path(sock_path).await?;
         let listener = UnixListener::bind(sock_path)
             .map_err(|e| format!("failed binding goal socket: {e}"))?;
@@ -1210,9 +1221,10 @@ impl GoalDaemon {
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
                         let daemon = self.clone();
+                        let device = device.clone();
                         let stop = stop_notify.clone();
                         tokio::spawn(async move {
-                            let _ = handle_client(stream, daemon, stop).await;
+                            let _ = handle_client(stream, daemon, device, stop).await;
                         });
                     }
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -1220,6 +1232,9 @@ impl GoalDaemon {
             }
         }
 
+        if let Some(device) = device {
+            device.close().await;
+        }
         self.shutdown().await;
         let _ = tokio::time::timeout(DAEMON_WAIT_TIMEOUT + Duration::from_secs(2), worker).await;
         #[cfg(unix)]
@@ -1270,6 +1285,7 @@ async fn prepare_socket_path(sock_path: &Path) -> Result<(), String> {
 async fn handle_client(
     stream: UnixStream,
     daemon: Arc<GoalDaemon>,
+    device: Option<DeviceHandle>,
     stop: Arc<Notify>,
 ) -> Result<(), std::io::Error> {
     let (read_half, mut write_half) = stream.into_split();
@@ -1279,6 +1295,33 @@ async fn handle_client(
         return Ok(());
     }
     let reply = match serde_json::from_str::<GoalDaemonRequest>(line.trim()) {
+        Ok(GoalDaemonRequest::Control(request)) => {
+            let Some(device) = device.filter(|_| request.proxy_addr == daemon.proxy_addr) else {
+                return send_line(&mut write_half, &GoalDaemonReply::err(None, "other_device"))
+                    .await;
+            };
+            let goal = request
+                .goal
+                .as_deref()
+                .and_then(|goal| validate_goal(goal, &[]).ok());
+            let show_goal = move || {
+                if let Some(goal) = goal {
+                    tokio::spawn(async move {
+                        daemon
+                            .enqueue_and_maybe_wait(DesiredAction::Set(goal), false)
+                            .await
+                    });
+                }
+            };
+            let mut gone = String::new();
+            return tokio::select! {
+                result = device.run(request, show_goal) => {
+                    let reply = ControlReply { result };
+                    send_line(&mut write_half, &reply).await
+                }
+                _ = reader.read_line(&mut gone) => Ok(()),
+            };
+        }
         Ok(GoalDaemonRequest::Set { goal, wait }) => match validate_goal(&goal, &[]) {
             Ok(clean) => {
                 daemon
@@ -1314,11 +1357,41 @@ async fn handle_client(
         }
         Err(_) => GoalDaemonReply::err(None, "invalid_request"),
     };
-    let mut encoded = serde_json::to_vec(&reply).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
+    send_line(&mut write_half, &reply).await
+}
+
+async fn send_line(
+    stream: &mut (impl AsyncWrite + Unpin),
+    reply: &impl Serialize,
+) -> Result<(), std::io::Error> {
+    let mut encoded = serde_json::to_vec(reply)?;
     encoded.push(b'\n');
-    let _ = write_half.write_all(&encoded).await;
-    let _ = write_half.flush().await;
-    Ok(())
+    stream.write_all(&encoded).await?;
+    stream.flush().await
+}
+
+pub async fn run_on_daemon(sock_path: &Path, request: DeviceRequest) -> Option<CommandResult> {
+    let mut stream = UnixStream::connect(sock_path).await.ok()?;
+    let lost = || {
+        Some(Err(json!({
+            "ok": false,
+            "error": "goal-daemon closed without a reply; read the screen before sending it again",
+            "delivery_uncertain": true,
+        })))
+    };
+    if send_line(&mut stream, &GoalDaemonRequest::Control(request))
+        .await
+        .is_err()
+    {
+        return lost();
+    }
+    let mut line = String::new();
+    match BufReader::new(stream).read_line(&mut line).await {
+        Ok(count) if count > 0 => serde_json::from_str::<ControlReply>(&line)
+            .ok()
+            .map(|reply| reply.result),
+        _ => lost(),
+    }
 }
 
 pub async fn send_goal_daemon_request(
@@ -1534,7 +1607,7 @@ mod tests {
         let serve_sock = sock_path.clone();
         let serve_daemon = daemon.clone();
         let serve_task = tokio::spawn(async move {
-            let _ = serve_daemon.serve(&serve_sock).await;
+            let _ = serve_daemon.serve(&serve_sock, None).await;
         });
         for _ in 0..40 {
             if sock_path.exists() {
@@ -1669,7 +1742,7 @@ mod tests {
         let serve_sock = sock_path.clone();
         let serve_daemon = daemon.clone();
         let serve_task = tokio::spawn(async move {
-            let _ = serve_daemon.serve(&serve_sock).await;
+            let _ = serve_daemon.serve(&serve_sock, None).await;
         });
         for _ in 0..40 {
             if sock_path.exists() {
@@ -1810,7 +1883,7 @@ mod tests {
         let serve_sock = sock_path.clone();
         let serve_daemon = daemon.clone();
         let serve_task = tokio::spawn(async move {
-            let _ = serve_daemon.serve(&serve_sock).await;
+            let _ = serve_daemon.serve(&serve_sock, None).await;
         });
         for _ in 0..40 {
             if sock_path.exists() {
@@ -1868,7 +1941,7 @@ mod tests {
             None,
             Duration::from_millis(50),
         );
-        let err = daemon.serve(&regular).await.unwrap_err();
+        let err = daemon.serve(&regular, None).await.unwrap_err();
         assert!(err.contains("non-socket"));
         assert_eq!(std::fs::read_to_string(&regular).unwrap(), "keep");
     }
@@ -1951,7 +2024,7 @@ mod tests {
         let serve_sock = sock_path.clone();
         let serve_daemon = daemon.clone();
         let serve_task = tokio::spawn(async move {
-            let _ = serve_daemon.serve(&serve_sock).await;
+            let _ = serve_daemon.serve(&serve_sock, None).await;
         });
         for _ in 0..40 {
             if sock_path.exists() {
@@ -2048,7 +2121,7 @@ mod tests {
         let serve_sock = sock_path.clone();
         let serve_daemon = daemon.clone();
         let serve_task = tokio::spawn(async move {
-            let _ = serve_daemon.serve(&serve_sock).await;
+            let _ = serve_daemon.serve(&serve_sock, None).await;
         });
         for _ in 0..40 {
             if sock_path.exists() {
@@ -2181,7 +2254,7 @@ mod tests {
         let serve_sock = sock_path.clone();
         let serve_daemon = daemon.clone();
         let serve_task = tokio::spawn(async move {
-            let _ = serve_daemon.serve(&serve_sock).await;
+            let _ = serve_daemon.serve(&serve_sock, None).await;
         });
         for _ in 0..40 {
             if sock_path.exists() {
@@ -2393,7 +2466,7 @@ mod tests {
         let serve_sock = sock_path.clone();
         let serve_daemon = daemon.clone();
         let serve_task = tokio::spawn(async move {
-            let _ = serve_daemon.serve(&serve_sock).await;
+            let _ = serve_daemon.serve(&serve_sock, None).await;
         });
         for _ in 0..40 {
             if sock_path.exists() {

@@ -290,6 +290,13 @@ final class MobileDeskAppDelegate: NSObject, UIApplicationDelegate {
         ActivityPushTokenObserver.shared.start { snapshot in
             await Self.syncActivityPushTokens(snapshot)
         }
+        #if canImport(NetworkExtension)
+        Task {
+            for await _ in TunnelVPNStatus.connections() {
+                ActivityPushTokenObserver.shared.pushCurrentIfAvailable(force: true)
+            }
+        }
+        #endif
         #endif
         return true
     }
@@ -321,6 +328,9 @@ struct MobileDesk: App {
         #if DEBUG
         if let demo = CallAISelectorDemoMode.fromProcessArguments() {
             runtime.applyModelSheetDemo(demo)
+            _selectedTab = State(initialValue: .call)
+        } else if let taskDemo = CallTaskStatusController.demoState() {
+            runtime.taskStatus.applyDemoCard(taskDemo)
             _selectedTab = State(initialValue: .call)
         } else {
             _selectedTab = State(initialValue: AutomationsDemoMode.current() == nil ? .chat : .automations)
@@ -765,11 +775,9 @@ private extension View {
     @ViewBuilder
     func observeVPNStatusForProxy() -> some View {
         #if canImport(NetworkExtension)
-        onReceive(NotificationCenter.default.publisher(for: .NEVPNStatusDidChange)) { notification in
-            guard let connection = notification.object as? NEVPNConnection,
-                  connection.status == .connected else { return }
-            Task {
-                _ = await TunnelProxyProvisioner.syncIfReady()
+        task {
+            for await _ in TunnelVPNStatus.connections() {
+                await TunnelProxyProvisioner.syncIfReady()
             }
         }
         #else

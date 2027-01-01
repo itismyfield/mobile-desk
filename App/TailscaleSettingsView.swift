@@ -13,6 +13,7 @@ struct TailscaleSettingsView: View {
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if canImport(NetworkExtension)
     @State private var manager: NETunnelProviderManager?
     @State private var vpnStatus: NEVPNStatus = .disconnected
@@ -390,14 +391,14 @@ struct TailscaleSettingsView: View {
     }
 
     private func savedTaildropFileRow(_ file: SavedTaildropFile) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 0) {
             Button {
                 previewFileURL = file.url
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: file.filename)
                         .foregroundStyle(.primary)
-                        .lineLimit(2)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                         .truncationMode(.middle)
                     Text(verbatim: savedTaildropFileDetail(file))
                         .font(.footnote)
@@ -406,7 +407,7 @@ struct TailscaleSettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TouchTargetButtonStyle(.plain))
             .accessibilityLabel(AppStrings.format(
                 "taildropOpenFileAccessibility",
                 defaultValue: "Open %@",
@@ -414,6 +415,8 @@ struct TailscaleSettingsView: View {
             ))
             ShareLink(item: file.url) {
                 Image(systemName: "square.and.arrow.up")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .accessibilityLabel(AppStrings.format(
@@ -425,6 +428,8 @@ struct TailscaleSettingsView: View {
                 fileToDelete = .saved(file)
             } label: {
                 Image(systemName: "trash")
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .disabled(taildropBusy)
@@ -441,7 +446,7 @@ struct TailscaleSettingsView: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: file.filename)
-                    .lineLimit(2)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     .truncationMode(.middle)
                 Text(verbatim: taildropFileDetail(file))
                     .font(.footnote)
@@ -452,6 +457,8 @@ struct TailscaleSettingsView: View {
                 fileToDelete = .staged(file)
             } label: {
                 Image(systemName: "trash")
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .disabled(taildropBusy)
@@ -586,7 +593,7 @@ struct TailscaleSettingsView: View {
             .padding(.vertical, enabled ? 4 : 0)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TouchTargetButtonStyle(.plain))
         .disabled(rowBusy)
         .accessibilityIdentifier("proxyMacPeerRow.\(peer.ip)")
     }
@@ -853,8 +860,10 @@ struct TailscaleSettingsView: View {
                 previewFileURL = nil
             }
             try inbox.delete(file)
+            AppHaptics.shared.replySent()
             await reloadSavedFiles()
         } catch {
+            AppHaptics.shared.replyFailed()
             taildropError = AppStrings.text(
                 "taildropDeleteFailed",
                 defaultValue: "Couldn’t delete the file. Try again."
@@ -879,8 +888,10 @@ struct TailscaleSettingsView: View {
         do {
             guard let manager else { throw ControlRouteError.tunnelUnavailable }
             taildrop = try await update(TunnelIPC(manager: manager, ports: { _ in nil }))
+            AppHaptics.shared.replySent()
         } catch {
             taildropError = failure
+            AppHaptics.shared.replyFailed()
         }
         #endif
     }
@@ -930,11 +941,13 @@ struct TailscaleSettingsView: View {
                     "\(peer.name) · 10분 안에 Mac에서 연결을 받을 수 있습니다."
                 )
             }
+            AppHaptics.shared.replySent()
         } catch {
             proxyError = t(
                 "Could not update Mac access. Check VPN status and try again.",
                 "Mac 허용 상태를 바꾸지 못했습니다. VPN 연결을 확인한 뒤 다시 누르세요."
             )
+            AppHaptics.shared.replyFailed()
         }
     }
 

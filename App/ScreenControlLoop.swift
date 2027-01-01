@@ -11,6 +11,7 @@ actor ScreenControlCallLoop {
         let teardown: @Sendable () -> Void
         let onTurn: (@Sendable (Int, Int, Int, Int, String) async -> Void)?
         let onFinish: (@Sendable (String, Int, Int) async -> Void)?
+        let onAsk: (@Sendable (String) async -> Void)?
 
         init(
             capture: @escaping @Sendable (ContinuousClock.Instant?) async throws -> ScreenControlFrame,
@@ -20,7 +21,8 @@ actor ScreenControlCallLoop {
             hardStop: @escaping @Sendable () -> Void,
             teardown: @escaping @Sendable () -> Void,
             onTurn: (@Sendable (Int, Int, Int, Int, String) async -> Void)? = nil,
-            onFinish: (@Sendable (String, Int, Int) async -> Void)? = nil
+            onFinish: (@Sendable (String, Int, Int) async -> Void)? = nil,
+            onAsk: (@Sendable (String) async -> Void)? = nil
         ) {
             self.capture = capture
             self.dispatch = dispatch
@@ -30,6 +32,7 @@ actor ScreenControlCallLoop {
             self.teardown = teardown
             self.onTurn = onTurn
             self.onFinish = onFinish
+            self.onAsk = onAsk
         }
     }
 
@@ -200,6 +203,7 @@ actor ScreenControlCallLoop {
 
     private func ask(_ question: String, about prompt: String, after prior: Pending, completed: [ControlStep]) async {
         pending = Pending(dialogue: prior.dialogue + [.init(request: prompt, question: question)], completed: completed)
+        await hooks.onAsk?(question)
         await hooks.speak(question)
     }
 

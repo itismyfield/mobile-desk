@@ -570,24 +570,26 @@ extension CallRuntime {
                 : (liveActivityText ?? goalText ?? CallLocalization.text(
                     ko: "요청 대기 중", en: "Listening", defaults: defaults
                 ))
+            let urgency = reconnect.isStreamReconnecting ? .normal : taskStatus.liveActivityUrgency
             liveActivityReconnecting = reconnect.isStreamReconnecting
             if !liveActivity.isActive {
-                _ = liveActivity.start(goalText: goal, source: .voiceCall)
+                _ = liveActivity.start(goalText: goal, source: .voiceCall, urgency: urgency)
             } else {
-                liveActivity.update(goalText: goal, source: .voiceCall)
+                liveActivity.update(goalText: goal, source: .voiceCall, urgency: urgency)
             }
             return
         }
         if case .live = state, isScreenSharing, canControl {
             let initialGoal = liveActivityText ?? ControlLiveActivityFormatting.defaultGoalText
+            let urgency = taskStatus.liveActivityUrgency
             if !liveActivity.isActive {
                 liveActivityReconnecting = false
-                if let error = liveActivity.start(goalText: initialGoal), screenShareDetail == nil {
+                if let error = liveActivity.start(goalText: initialGoal, urgency: urgency), screenShareDetail == nil {
                     screenShareDetail = error
                 }
-            } else if liveActivityReconnecting {
+            } else {
                 liveActivityReconnecting = false
-                liveActivity.update(goalText: initialGoal)
+                liveActivity.update(goalText: initialGoal, urgency: urgency)
             }
         } else if case .live = state, liveActivityReconnecting {
             liveActivityReconnecting = false
@@ -600,9 +602,9 @@ extension CallRuntime {
                 defaults: defaults ?? .standard
             )
             if liveActivity.isActive {
-                liveActivity.update(goalText: reconnectingText)
+                liveActivity.update(goalText: reconnectingText, urgency: .normal)
             } else {
-                _ = liveActivity.start(goalText: reconnectingText, source: .voiceCall)
+                _ = liveActivity.start(goalText: reconnectingText, source: .voiceCall, urgency: .normal)
             }
         } else if !hasSession && !isScreenSharing && !screenSharePending {
             liveActivityReconnecting = false
@@ -635,6 +637,7 @@ extension CallRuntime {
 
     func stopInkSpeech() {
         spokenInkText = nil
+        taskAnnouncementPlaybackDidFinish(finished: false)
         activeBridgeCall?.endSpeaking()
         #if os(iOS)
         inkSpeaker.stop()
@@ -718,9 +721,10 @@ extension CallRuntime {
         transientNoticeTask = nil
         goalText = normalized
         liveActivityText = normalized
+        taskStatus.beginTask(goal: normalized)
         #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
         if isScreenSharing, canControl {
-            liveActivity.update(goalText: normalized)
+            liveActivity.update(goalText: normalized, urgency: taskStatus.liveActivityUrgency)
         }
         #endif
     }

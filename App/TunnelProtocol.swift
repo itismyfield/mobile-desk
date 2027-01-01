@@ -17,6 +17,30 @@ enum TunnelVPNStatus {
         return true
         #endif
     }
+
+    #if os(iOS) && canImport(NetworkExtension)
+    static func connections() -> AsyncStream<Void> {
+        AsyncStream { continuation in
+            let task = Task {
+                var edge = TunnelConnectionEdge()
+                for await note in NotificationCenter.default.notifications(named: .NEVPNStatusDidChange) {
+                    guard let connection = note.object as? NEVPNConnection else { continue }
+                    if edge.becameConnected(connection.status == .connected) { continuation.yield() }
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+    #endif
+}
+
+struct TunnelConnectionEdge {
+    private var isConnected = false
+
+    mutating func becameConnected(_ now: Bool) -> Bool {
+        defer { isConnected = now }
+        return now && !isConnected
+    }
 }
 
 struct TunnelPorts: Codable, Sendable, Equatable {

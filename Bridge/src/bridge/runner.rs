@@ -140,13 +140,7 @@ impl ActiveProcess {
         if let Some(mcp_path) = &config.mcp_config {
             cmd.arg("--mcp-config").arg(mcp_path);
         }
-        if let Some(elements_cmd) = config
-            .elements_cmd
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-        {
-            cmd.env("MOBILE_CALL_BRIDGE_ELEMENTS_CMD", elements_cmd);
-        }
+        cmd.env("CONTROL_CTL_IN_CALL", "true");
         if let Some(screenshot_cmd) = config
             .screenshot_cmd
             .as_deref()
@@ -351,10 +345,6 @@ pub fn assemble_system_prompt(
         sections.push(format!("## Call Instruction Packet\n{packet}"));
     }
     let udid_hint = device_udid.unwrap_or("<udid>");
-    let elements_cmd = config
-        .elements_cmd
-        .as_deref()
-        .filter(|s| !s.trim().is_empty());
     let mut phone_lines = vec![
         "## Phone Control Tools".to_owned(),
         format!(
@@ -381,26 +371,27 @@ pub fn assemble_system_prompt(
                 .to_owned(),
         );
     phone_lines.push(
-            "- Prefer `wait_for_text` or `wait_for_text_gone` (with optional `timeout_ms`) over `wait_for_stable` or fixed `wait` delays. Avoid `wait_for_stable` on Safari, web pages, or dynamic feeds because live DOM updates cause repeated ~1s screen reads; use `wait_for_text` for result-page text (not the query typed into the address bar) instead."
+            "- `batch` already waits until the screen changes and stops moving, both before a `tap_text` that follows another action and before it returns. Do not add `wait_for_stable` or a fixed `wait`. For content that loads later, use `wait_for_text` or `wait_for_text_gone` (with optional `timeout_ms`) on result-page text, not on the query typed into the address bar. `screen_settled: false` means the screen was still moving when it was read."
                 .to_owned(),
         );
     phone_lines.push(
-            "- Rely on the trailing `screen` (`elements` and optional `screenshot_path`) returned automatically by `batch`—and on wait timeout errors—instead of running a separate `elements`/`shot` step afterward."
+            "- Rely on the trailing `screen` returned automatically by `batch`, and with wait, label and uncertain-delivery errors, instead of running a separate `elements`/`shot` step afterward. A `screen` with `elements` is the whole screen. A `screen` with `changes_since` lists only what differs from the earlier screen with that `id`: `added`, `removed`, and `changed` (new values, with the old ones in `was`). Elements it does not list are unchanged, and no list at all means nothing changed. If you do not have the screen with that `id`, run `elements` or add `--full` to `batch` to get the whole screen."
                 .to_owned(),
         );
-    phone_lines.push(match elements_cmd {
-        Some(elements_cmd) => format!("- Inspect UI elements: `{elements_cmd} {udid_hint}`"),
-        None => format!(
-            "- Inspect UI elements: `{control} elements {udid_hint}`",
-            control = config.control_ctl
-        ),
-    });
+    phone_lines.push(format!(
+        "- Inspect the whole screen: `{control} elements {udid_hint}`",
+        control = config.control_ctl
+    ));
     phone_lines.push(format!(
         "- Open an iOS Settings screen directly with `{{\"op\":\"open_setting\",\"name\":\"wifi\"}}`. Supported names: {}. It only opens the screen; tap switches afterward. For any other Settings screen, `open` `{SETTINGS_BUNDLE}` and navigate. `open.url` rejects Settings URLs.",
         supported_setting_names()
     ));
     phone_lines.push(
-        "- On batch failure, never replay the first `executed` actions. If `delivery_uncertain` is true, re-read the screen before resuming from `executed` (zero-based `failed_index`). Skip the failed action if it already took effect. If you cannot tell, stop and ask.".to_owned(),
+        "- On batch failure, never replay the first `executed` actions. If `delivery_uncertain` is true, check the returned `screen` before resuming from `executed` (zero-based `failed_index`). Skip the failed action if it already took effect. If you cannot tell, stop and ask.".to_owned(),
+    );
+    phone_lines.push(
+        "- Add `--id <new unique value>` to each `batch`. If its output is lost, run the same command with the same `--id` once: you get the saved result (`repeated_id: true`) and nothing is tapped twice. Use a new value for every other batch."
+            .to_owned(),
     );
     phone_lines.push(
         "- Save learned app usage patterns via existing call memory rather than creating a new store."

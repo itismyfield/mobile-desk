@@ -114,6 +114,8 @@ targets:
       - path: App
         includes: ["*.lproj/Localizable.strings"]
       - path: App/SharedWidgetStore.swift
+      - path: App/AppHaptics.swift
+      - path: App/TouchTargetButtonStyle.swift
       - path: App/TunnelProtocol.swift
       - path: App/Bridge
     settings:

@@ -1,9 +1,8 @@
 use mobile_call_bridge::control::batch::{
     ADAPTIVE_POLL_INTERVALS_MS, APP_SWITCHER_END_HOLD_MS, ActionChannel, BatchAction, BatchError,
-    BatchInput, BatchSpec, COMMAND_USAGE, ControlDriver, MAX_HOLD_MS, MAX_WAIT_MS, ScreenElement,
-    ScreenSnapshot, TapTextCandidate, adaptive_poll_interval_ms, execute_batch,
-    execute_batch_with_options, is_retriable_presend_error, normalize_open_url,
-    parse_screen_output, parse_screen_output_for_display, parse_screenshot_output,
+    BatchInput, BatchSpec, COMMAND_USAGE, MAX_HOLD_MS, MAX_WAIT_MS, ScreenElement, ScreenSnapshot,
+    TapTextCandidate, adaptive_poll_interval_ms, execute_batch, execute_batch_with_options,
+    is_retriable_presend_error, normalize_open_url, parse_screen_output, parse_screenshot_output,
     resolve_tap_text,
 };
 use mobile_call_bridge::control::coords::{DisplayMetrics, parse_display_info};
@@ -13,17 +12,21 @@ use mobile_call_bridge::control::device::{
     split_command_line,
 };
 use mobile_call_bridge::control::hold_client::HoldSession;
-use mobile_desk_control::input::{Panel, Point};
+use mobile_desk_control::input::Panel;
 use mobile_desk_control::screen_text::{Element, Screen};
 use plist::Value;
 use serde_json::json;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[path = "support/phone.rs"]
+mod phone;
+use phone::{FakePhone, Op, Read, V, button, element, screen};
 
 fn display_plist(
     native_size: [u16; 2],
@@ -186,14 +189,14 @@ async fn open_setting_matches_the_shared_fixture() {
     };
     for screen in screens {
         let url = screen["url"].as_str().unwrap();
-        let mut driver = MockDriver::new(display.clone());
+        let mut driver = FakePhone::unreadable(display.clone());
         let actions = batch(json!({"op": "open_setting", "name": screen["name"]}));
         assert_eq!(execute_batch(&mut driver, &actions).await.unwrap(), 1);
         assert_eq!(
-            driver.ops,
+            driver.state().ops,
             [
-                MockOp::Open(receiver.to_owned(), Some(url.to_owned())),
-                MockOp::RefreshDisplay,
+                Op::Open(receiver.to_owned(), Some(url.to_owned())),
+                Op::RefreshDisplay,
             ]
         );
         let input = build_launch_url_input(receiver, url).unwrap();
@@ -202,7 +205,7 @@ async fn open_setting_matches_the_shared_fixture() {
         assert!(build_launch_url_input("com.example.Other", url).is_err());
     }
     for name in fixture["rejected_names"].as_array().unwrap() {
-        let mut driver = MockDriver::new(display.clone());
+        let mut driver = FakePhone::unreadable(display.clone());
         let actions = batch(json!({"op": "open_setting", "name": name}));
         let message = execute_batch(&mut driver, &actions)
             .await
@@ -214,13 +217,13 @@ async fn open_setting_matches_the_shared_fixture() {
                 "{message}"
             );
         }
-        assert!(driver.ops.is_empty());
+        assert!(driver.state().ops.is_empty());
     }
     for url in fixture["rejected_urls"].as_array().unwrap() {
-        let mut driver = MockDriver::new(display.clone());
+        let mut driver = FakePhone::unreadable(display.clone());
         let actions = batch(json!({"op": "open", "bundle_id": receiver, "url": url}));
         assert!(execute_batch(&mut driver, &actions).await.is_err());
-        assert!(driver.ops.is_empty());
+        assert!(driver.state().ops.is_empty());
     }
     assert!(
         serde_json::from_value::<BatchInput>(
@@ -230,87 +233,12 @@ async fn open_setting_matches_the_shared_fixture() {
     );
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum MockOp {
-    Open(String, Option<String>),
-    RefreshDisplay,
-    Touch(Point, bool),
-    Key(u8, bool),
-    Pasteboard(String),
-    Sleep(u64),
-}
-
-struct MockDriver {
-    display: DisplayMetrics,
-    post_open_display: Option<DisplayMetrics>,
-    fail_on_touch_index: Option<usize>,
-    touch_count: usize,
-    ops: Vec<MockOp>,
-}
-
-impl MockDriver {
-    fn new(display: DisplayMetrics) -> Self {
-        Self {
-            display,
-            post_open_display: None,
-            fail_on_touch_index: None,
-            touch_count: 0,
-            ops: Vec::new(),
-        }
-    }
-}
-
-impl ControlDriver for MockDriver {
-    fn display(&self) -> &DisplayMetrics {
-        &self.display
-    }
-
-    async fn refresh_display(&mut self) -> Result<(), BatchError> {
-        self.ops.push(MockOp::RefreshDisplay);
-        if let Some(next) = self.post_open_display.take() {
-            self.display = next;
-        }
-        Ok(())
-    }
-
-    async fn open_app(&mut self, bundle_id: &str, url: Option<&str>) -> Result<(), BatchError> {
-        self.ops
-            .push(MockOp::Open(bundle_id.to_owned(), url.map(str::to_owned)));
-        Ok(())
-    }
-
-    async fn touch_contact(&mut self, point: Point, down: bool) -> Result<(), BatchError> {
-        let idx = self.touch_count;
-        self.touch_count += 1;
-        if self.fail_on_touch_index == Some(idx) {
-            return Err(BatchError::Driver("simulated mid-swipe error".into()));
-        }
-        self.ops.push(MockOp::Touch(point, down));
-        Ok(())
-    }
-
-    async fn key_event(&mut self, usage: u8, down: bool) -> Result<(), BatchError> {
-        self.ops.push(MockOp::Key(usage, down));
-        Ok(())
-    }
-
-    async fn set_pasteboard(&mut self, text: &str) -> Result<(), BatchError> {
-        self.ops.push(MockOp::Pasteboard(text.to_owned()));
-        Ok(())
-    }
-
-    async fn sleep_ms(&mut self, ms: u64) -> Result<(), BatchError> {
-        self.ops.push(MockOp::Sleep(ms));
-        Ok(())
-    }
-}
-
 #[tokio::test]
 async fn single_session_batch_executes_all_actions_and_refreshes_orientation_after_open() {
     let portrait = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
     let landscape = parse_display_info(&display_plist([1206, 2622], "rot0", "rot90", 3.0)).unwrap();
-    let mut driver = MockDriver::new(portrait);
-    driver.post_open_display = Some(landscape.clone());
+    let mut driver = FakePhone::unreadable(portrait);
+    driver.state().next_display = Some(landscape.clone());
 
     let batch_json = json!({
         "actions": [
@@ -329,29 +257,39 @@ async fn single_session_batch_executes_all_actions_and_refreshes_orientation_aft
     assert_eq!(executed, 7);
 
     assert_eq!(
-        driver.ops[0],
-        MockOp::Open(
+        driver.state().ops[0],
+        Op::Open(
             "com.apple.mobilesafari".into(),
             Some("https://example.org".into())
         )
     );
-    assert_eq!(driver.ops[1], MockOp::RefreshDisplay);
+    assert_eq!(driver.state().ops[1], Op::RefreshDisplay);
     let expected_tap = landscape.map_display_point(874.0, 201.0).unwrap();
-    assert_eq!(driver.ops[2], MockOp::Touch(expected_tap, true));
-    assert_eq!(driver.ops[3], MockOp::Sleep(MAX_HOLD_MS));
-    assert_eq!(driver.ops[4], MockOp::Touch(expected_tap, false));
-    assert!(driver.ops.contains(&MockOp::Pasteboard("Hi 안녕".into())));
-    assert!(driver.ops.contains(&MockOp::Pasteboard("테스트".into())));
-    assert!(driver.ops.contains(&MockOp::Key(COMMAND_USAGE, true)));
-    assert!(driver.ops.contains(&MockOp::Key(0x19, true)));
-    assert!(driver.ops.contains(&MockOp::Key(0x28, true)));
-    assert_eq!(driver.ops.last(), Some(&MockOp::Sleep(MAX_WAIT_MS)));
+    assert_eq!(driver.state().ops[2], Op::Touch(expected_tap, true));
+    assert_eq!(driver.state().ops[3], Op::Sleep(MAX_HOLD_MS));
+    assert_eq!(driver.state().ops[4], Op::Touch(expected_tap, false));
+    assert!(
+        driver
+            .state()
+            .ops
+            .contains(&Op::Pasteboard("Hi 안녕".into()))
+    );
+    assert!(
+        driver
+            .state()
+            .ops
+            .contains(&Op::Pasteboard("테스트".into()))
+    );
+    assert!(driver.state().ops.contains(&Op::Key(COMMAND_USAGE, true)));
+    assert!(driver.state().ops.contains(&Op::Key(0x19, true)));
+    assert!(driver.state().ops.contains(&Op::Key(0x28, true)));
+    assert_eq!(driver.state().ops.last(), Some(&Op::Sleep(MAX_WAIT_MS)));
 }
 
 #[tokio::test]
 async fn upfront_validation_prevents_partial_execution_and_mid_swipe_error_releases_touch() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
-    let mut driver = MockDriver::new(display.clone());
+    let mut driver = FakePhone::unreadable(display.clone());
     let bad_batch = vec![
         BatchAction::Tap {
             x: 100.0,
@@ -364,10 +302,10 @@ async fn upfront_validation_prevents_partial_execution_and_mid_swipe_error_relea
         },
     ];
     assert!(execute_batch(&mut driver, &bad_batch).await.is_err());
-    assert!(driver.ops.is_empty());
+    assert!(driver.state().ops.is_empty());
 
-    let mut failing_driver = MockDriver::new(display);
-    failing_driver.fail_on_touch_index = Some(2);
+    let mut failing_driver = FakePhone::unreadable(display);
+    failing_driver.state().fail_touch_at = Some(2);
     let swipe = vec![
         BatchAction::Home {},
         BatchAction::Swipe {
@@ -386,12 +324,12 @@ async fn upfront_validation_prevents_partial_execution_and_mid_swipe_error_relea
         error.failure_payload(),
         json!({
             "ok": false, "executed": 1, "failed_index": 1, "delivery_uncertain": true,
-            "error": "device driver error: simulated mid-swipe error"
+            "error": "device driver error: device socket io failed"
         })
     );
     assert!(matches!(
-        failing_driver.ops.last(),
-        Some(MockOp::Touch(_, false))
+        failing_driver.state().ops.last(),
+        Some(Op::Touch(_, false))
     ));
 }
 
@@ -437,7 +375,7 @@ fn touch_surface_selection_matches_unique_id_or_falls_back_to_main() {
 #[tokio::test]
 async fn batch_handles_special_keys_including_app_switcher_end_hold() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
-    let mut driver = MockDriver::new(display);
+    let mut driver = FakePhone::unreadable(display);
     let actions = vec![
         BatchAction::Key {
             name: "home".into(),
@@ -450,12 +388,15 @@ async fn batch_handles_special_keys_including_app_switcher_end_hold() {
         },
     ];
     assert_eq!(execute_batch(&mut driver, &actions).await.unwrap(), 3);
-    assert!(driver.ops.contains(&MockOp::Key(COMMAND_USAGE, true)));
-    assert!(driver.ops.contains(&MockOp::Key(0x0b, true)));
-    assert!(driver.ops.contains(&MockOp::Key(0x04, true)));
-    let len = driver.ops.len();
-    assert_eq!(driver.ops[len - 2], MockOp::Sleep(APP_SWITCHER_END_HOLD_MS));
-    assert!(matches!(driver.ops[len - 1], MockOp::Touch(_, false)));
+    assert!(driver.state().ops.contains(&Op::Key(COMMAND_USAGE, true)));
+    assert!(driver.state().ops.contains(&Op::Key(0x0b, true)));
+    assert!(driver.state().ops.contains(&Op::Key(0x04, true)));
+    let len = driver.state().ops.len();
+    assert_eq!(
+        driver.state().ops[len - 2],
+        Op::Sleep(APP_SWITCHER_END_HOLD_MS)
+    );
+    assert!(matches!(driver.state().ops[len - 1], Op::Touch(_, false)));
 
     assert!(execute_batch(&mut driver, &[]).await.is_err());
     assert!(
@@ -524,7 +465,7 @@ fn parse_ios27_point_scale_and_preferred_ui_scale() {
 #[tokio::test]
 async fn long_press_honors_duration_above_five_seconds() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
-    let mut driver = MockDriver::new(display.clone());
+    let mut driver = FakePhone::unreadable(display.clone());
     let actions = vec![BatchAction::LongPress {
         x: 150.0,
         y: 250.0,
@@ -535,11 +476,11 @@ async fn long_press_honors_duration_above_five_seconds() {
     assert_eq!(executed, 1);
     let expected_pt = display.map_display_point(150.0, 250.0).unwrap();
     assert_eq!(
-        driver.ops,
+        driver.state().ops,
         vec![
-            MockOp::Touch(expected_pt, true),
-            MockOp::Sleep(10_000),
-            MockOp::Touch(expected_pt, false),
+            Op::Touch(expected_pt, true),
+            Op::Sleep(10_000),
+            Op::Touch(expected_pt, false),
         ]
     );
 }
@@ -613,88 +554,7 @@ fn screen_with_labels(labels: &[&str], screenshot_path: Option<&str>) -> ScreenS
             })
             .collect(),
         screenshot_path: screenshot_path.map(str::to_owned),
-    }
-}
-
-struct ScreenMockDriver {
-    display: DisplayMetrics,
-    screens: VecDeque<ScreenSnapshot>,
-    fallback_screen: ScreenSnapshot,
-    screenshot_on_request: Option<String>,
-    screen_reads: usize,
-    screenshot_reads: usize,
-    sleeps: Vec<u64>,
-    taps: usize,
-    tapped_points: Vec<Point>,
-}
-
-impl ScreenMockDriver {
-    fn new(display: DisplayMetrics, screens: Vec<ScreenSnapshot>) -> Self {
-        let fallback_screen = screens.last().cloned().unwrap_or_default();
-        Self {
-            display,
-            screens: VecDeque::from(screens),
-            fallback_screen,
-            screenshot_on_request: None,
-            screen_reads: 0,
-            screenshot_reads: 0,
-            sleeps: Vec::new(),
-            taps: 0,
-            tapped_points: Vec::new(),
-        }
-    }
-}
-
-impl ControlDriver for ScreenMockDriver {
-    fn display(&self) -> &DisplayMetrics {
-        &self.display
-    }
-
-    async fn open_app(&mut self, _bundle_id: &str, _url: Option<&str>) -> Result<(), BatchError> {
-        Ok(())
-    }
-
-    async fn touch_contact(&mut self, point: Point, down: bool) -> Result<(), BatchError> {
-        if down {
-            self.taps += 1;
-            self.tapped_points.push(point);
-        }
-        Ok(())
-    }
-
-    async fn key_event(&mut self, _usage: u8, _down: bool) -> Result<(), BatchError> {
-        Ok(())
-    }
-
-    async fn set_pasteboard(&mut self, _text: &str) -> Result<(), BatchError> {
-        Ok(())
-    }
-
-    async fn sleep_ms(&mut self, ms: u64) -> Result<(), BatchError> {
-        self.sleeps.push(ms);
-        Ok(())
-    }
-
-    fn has_screen_reader(&self) -> bool {
-        true
-    }
-
-    async fn read_screen(
-        &mut self,
-        include_screenshot: bool,
-    ) -> Result<ScreenSnapshot, BatchError> {
-        self.screen_reads += 1;
-        let mut snap = self
-            .screens
-            .pop_front()
-            .unwrap_or_else(|| self.fallback_screen.clone());
-        if include_screenshot {
-            self.screenshot_reads += 1;
-            if snap.screenshot_path.is_none() {
-                snap.screenshot_path = self.screenshot_on_request.clone();
-            }
-        }
-        Ok(snap)
+        ..Default::default()
     }
 }
 
@@ -706,7 +566,7 @@ async fn wait_for_text_uses_adaptive_backoff_and_succeeds_immediately_when_found
     assert_eq!(adaptive_poll_interval_ms(4), 1_000);
     assert_eq!(adaptive_poll_interval_ms(9), 1_000);
 
-    let mut immediate_driver = ScreenMockDriver::new(
+    let mut immediate_driver = FakePhone::showing(
         display.clone(),
         vec![screen_with_labels(&["홈", "Search Results"], None)],
     );
@@ -721,8 +581,8 @@ async fn wait_for_text_uses_adaptive_backoff_and_succeeds_immediately_when_found
             .await
             .unwrap();
     assert_eq!(immediate_out.executed, 1);
-    assert!(immediate_driver.sleeps.is_empty());
-    assert_eq!(immediate_driver.screen_reads, 1);
+    assert!(immediate_driver.state().sleeps().is_empty());
+    assert_eq!(immediate_driver.state().screen_reads, 1);
     assert!(
         immediate_out
             .screen
@@ -731,7 +591,7 @@ async fn wait_for_text_uses_adaptive_backoff_and_succeeds_immediately_when_found
             .contains_text("search", false)
     );
 
-    let mut backoff_driver = ScreenMockDriver::new(
+    let mut backoff_driver = FakePhone::showing(
         display,
         vec![
             screen_with_labels(&["로딩 중"], None),
@@ -756,10 +616,10 @@ async fn wait_for_text_uses_adaptive_backoff_and_succeeds_immediately_when_found
         .await
         .unwrap();
     assert_eq!(
-        backoff_driver.sleeps,
+        backoff_driver.state().sleeps(),
         vec![150, 250, 400, 650, 1_000, 1_000]
     );
-    assert_eq!(backoff_driver.screen_reads, 7);
+    assert_eq!(backoff_driver.state().screen_reads, 7);
     assert!(out.screen.unwrap().contains_text("완료", true));
 }
 
@@ -767,7 +627,7 @@ async fn wait_for_text_uses_adaptive_backoff_and_succeeds_immediately_when_found
 async fn wait_for_text_gone_and_wait_for_stable_poll_adaptively() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
 
-    let mut gone_driver = ScreenMockDriver::new(
+    let mut gone_driver = FakePhone::showing(
         display.clone(),
         vec![
             screen_with_labels(&["로딩 중", "취소"], None),
@@ -787,10 +647,10 @@ async fn wait_for_text_gone_and_wait_for_stable_poll_adaptively() {
     let gone_out = execute_batch_with_options(&mut gone_driver, &gone_spec)
         .await
         .unwrap();
-    assert_eq!(gone_driver.sleeps, vec![150, 250]);
+    assert_eq!(gone_driver.state().sleeps(), vec![150, 250]);
     assert!(gone_out.screen.unwrap().contains_text("결과 목록", false));
 
-    let mut stable_driver = ScreenMockDriver::new(
+    let mut stable_driver = FakePhone::showing(
         display,
         vec![
             screen_with_labels(&["스플래시"], None),
@@ -808,8 +668,8 @@ async fn wait_for_text_gone_and_wait_for_stable_poll_adaptively() {
     let stable_out = execute_batch_with_options(&mut stable_driver, &stable_spec.into_spec())
         .await
         .unwrap();
-    assert_eq!(stable_driver.sleeps, vec![150, 250, 400]);
-    assert_eq!(stable_driver.screen_reads, 4);
+    assert_eq!(stable_driver.state().sleeps(), vec![150, 250, 400]);
+    assert_eq!(stable_driver.state().screen_reads, 4);
     assert!(stable_out.screen.unwrap().contains_text("메인 화면", true));
 }
 
@@ -817,11 +677,11 @@ async fn wait_for_text_gone_and_wait_for_stable_poll_adaptively() {
 async fn wait_timeouts_report_missing_or_present_text_and_current_screen() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
 
-    let mut missing_driver = ScreenMockDriver::new(
+    let mut missing_driver = FakePhone::showing(
         display.clone(),
         vec![screen_with_labels(&["홈", "계산기"], None)],
     );
-    missing_driver.screenshot_on_request = Some("/tmp/timeout-shot.png".into());
+    missing_driver.state().screenshot_path = Some("/tmp/timeout-shot.png".into());
     let spec: BatchInput = serde_json::from_value(json!({
         "actions": [
             { "op": "tap", "x": 100.0, "y": 100.0 },
@@ -846,10 +706,13 @@ async fn wait_timeouts_report_missing_or_present_text_and_current_screen() {
         info.screen.screenshot_path.as_deref(),
         Some("/tmp/timeout-shot.png")
     );
-    assert_eq!(missing_driver.sleeps, vec![150, 150, 250, 400, 50]);
-    assert_eq!(missing_driver.screenshot_reads, 1);
+    assert_eq!(
+        missing_driver.state().sleeps(),
+        vec![150, 150, 250, 400, 50]
+    );
+    assert_eq!(missing_driver.state().screenshot_reads, 1);
 
-    let mut still_driver = ScreenMockDriver::new(
+    let mut still_driver = FakePhone::showing(
         display.clone(),
         vec![screen_with_labels(&["로딩 중"], None)],
     );
@@ -874,7 +737,7 @@ async fn wait_timeouts_report_missing_or_present_text_and_current_screen() {
     assert_eq!(gone_info.still_present_text.as_deref(), Some("로딩 중"));
     assert!(gone_info.screen.contains_text("로딩 중", true));
 
-    let mut unstable_driver = ScreenMockDriver::new(
+    let mut unstable_driver = FakePhone::showing(
         display,
         vec![
             screen_with_labels(&["frame-1"], None),
@@ -907,14 +770,14 @@ async fn wait_timeouts_report_missing_or_present_text_and_current_screen() {
 async fn batch_attaches_trailing_screen_by_default_and_respects_opt_out() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
 
-    let mut driver = ScreenMockDriver::new(
+    let mut driver = FakePhone::showing(
         display.clone(),
         vec![
             screen_with_labels(&["검색"], None),
             screen_with_labels(&["부산 날씨", "18도"], None),
         ],
     );
-    driver.screenshot_on_request = Some("/tmp/final-shot.png".into());
+    driver.state().screenshot_path = Some("/tmp/final-shot.png".into());
     let input: BatchInput = serde_json::from_value(json!({
         "actions": [
             { "op": "wait_for_text", "text": "검색" },
@@ -927,7 +790,7 @@ async fn batch_attaches_trailing_screen_by_default_and_respects_opt_out() {
         .await
         .unwrap();
     assert_eq!(outcome.executed, 2);
-    assert_eq!(driver.screen_reads, 2);
+    assert_eq!(driver.state().screen_reads, 4);
     let final_screen = outcome.screen.expect("trailing screen should be attached");
     assert!(final_screen.contains_text("부산 날씨", false));
     assert_eq!(
@@ -935,7 +798,7 @@ async fn batch_attaches_trailing_screen_by_default_and_respects_opt_out() {
         Some("/tmp/final-shot.png")
     );
 
-    let mut opt_out_driver = ScreenMockDriver::new(
+    let mut opt_out_driver = FakePhone::showing(
         display.clone(),
         vec![screen_with_labels(&["should-not-read"], None)],
     );
@@ -949,9 +812,9 @@ async fn batch_attaches_trailing_screen_by_default_and_respects_opt_out() {
         .unwrap();
     assert_eq!(opt_out.executed, 1);
     assert_eq!(opt_out.screen, None);
-    assert_eq!(opt_out_driver.screen_reads, 0);
+    assert_eq!(opt_out_driver.state().screen_reads, 0);
 
-    let mut no_reader = MockDriver::new(display);
+    let mut no_reader = FakePhone::unreadable(display);
     let err = execute_batch_with_options(
         &mut no_reader,
         &BatchSpec {
@@ -984,9 +847,7 @@ fn screen_output_and_command_line_parsing_handle_json_and_text() {
     assert!(obj_snap.contains_text("1833", true));
     assert_eq!(obj_snap.screenshot_path.as_deref(), Some("/tmp/s.png"));
 
-    let text_snap = parse_screen_output("서울 날씨\n흐림 15도\n").unwrap();
-    assert_eq!(text_snap.elements.len(), 2);
-    assert!(text_snap.contains_text("서울", false));
+    assert!(parse_screen_output("서울 날씨\n").is_err());
 
     assert_eq!(
         parse_screenshot_output(r#"{"screenshot_path":"/tmp/a.png"}"#).as_deref(),
@@ -1008,91 +869,11 @@ fn screen_output_and_command_line_parsing_handle_json_and_text() {
     assert!(split_command_line("unterminated 'quote").is_err());
 }
 
-enum ScriptedRead {
-    Ok(ScreenSnapshot),
-    Err(String),
-    Hang(Duration),
-}
-
-struct ScriptedScreenDriver {
-    display: DisplayMetrics,
-    reads: VecDeque<ScriptedRead>,
-    fallback_err: Option<String>,
-    taps: usize,
-    sleeps: Vec<u64>,
-}
-
-impl ScriptedScreenDriver {
-    fn new(display: DisplayMetrics, reads: Vec<ScriptedRead>) -> Self {
-        Self {
-            display,
-            reads: VecDeque::from(reads),
-            fallback_err: None,
-            taps: 0,
-            sleeps: Vec::new(),
-        }
-    }
-}
-
-impl ControlDriver for ScriptedScreenDriver {
-    fn display(&self) -> &DisplayMetrics {
-        &self.display
-    }
-
-    async fn open_app(&mut self, _bundle_id: &str, _url: Option<&str>) -> Result<(), BatchError> {
-        Ok(())
-    }
-
-    async fn touch_contact(&mut self, _point: Point, down: bool) -> Result<(), BatchError> {
-        if down {
-            self.taps += 1;
-        }
-        Ok(())
-    }
-
-    async fn key_event(&mut self, _usage: u8, _down: bool) -> Result<(), BatchError> {
-        Ok(())
-    }
-
-    async fn set_pasteboard(&mut self, _text: &str) -> Result<(), BatchError> {
-        Ok(())
-    }
-
-    async fn sleep_ms(&mut self, ms: u64) -> Result<(), BatchError> {
-        self.sleeps.push(ms);
-        Ok(())
-    }
-
-    fn has_screen_reader(&self) -> bool {
-        true
-    }
-
-    async fn read_screen(
-        &mut self,
-        _include_screenshot: bool,
-    ) -> Result<ScreenSnapshot, BatchError> {
-        match self.reads.pop_front() {
-            Some(ScriptedRead::Ok(snap)) => Ok(snap),
-            Some(ScriptedRead::Err(msg)) => Err(BatchError::Driver(msg)),
-            Some(ScriptedRead::Hang(dur)) => {
-                tokio::time::sleep(dur).await;
-                Ok(ScreenSnapshot::default())
-            }
-            None => match &self.fallback_err {
-                Some(msg) => Err(BatchError::Driver(msg.clone())),
-                None => Ok(ScreenSnapshot::default()),
-            },
-        }
-    }
-}
-
 #[tokio::test]
 async fn trailing_screen_failure_keeps_batch_ok_and_attaches_screen_error() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
-    let mut driver = ScriptedScreenDriver::new(
-        display,
-        vec![ScriptedRead::Err("elements tool crashed".into())],
-    );
+    let mut driver = FakePhone::reading(display, Vec::new());
+    driver.state().read_error = Some("elements tool crashed");
     let spec = BatchSpec {
         actions: vec![BatchAction::Tap {
             x: 100.0,
@@ -1107,7 +888,7 @@ async fn trailing_screen_failure_keeps_batch_ok_and_attaches_screen_error() {
         .await
         .expect("trailing screen failure must not fail a succeeded batch");
     assert_eq!(outcome.executed, 1);
-    assert_eq!(driver.taps, 1);
+    assert_eq!(driver.state().taps(), 1);
     assert_eq!(outcome.screen, None);
     assert!(
         outcome
@@ -1120,7 +901,7 @@ async fn trailing_screen_failure_keeps_batch_ok_and_attaches_screen_error() {
 #[tokio::test]
 async fn wait_for_text_honors_long_timeout_verbatim_and_allows_long_wait_text() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
-    let mut slow_driver = ScreenMockDriver::new(
+    let mut slow_driver = FakePhone::showing(
         display.clone(),
         vec![screen_with_labels(&["로딩 중"], None)],
     );
@@ -1149,7 +930,7 @@ async fn wait_for_text_honors_long_timeout_verbatim_and_allows_long_wait_text() 
 
     let long_text = "가".repeat(600);
     assert!(long_text.len() > 1024);
-    let mut long_driver = ScreenMockDriver::new(
+    let mut long_driver = FakePhone::showing(
         display,
         vec![screen_with_labels(&[long_text.as_str()], None)],
     );
@@ -1190,7 +971,7 @@ async fn wait_for_preflight_rejects_before_step_zero_when_screen_reader_missing(
         },
     ];
     for wait_action in cases {
-        let mut driver = MockDriver::new(display.clone());
+        let mut driver = FakePhone::unreadable(display.clone());
         let err = execute_batch_with_options(
             &mut driver,
             &BatchSpec {
@@ -1211,7 +992,7 @@ async fn wait_for_preflight_rejects_before_step_zero_when_screen_reader_missing(
         .unwrap_err();
         assert!(matches!(err, BatchError::InvalidAction(_)));
         assert!(
-            driver.ops.is_empty(),
+            driver.state().ops.is_empty(),
             "step 0 tap must not run when wait_for_* lacks screen reader"
         );
     }
@@ -1221,12 +1002,12 @@ async fn wait_for_preflight_rejects_before_step_zero_when_screen_reader_missing(
 async fn wait_retries_transient_screen_errors_and_enforces_timeout_on_hung_reader() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
 
-    let mut recovering = ScriptedScreenDriver::new(
+    let mut recovering = FakePhone::reading(
         display.clone(),
         vec![
-            ScriptedRead::Err("transient 1".into()),
-            ScriptedRead::Err("transient 2".into()),
-            ScriptedRead::Ok(screen_with_labels(&["성공 화면"], None)),
+            Read::Fail("transient 1"),
+            Read::Fail("transient 2"),
+            Read::Screen(screen_with_labels(&["성공 화면"], None)),
         ],
     );
     let ok = execute_batch_with_options(
@@ -1245,13 +1026,13 @@ async fn wait_retries_transient_screen_errors_and_enforces_timeout_on_hung_reade
     .expect("transient read errors before deadline should be retried");
     assert_eq!(ok.executed, 1);
     assert_eq!(ok.screen_error, None);
-    assert_eq!(recovering.sleeps, vec![150, 250]);
+    assert_eq!(recovering.state().sleeps(), vec![150, 250]);
 
-    let mut persistent_err = ScriptedScreenDriver::new(
+    let mut persistent_err = FakePhone::reading(
         display.clone(),
-        vec![ScriptedRead::Ok(screen_with_labels(&["이전 화면"], None))],
+        vec![Read::Screen(screen_with_labels(&["이전 화면"], None))],
     );
-    persistent_err.fallback_err = Some("usb glitch".into());
+    persistent_err.state().read_error = Some("usb glitch");
     let err = execute_batch_with_options(
         &mut persistent_err,
         &BatchSpec {
@@ -1278,11 +1059,11 @@ async fn wait_retries_transient_screen_errors_and_enforces_timeout_on_hung_reade
     );
     assert!(info.message.contains("usb glitch"));
 
-    let mut hanging = ScriptedScreenDriver::new(
+    let mut hanging = FakePhone::reading(
         display,
         vec![
-            ScriptedRead::Ok(screen_with_labels(&["로딩 중"], None)),
-            ScriptedRead::Hang(Duration::from_secs(10)),
+            Read::Screen(screen_with_labels(&["로딩 중"], None)),
+            Read::Hang(Duration::from_secs(10)),
         ],
     );
     let started = Instant::now();
@@ -1356,7 +1137,7 @@ async fn wait_retries_transient_screen_errors_and_enforces_timeout_on_hung_reade
 async fn tap_and_wait_for_text_coexist_with_trailing_screen() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
 
-    let mut driver = ScreenMockDriver::new(
+    let mut driver = FakePhone::showing(
         display,
         vec![
             screen_with_labels(&["로딩 중"], None),
@@ -1378,7 +1159,7 @@ async fn tap_and_wait_for_text_coexist_with_trailing_screen() {
         .await
         .unwrap();
     assert_eq!(first.executed, 2);
-    assert_eq!(driver.taps, 1);
+    assert_eq!(driver.state().taps(), 1);
     assert!(
         first
             .screen
@@ -1388,153 +1169,20 @@ async fn tap_and_wait_for_text_coexist_with_trailing_screen() {
     );
 }
 
-struct ReconnectMockDriver {
-    display: DisplayMetrics,
-    reconnect_display: Option<DisplayMetrics>,
-    reconnect_supported: bool,
-    screen: Option<ScreenSnapshot>,
-    prepare_outcomes: VecDeque<Result<(), BatchError>>,
-    reconnect_outcomes: VecDeque<Result<(), BatchError>>,
-    fail_touch_down: Option<String>,
-    fail_touch_up: Option<String>,
-    fail_open: Option<String>,
-    fail_key_down: Option<String>,
-    fail_pasteboard: Option<String>,
-    prepare_calls: Vec<ActionChannel>,
-    reconnect_calls: usize,
-    screen_reads: usize,
-    touch_down_calls: usize,
-    touch_up_calls: usize,
-    touch_points: Vec<Point>,
-    open_calls: usize,
-    key_down_calls: usize,
-    pasteboard_calls: usize,
-}
-
-impl ReconnectMockDriver {
-    fn new(display: DisplayMetrics) -> Self {
-        Self {
-            display,
-            reconnect_display: None,
-            reconnect_supported: true,
-            screen: None,
-            prepare_outcomes: VecDeque::new(),
-            reconnect_outcomes: VecDeque::new(),
-            fail_touch_down: None,
-            fail_touch_up: None,
-            fail_open: None,
-            fail_key_down: None,
-            fail_pasteboard: None,
-            prepare_calls: Vec::new(),
-            reconnect_calls: 0,
-            screen_reads: 0,
-            touch_down_calls: 0,
-            touch_up_calls: 0,
-            touch_points: Vec::new(),
-            open_calls: 0,
-            key_down_calls: 0,
-            pasteboard_calls: 0,
-        }
-    }
-}
-
-impl ControlDriver for ReconnectMockDriver {
-    fn display(&self) -> &DisplayMetrics {
-        &self.display
-    }
-
-    async fn prepare_channel(&mut self, channel: ActionChannel) -> Result<(), BatchError> {
-        self.prepare_calls.push(channel);
-        self.prepare_outcomes.pop_front().unwrap_or(Ok(()))
-    }
-
-    fn can_reconnect(&self) -> bool {
-        self.reconnect_supported
-    }
-
-    async fn reconnect(&mut self) -> Result<(), BatchError> {
-        self.reconnect_calls += 1;
-        let outcome = self.reconnect_outcomes.pop_front().unwrap_or(Ok(()));
-        if outcome.is_ok()
-            && let Some(next_display) = self.reconnect_display.take()
-        {
-            self.display = next_display;
-        }
-        outcome
-    }
-
-    async fn open_app(&mut self, _bundle_id: &str, _url: Option<&str>) -> Result<(), BatchError> {
-        self.open_calls += 1;
-        if let Some(msg) = &self.fail_open {
-            return Err(BatchError::Driver(msg.clone()));
-        }
-        Ok(())
-    }
-
-    async fn touch_contact(&mut self, point: Point, down: bool) -> Result<(), BatchError> {
-        if down {
-            self.touch_down_calls += 1;
-            self.touch_points.push(point);
-            if let Some(msg) = &self.fail_touch_down {
-                return Err(BatchError::Driver(msg.clone()));
-            }
-        } else {
-            self.touch_up_calls += 1;
-            if let Some(msg) = &self.fail_touch_up {
-                return Err(BatchError::Driver(msg.clone()));
-            }
-        }
-        Ok(())
-    }
-
-    async fn key_event(&mut self, _usage: u8, down: bool) -> Result<(), BatchError> {
-        if down {
-            self.key_down_calls += 1;
-            if let Some(msg) = &self.fail_key_down {
-                return Err(BatchError::Driver(msg.clone()));
-            }
-        }
-        Ok(())
-    }
-
-    async fn set_pasteboard(&mut self, _text: &str) -> Result<(), BatchError> {
-        self.pasteboard_calls += 1;
-        if let Some(msg) = &self.fail_pasteboard {
-            return Err(BatchError::Driver(msg.clone()));
-        }
-        Ok(())
-    }
-
-    async fn sleep_ms(&mut self, _ms: u64) -> Result<(), BatchError> {
-        Ok(())
-    }
-
-    fn has_screen_reader(&self) -> bool {
-        self.screen.is_some()
-    }
-
-    async fn read_screen(
-        &mut self,
-        _include_screenshot: bool,
-    ) -> Result<ScreenSnapshot, BatchError> {
-        self.screen_reads += 1;
-        self.screen
-            .clone()
-            .ok_or_else(|| BatchError::InvalidAction("screen reader unavailable".into()))
-    }
-}
-
 #[tokio::test]
 async fn presend_ensure_touch_failure_reconnects_once_and_executes_single_tap() {
     let portrait = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
     let landscape = parse_display_info(&display_plist([1206, 2622], "rot0", "rot90", 3.0)).unwrap();
 
-    let mut driver = ReconnectMockDriver::new(portrait);
-    driver.reconnect_display = Some(landscape.clone());
-    driver.prepare_outcomes.push_back(Err(BatchError::Driver(
-        "HID surface list failed: device socket io failed".into(),
-    )));
-    driver.prepare_outcomes.push_back(Ok(()));
+    let mut driver = FakePhone::unreadable(portrait);
+    driver.state().next_display = Some(landscape.clone());
+    driver
+        .state()
+        .prepare_errors
+        .push_back(Some(BatchError::Driver(
+            "HID surface list failed: device socket io failed".into(),
+        )));
+    driver.state().prepare_errors.push_back(None);
 
     let spec = BatchSpec {
         actions: vec![BatchAction::Tap {
@@ -1551,15 +1199,18 @@ async fn presend_ensure_touch_failure_reconnects_once_and_executes_single_tap() 
         .await
         .expect("pre-send HID setup failure should reconnect once and succeed");
     assert_eq!(outcome.executed, 1);
-    assert_eq!(driver.reconnect_calls, 1);
+    assert_eq!(driver.state().reconnects, 1);
     assert_eq!(
-        driver.prepare_calls,
+        driver.state().prepared,
         vec![ActionChannel::Touch, ActionChannel::Touch]
     );
-    assert_eq!(driver.touch_down_calls, 1);
-    assert_eq!(driver.touch_up_calls, 1);
+    assert_eq!(driver.state().taps(), 1);
+    assert!(matches!(
+        driver.state().ops.last(),
+        Some(Op::Touch(_, false))
+    ));
     assert_eq!(
-        driver.touch_points,
+        driver.state().tapped(),
         vec![landscape.map_normalized(0.25, 0.75).unwrap()]
     );
 }
@@ -1568,13 +1219,19 @@ async fn presend_ensure_touch_failure_reconnects_once_and_executes_single_tap() 
 async fn presend_double_failure_retries_at_most_once_without_false_delivery_uncertain() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
 
-    let mut driver = ReconnectMockDriver::new(display);
-    driver.prepare_outcomes.push_back(Err(BatchError::Driver(
-        "HID surface list failed: device socket io failed".into(),
-    )));
-    driver.prepare_outcomes.push_back(Err(BatchError::Driver(
-        "HID surface list failed: broken pipe".into(),
-    )));
+    let mut driver = FakePhone::unreadable(display);
+    driver
+        .state()
+        .prepare_errors
+        .push_back(Some(BatchError::Driver(
+            "HID surface list failed: device socket io failed".into(),
+        )));
+    driver
+        .state()
+        .prepare_errors
+        .push_back(Some(BatchError::Driver(
+            "HID surface list failed: broken pipe".into(),
+        )));
 
     let spec = BatchSpec {
         actions: vec![
@@ -1600,23 +1257,23 @@ async fn presend_double_failure_retries_at_most_once_without_false_delivery_unce
             "error": "device driver error: HID surface list failed: broken pipe"
         })
     );
-    assert_eq!(driver.reconnect_calls, 1);
-    assert_eq!(driver.prepare_calls.len(), 2);
-    assert_eq!(driver.touch_down_calls, 0);
+    assert_eq!(driver.state().reconnects, 1);
+    assert_eq!(driver.state().prepared.len(), 2);
+    assert_eq!(driver.state().taps(), 0);
 
     let recovered = execute_batch(&mut driver, &spec.actions[1..])
         .await
         .expect("retry after pre-send failure");
     assert_eq!(recovered, 1);
-    assert_eq!(driver.touch_down_calls, 1);
+    assert_eq!(driver.state().taps(), 1);
 }
 
 #[tokio::test]
 async fn postsend_tap_failure_never_retries_and_marks_delivery_uncertain() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
 
-    let mut driver_down = ReconnectMockDriver::new(display.clone());
-    driver_down.fail_touch_down = Some("touch report failed: device socket io failed".into());
+    let mut driver_down = FakePhone::unreadable(display.clone());
+    driver_down.state().fail_touch_at = Some(0);
     let down_spec = BatchSpec {
         actions: vec![BatchAction::Tap {
             x: 150.0,
@@ -1639,13 +1296,13 @@ async fn postsend_tap_failure_never_retries_and_marks_delivery_uncertain() {
             ..
         }
     ));
-    assert_eq!(driver_down.reconnect_calls, 0);
-    assert_eq!(driver_down.prepare_calls, vec![ActionChannel::Touch]);
-    assert_eq!(driver_down.touch_down_calls, 1);
-    assert_eq!(driver_down.touch_up_calls, 0);
+    assert_eq!(driver_down.state().reconnects, 0);
+    assert_eq!(driver_down.state().prepared, vec![ActionChannel::Touch]);
+    assert_eq!(driver_down.state().taps(), 1);
+    assert!(matches!(driver_down.state().ops[..], [Op::Touch(_, true)]));
 
-    let mut driver_up = ReconnectMockDriver::new(display);
-    driver_up.fail_touch_up = Some("touch report failed: broken pipe".into());
+    let mut driver_up = FakePhone::unreadable(display);
+    driver_up.state().fail_touch_at = Some(1);
     let up_spec = BatchSpec {
         actions: vec![BatchAction::Tap {
             x: 150.0,
@@ -1667,28 +1324,40 @@ async fn postsend_tap_failure_never_retries_and_marks_delivery_uncertain() {
             ..
         }
     ));
-    assert_eq!(driver_up.reconnect_calls, 0);
-    assert_eq!(driver_up.touch_down_calls, 1);
-    assert_eq!(driver_up.touch_up_calls, 1);
+    assert_eq!(driver_up.state().reconnects, 0);
+    assert_eq!(driver_up.state().taps(), 1);
+    assert!(matches!(
+        driver_up.state().ops.last(),
+        Some(Op::Touch(_, false))
+    ));
 }
 
 #[tokio::test]
 async fn presend_and_postsend_rules_apply_to_app_keyboard_paste_and_nonretriable_errors() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
 
-    let mut driver = ReconnectMockDriver::new(display.clone());
-    driver.prepare_outcomes.push_back(Err(BatchError::Driver(
-        "appservice init failed: socket closed".into(),
-    )));
-    driver.prepare_outcomes.push_back(Ok(()));
-    driver.prepare_outcomes.push_back(Err(BatchError::Driver(
-        "create_main_keyboard failed: socket closed".into(),
-    )));
-    driver.prepare_outcomes.push_back(Ok(()));
-    driver.prepare_outcomes.push_back(Err(BatchError::Driver(
-        "pasteboard init failed: socket closed".into(),
-    )));
-    driver.prepare_outcomes.push_back(Ok(()));
+    let mut driver = FakePhone::unreadable(display.clone());
+    driver
+        .state()
+        .prepare_errors
+        .push_back(Some(BatchError::Driver(
+            "appservice init failed: socket closed".into(),
+        )));
+    driver.state().prepare_errors.push_back(None);
+    driver
+        .state()
+        .prepare_errors
+        .push_back(Some(BatchError::Driver(
+            "create_main_keyboard failed: socket closed".into(),
+        )));
+    driver.state().prepare_errors.push_back(None);
+    driver
+        .state()
+        .prepare_errors
+        .push_back(Some(BatchError::Driver(
+            "pasteboard init failed: socket closed".into(),
+        )));
+    driver.state().prepare_errors.push_back(None);
 
     let spec = BatchSpec {
         actions: vec![
@@ -1708,11 +1377,11 @@ async fn presend_and_postsend_rules_apply_to_app_keyboard_paste_and_nonretriable
         .await
         .expect("all three pre-send setup failures should reconnect once each and succeed");
     assert_eq!(ok.executed, 3);
-    assert_eq!(driver.reconnect_calls, 3);
-    assert_eq!(driver.open_calls, 1);
-    assert_eq!(driver.pasteboard_calls, 1);
+    assert_eq!(driver.state().reconnects, 3);
+    assert_eq!(driver.state().opens(), 1);
+    assert_eq!(driver.state().presses(V), 1);
     assert_eq!(
-        driver.prepare_calls,
+        driver.state().prepared,
         vec![
             ActionChannel::App { with_url: false },
             ActionChannel::App { with_url: false },
@@ -1723,10 +1392,11 @@ async fn presend_and_postsend_rules_apply_to_app_keyboard_paste_and_nonretriable
         ]
     );
 
-    let mut non_retriable = ReconnectMockDriver::new(display.clone());
+    let mut non_retriable = FakePhone::unreadable(display.clone());
     non_retriable
-        .prepare_outcomes
-        .push_back(Err(BatchError::Driver(INNER_UNAVAILABLE_GUIDANCE.into())));
+        .state()
+        .prepare_errors
+        .push_back(Some(BatchError::Driver(INNER_UNAVAILABLE_GUIDANCE.into())));
     let nr_spec = BatchSpec {
         actions: vec![BatchAction::Tap {
             x: 100.0,
@@ -1743,14 +1413,14 @@ async fn presend_and_postsend_rules_apply_to_app_keyboard_paste_and_nonretriable
     assert!(
         matches!(nr_err, BatchError::ActionFailed { executed: 0, delivery_uncertain: false, error: ref msg } if msg.contains("inner_unavailable"))
     );
-    assert_eq!(non_retriable.reconnect_calls, 0);
+    assert_eq!(non_retriable.state().reconnects, 0);
     assert!(!is_retriable_presend_error(&nr_err));
     assert!(is_retriable_presend_error(&BatchError::Driver(
         "HID surface list failed: device socket io failed".into()
     )));
 
-    let mut open_fail = ReconnectMockDriver::new(display);
-    open_fail.fail_open = Some("launch app failed: io error".into());
+    let mut open_fail = FakePhone::unreadable(display);
+    open_fail.state().fail_open = true;
     let open_fail_spec = BatchSpec {
         actions: vec![BatchAction::Open {
             bundle_id: "com.apple.Preferences".into(),
@@ -1770,8 +1440,8 @@ async fn presend_and_postsend_rules_apply_to_app_keyboard_paste_and_nonretriable
             ..
         }
     ));
-    assert_eq!(open_fail.reconnect_calls, 0);
-    assert_eq!(open_fail.open_calls, 1);
+    assert_eq!(open_fail.state().reconnects, 0);
+    assert_eq!(open_fail.state().opens(), 1);
 }
 
 #[tokio::test]
@@ -1832,98 +1502,29 @@ async fn connect_proxy_retries_once_on_presend_transport_eof_and_stops_on_nonret
 }
 
 #[test]
-fn parses_ios_ctl_and_proxyelements_lines_and_normalizes_pixels_to_points() {
-    let iphone_3x = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
-    let iphone_2x = parse_display_info(&display_plist([828, 1792], "rot0", "rot0", 2.0)).unwrap();
-
-    let ios_ctl_raw = "\
-text \"7\" @(200,180)
-button \"7\" @(166,580)
-button \"곱하기\" @(342, 468)
-";
-    let ios_snap = parse_screen_output_for_display(ios_ctl_raw, &iphone_3x).unwrap();
-    assert_eq!(ios_snap.elements.len(), 3);
-    assert_eq!(ios_snap.elements[0].kind, "text");
-    assert_eq!(ios_snap.elements[0].label, "7");
-    assert_eq!(ios_snap.elements[0].x, Some(200.0));
-    assert_eq!(ios_snap.elements[0].y, Some(180.0));
-    assert_eq!(ios_snap.elements[1].kind, "button");
-    assert_eq!(ios_snap.elements[1].x, Some(166.0));
-    assert_eq!(ios_snap.elements[1].y, Some(580.0));
-    assert_eq!(ios_snap.elements[2].label, "곱하기");
-    assert_eq!(ios_snap.elements[2].x, Some(342.0));
-    assert_eq!(ios_snap.elements[2].y, Some(468.0));
-
-    let proxy_raw = "\
-[0] text \"0\" @400,360
-[4] button \"7\" @333,1161
-[5] button \"곱하기\" @684,936
-";
-    let proxy_2x = parse_screen_output_for_display(proxy_raw, &iphone_2x).unwrap();
-    assert_eq!(proxy_2x.elements[0].x, Some(200.0));
-    assert_eq!(proxy_2x.elements[0].y, Some(180.0));
-    assert_eq!(proxy_2x.elements[1].kind, "button");
-    assert_eq!(proxy_2x.elements[1].label, "7");
-    assert_eq!(proxy_2x.elements[1].x, Some(166.5));
-    assert_eq!(proxy_2x.elements[1].y, Some(580.5));
-    assert_eq!(proxy_2x.elements[2].x, Some(342.0));
-    assert_eq!(proxy_2x.elements[2].y, Some(468.0));
-
-    let proxy_raw_3x = parse_screen_output_for_display(proxy_raw, &iphone_3x).unwrap();
-    let cand_3x = resolve_tap_text(&proxy_raw_3x, &iphone_3x, "7", None).unwrap();
-    assert_eq!(cand_3x.role, "button");
-    assert_eq!(cand_3x.label, "7");
-    assert_eq!(cand_3x.x, 111.0);
-    assert_eq!(cand_3x.y, 387.0);
-
-    let wda_oob_raw = "\
-button \"오프스크린\" @(166,880)
-button \"7\" @(166,580)
-";
-    let wda_oob_snap = parse_screen_output_for_display(wda_oob_raw, &iphone_3x).unwrap();
-    assert_eq!(wda_oob_snap.elements[0].x, Some(166.0));
-    assert_eq!(wda_oob_snap.elements[0].y, Some(880.0));
-    assert_eq!(wda_oob_snap.elements[1].x, Some(166.0));
-    assert_eq!(wda_oob_snap.elements[1].y, Some(580.0));
-    let wda_cand = resolve_tap_text(&wda_oob_snap, &iphone_3x, "7", None).unwrap();
-    assert_eq!(wda_cand.x, 166.0);
-    assert_eq!(wda_cand.y, 580.0);
-
-    let single_small_px = "[0] button \"확인\" @100,180\n";
-    let small_px_2x = parse_screen_output_for_display(single_small_px, &iphone_2x).unwrap();
-    assert_eq!(small_px_2x.elements[0].x, Some(50.0));
-    assert_eq!(small_px_2x.elements[0].y, Some(90.0));
-    let small_px_3x = parse_screen_output_for_display(single_small_px, &iphone_3x).unwrap();
-    assert!((small_px_3x.elements[0].x.unwrap() - (100.0 / 3.0)).abs() < 1e-9);
-    assert_eq!(small_px_3x.elements[0].y, Some(60.0));
-
-    let json_oob = r#"[{"type":"button","label":"오프스크린","x":166,"y":880},{"type":"button","label":"7","x":166,"y":580}]"#;
-    let json_snap = parse_screen_output_for_display(json_oob, &iphone_3x).unwrap();
-    assert_eq!(json_snap.elements[0].y, Some(880.0));
-    assert_eq!(json_snap.elements[1].x, Some(166.0));
-    assert_eq!(json_snap.elements[1].y, Some(580.0));
-
-    let escaped_raw =
-        "[0] button \"첫줄\\n둘째줄\" @300,600\n[1] text \"오전\\u00a09:00\" @600,900\n";
-    let escaped_snap = parse_screen_output_for_display(escaped_raw, &iphone_3x).unwrap();
-    assert_eq!(escaped_snap.elements[0].label, "첫줄\n둘째줄");
-    assert_eq!(escaped_snap.elements[1].label, "오전\u{00a0}9:00");
+fn a_label_off_the_screen_is_not_a_tap_target() {
+    let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
+    let snap = screen(vec![
+        element("button", "7", 166.0, 880.0),
+        element("button", "7", 166.0, 580.0),
+    ]);
+    let hit = resolve_tap_text(&snap, &display, "7", None).unwrap();
+    assert_eq!((hit.x, hit.y), (166.0, 580.0));
 }
 
 #[tokio::test]
 async fn tap_text_caches_only_when_same_screen_true_and_rereads_by_default() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
-    let calc_raw = "\
-text \"7\" @(200,180)
-button \"4\" @(60,520)
-button \"7\" @(166,580)
-button \"곱하기\" @(342,468)
-button \"2\" @(166,640)
-button \"9\" @(272,580)
-button \"=\" @(342,760)
-";
-    let calc_snap = parse_screen_output_for_display(calc_raw, &display).unwrap();
-    let mut driver = ScreenMockDriver::new(display.clone(), vec![calc_snap]);
+    let calc_snap = screen(vec![
+        element("text", "7", 200.0, 180.0),
+        element("button", "4", 60.0, 520.0),
+        element("button", "7", 166.0, 580.0),
+        element("button", "곱하기", 342.0, 468.0),
+        element("button", "2", 166.0, 640.0),
+        element("button", "9", 272.0, 580.0),
+        element("button", "=", 342.0, 760.0),
+    ]);
+    let mut driver = FakePhone::showing(display.clone(), vec![calc_snap]);
 
     let input: BatchInput = serde_json::from_value(json!({
         "actions": [
@@ -1942,8 +1543,8 @@ button \"=\" @(342,760)
         .await
         .unwrap();
     assert_eq!(outcome.executed, 6);
-    assert_eq!(driver.screen_reads, 1);
-    assert_eq!(driver.taps, 6);
+    assert_eq!(driver.state().screen_reads, 1);
+    assert_eq!(driver.state().taps(), 6);
 
     let expected_points = vec![
         display.map_display_point(60.0, 520.0).unwrap(),
@@ -1953,19 +1554,16 @@ button \"=\" @(342,760)
         display.map_display_point(272.0, 580.0).unwrap(),
         display.map_display_point(342.0, 760.0).unwrap(),
     ];
-    assert_eq!(driver.tapped_points, expected_points);
+    assert_eq!(driver.state().tapped(), expected_points);
     assert_ne!(
-        driver.tapped_points[1],
+        driver.state().tapped()[1],
         display.map_display_point(200.0, 180.0).unwrap(),
         "must choose button \"7\" over display text \"7\""
     );
 
-    let list_screen =
-        parse_screen_output_for_display("button \"삭제\" @(340,220)\n", &display).unwrap();
-    let confirm_dialog =
-        parse_screen_output_for_display("button \"삭제\" @(200,520)\n", &display).unwrap();
-    let mut delete_driver =
-        ScreenMockDriver::new(display.clone(), vec![list_screen, confirm_dialog]);
+    let list_screen = button("삭제", 340.0, 220.0);
+    let confirm_dialog = button("삭제", 200.0, 520.0);
+    let mut delete_driver = FakePhone::showing(display.clone(), vec![list_screen, confirm_dialog]);
     let delete_input: BatchInput = serde_json::from_value(json!({
         "actions": [
             { "op": "tap_text", "text": "삭제" },
@@ -1978,9 +1576,9 @@ button \"=\" @(342,760)
         .await
         .unwrap();
     assert_eq!(del_outcome.executed, 2);
-    assert_eq!(delete_driver.screen_reads, 2);
+    assert_eq!(delete_driver.state().screen_reads, 3);
     assert_eq!(
-        delete_driver.tapped_points,
+        delete_driver.state().tapped(),
         vec![
             display.map_display_point(340.0, 220.0).unwrap(),
             display.map_display_point(200.0, 520.0).unwrap(),
@@ -1991,17 +1589,21 @@ button \"=\" @(342,760)
 #[tokio::test]
 async fn tap_text_invalidates_cache_after_any_non_tap_text_action() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
-    let page1 = parse_screen_output_for_display("button \"다음\" @(200,700)\n", &display).unwrap();
-    let page2 = parse_screen_output_for_display(
-        "button \"확인\" @(200,600)\nbutton \"완료\" @(300,600)\n",
-        &display,
-    )
-    .unwrap();
-    let page3 = parse_screen_output_for_display("button \"확인\" @(120,420)\n", &display).unwrap();
-    let page4 =
-        parse_screen_output_for_display("button \"홈버튼\" @(100,100)\n", &display).unwrap();
+    let page1 = button("다음", 200.0, 700.0);
+    let page2 = screen(vec![
+        element("button", "확인", 200.0, 600.0),
+        element("button", "완료", 300.0, 600.0),
+    ]);
+    let page3 = button("확인", 120.0, 420.0);
+    let page4 = button("홈버튼", 100.0, 100.0);
 
-    let mut driver = ScreenMockDriver::new(display.clone(), vec![page1, page2, page3, page4]);
+    let mut driver = FakePhone::showing(
+        display.clone(),
+        [(page1, 1), (page2, 3), (page3, 3), (page4, 2)]
+            .into_iter()
+            .flat_map(|(page, reads)| vec![page; reads])
+            .collect(),
+    );
     let spec = BatchSpec {
         actions: vec![
             BatchAction::TapText {
@@ -2042,25 +1644,25 @@ async fn tap_text_invalidates_cache_after_any_non_tap_text_action() {
         .await
         .unwrap();
     assert_eq!(outcome.executed, 7);
-    assert_eq!(driver.screen_reads, 4);
+    assert_eq!(driver.state().screen_reads, 9);
     assert_eq!(
-        driver.tapped_points[0],
+        driver.state().tapped()[0],
         display.map_display_point(200.0, 700.0).unwrap()
     );
     assert_eq!(
-        driver.tapped_points[1],
+        driver.state().tapped()[1],
         display.map_display_point(200.0, 600.0).unwrap()
     );
     assert_eq!(
-        driver.tapped_points[2],
+        driver.state().tapped()[2],
         display.map_display_point(300.0, 600.0).unwrap()
     );
     assert_eq!(
-        driver.tapped_points[3],
+        driver.state().tapped()[3],
         display.map_display_point(120.0, 420.0).unwrap()
     );
     assert_eq!(
-        driver.tapped_points[4],
+        driver.state().tapped()[4],
         display.map_display_point(100.0, 100.0).unwrap()
     );
 }
@@ -2069,21 +1671,20 @@ async fn tap_text_invalidates_cache_after_any_non_tap_text_action() {
 async fn tap_text_prefers_enabled_elements_and_allows_tapping_disabled_only_match() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
 
-    let mixed_raw = "\
-button \"저장\" @(100,400) 비활성
-button \"저장\" @(260,400)
-";
-    let mixed_snap = parse_screen_output_for_display(mixed_raw, &display).unwrap();
-    assert_eq!(mixed_snap.elements[0].enabled, Some(false));
-    assert_eq!(mixed_snap.elements[1].enabled, None);
+    let off = |kind, label, x, y| ScreenElement {
+        enabled: Some(false),
+        ..element(kind, label, x, y)
+    };
+    let mixed_snap = screen(vec![
+        off("button", "저장", 100.0, 400.0),
+        element("button", "저장", 260.0, 400.0),
+    ]);
     let preferred = resolve_tap_text(&mixed_snap, &display, "저장", Some(true)).unwrap();
     assert_eq!(preferred.x, 260.0);
     assert_eq!(preferred.y, 400.0);
 
-    let only_disabled_kr =
-        parse_screen_output_for_display("button \"다음\" @(200,720) 비활성\n", &display).unwrap();
-    assert_eq!(only_disabled_kr.elements[0].enabled, Some(false));
-    let mut kr_driver = ScreenMockDriver::new(display.clone(), vec![only_disabled_kr]);
+    let only_disabled_kr = screen(vec![off("button", "다음", 200.0, 720.0)]);
+    let mut kr_driver = FakePhone::showing(display.clone(), vec![only_disabled_kr]);
     let kr_out = execute_batch_with_options(
         &mut kr_driver,
         &BatchSpec {
@@ -2100,31 +1701,21 @@ button \"저장\" @(260,400)
     .unwrap();
     assert_eq!(kr_out.executed, 1);
     assert_eq!(
-        kr_driver.tapped_points,
+        kr_driver.state().tapped(),
         vec![display.map_display_point(200.0, 720.0).unwrap()]
     );
-
-    let only_disabled_en =
-        parse_screen_output_for_display("[0] button \"Submit\" @600,1200 disabled\n", &display)
-            .unwrap();
-    assert_eq!(only_disabled_en.elements[0].enabled, Some(false));
-    let en_cand = resolve_tap_text(&only_disabled_en, &display, "Submit", Some(true)).unwrap();
-    assert_eq!(en_cand.x, 200.0);
-    assert_eq!(en_cand.y, 400.0);
 }
 
 #[tokio::test]
 async fn tap_text_refuses_ambiguous_matches_without_tapping_and_returns_candidates_and_executed() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
-    let first_snap =
-        parse_screen_output_for_display("button \"열기\" @(150,300)\n", &display).unwrap();
-    let ambiguous_raw = "\
-[1] button \"확인\" @300,600
-[2] button \"확인\" @900,1800
-[3] text \"확인\" @600,300
-";
-    let snap = parse_screen_output_for_display(ambiguous_raw, &display).unwrap();
-    let mut driver = ScreenMockDriver::new(display, vec![first_snap, snap]);
+    let first_snap = button("열기", 150.0, 300.0);
+    let snap = screen(vec![
+        element("button", "확인", 100.0, 200.0),
+        element("button", "확인", 300.0, 600.0),
+        element("text", "확인", 200.0, 100.0),
+    ]);
+    let mut driver = FakePhone::showing(display, vec![first_snap, snap]);
 
     let spec = BatchSpec {
         actions: vec![
@@ -2146,7 +1737,7 @@ async fn tap_text_refuses_ambiguous_matches_without_tapping_and_returns_candidat
     let err = execute_batch_with_options(&mut driver, &spec)
         .await
         .unwrap_err();
-    assert_eq!(driver.taps, 1);
+    assert_eq!(driver.state().taps(), 1);
     let BatchError::AmbiguousTapText {
         text,
         candidates,
@@ -2179,10 +1770,12 @@ async fn tap_text_refuses_ambiguous_matches_without_tapping_and_returns_candidat
 #[tokio::test]
 async fn tap_text_not_found_returns_screen_executed_and_preflight_rejects_missing_screen_reader() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
-    let screen_raw = "button \"설정 열기\" @(200,400)\n";
-    let snap = parse_screen_output_for_display(screen_raw, &display).unwrap();
+    let snap = button("설정 열기", 200.0, 400.0);
 
-    let mut exact_driver = ScreenMockDriver::new(display.clone(), vec![snap.clone()]);
+    let mut exact_driver = FakePhone::showing(
+        display.clone(),
+        vec![button("이전 화면", 50.0, 50.0), snap.clone()],
+    );
     let exact_err = execute_batch_with_options(
         &mut exact_driver,
         &BatchSpec {
@@ -2205,8 +1798,8 @@ async fn tap_text_not_found_returns_screen_executed_and_preflight_rejects_missin
     )
     .await
     .unwrap_err();
-    assert_eq!(exact_driver.taps, 1);
-    assert_eq!(exact_driver.screen_reads, 1);
+    assert_eq!(exact_driver.state().taps(), 1);
+    assert_eq!(exact_driver.state().screen_reads, 3);
     let BatchError::TapTextNotFound {
         text,
         screen,
@@ -2219,7 +1812,7 @@ async fn tap_text_not_found_returns_screen_executed_and_preflight_rejects_missin
     assert_eq!(executed, 1);
     assert!(screen.contains_text("설정 열기", true));
 
-    let mut sub_driver = ScreenMockDriver::new(display.clone(), vec![snap]);
+    let mut sub_driver = FakePhone::showing(display.clone(), vec![snap]);
     let sub_ok = execute_batch_with_options(
         &mut sub_driver,
         &BatchSpec {
@@ -2235,9 +1828,9 @@ async fn tap_text_not_found_returns_screen_executed_and_preflight_rejects_missin
     .await
     .unwrap();
     assert_eq!(sub_ok.executed, 1);
-    assert_eq!(sub_driver.taps, 1);
+    assert_eq!(sub_driver.state().taps(), 1);
 
-    let mut no_reader = MockDriver::new(display);
+    let mut no_reader = FakePhone::unreadable(display);
     let preflight_err = execute_batch_with_options(
         &mut no_reader,
         &BatchSpec {
@@ -2262,7 +1855,7 @@ async fn tap_text_not_found_returns_screen_executed_and_preflight_rejects_missin
     .unwrap_err();
     assert!(matches!(preflight_err, BatchError::InvalidAction(_)));
     assert!(
-        no_reader.ops.is_empty(),
+        no_reader.state().ops.is_empty(),
         "preflight must reject tap_text before step 0 runs"
     );
 }
@@ -2271,8 +1864,8 @@ async fn tap_text_not_found_returns_screen_executed_and_preflight_rejects_missin
 async fn tap_text_presend_vs_postsend_rules() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
 
-    let snap = parse_screen_output("button \"전송\" @(320,780)\n").unwrap();
-    let mut driver = ScreenMockDriver::new(display, vec![snap]);
+    let snap = button("전송", 320.0, 780.0);
+    let mut driver = FakePhone::showing(display, vec![snap]);
     let spec = BatchSpec {
         actions: vec![BatchAction::TapText {
             text: "전송".into(),
@@ -2287,16 +1880,18 @@ async fn tap_text_presend_vs_postsend_rules() {
         .await
         .unwrap();
     assert_eq!(first.executed, 1);
-    assert_eq!(driver.taps, 1);
-    assert_eq!(driver.screen_reads, 1);
+    assert_eq!(driver.state().taps(), 1);
+    assert_eq!(driver.state().screen_reads, 1);
 
     let display2 = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
-    let mut recon = ReconnectMockDriver::new(display2.clone());
-    recon.screen = Some(parse_screen_output("button \"보내기\" @(300,700)\n").unwrap());
-    recon.prepare_outcomes.push_back(Err(BatchError::Driver(
-        "HID surface list failed: broken pipe".into(),
-    )));
-    recon.prepare_outcomes.push_back(Ok(()));
+    let mut recon = FakePhone::showing(display2.clone(), vec![button("보내기", 300.0, 700.0)]);
+    recon
+        .state()
+        .prepare_errors
+        .push_back(Some(BatchError::Driver(
+            "HID surface list failed: broken pipe".into(),
+        )));
+    recon.state().prepare_errors.push_back(None);
     let presend_spec = BatchSpec {
         actions: vec![BatchAction::TapText {
             text: "보내기".into(),
@@ -2310,13 +1905,12 @@ async fn tap_text_presend_vs_postsend_rules() {
         .await
         .unwrap();
     assert_eq!(ok.executed, 1);
-    assert_eq!(recon.reconnect_calls, 1);
-    assert_eq!(recon.screen_reads, 1);
-    assert_eq!(recon.touch_down_calls, 1);
+    assert_eq!(recon.state().reconnects, 1);
+    assert_eq!(recon.state().screen_reads, 1);
+    assert_eq!(recon.state().taps(), 1);
 
-    let mut postsend = ReconnectMockDriver::new(display2);
-    postsend.screen = Some(parse_screen_output("button \"보내기\" @(300,700)\n").unwrap());
-    postsend.fail_touch_down = Some("touch report failed: socket reset".into());
+    let mut postsend = FakePhone::showing(display2, vec![button("보내기", 300.0, 700.0)]);
+    postsend.state().fail_touch_at = Some(0);
     let postsend_spec = BatchSpec {
         actions: vec![BatchAction::TapText {
             text: "보내기".into(),
@@ -2337,7 +1931,7 @@ async fn tap_text_presend_vs_postsend_rules() {
             ..
         }
     ));
-    assert_eq!(postsend.reconnect_calls, 0);
+    assert_eq!(postsend.state().reconnects, 0);
 }
 
 #[tokio::test]
@@ -2589,7 +2183,6 @@ async fn run_control_ctl(args: &[&str]) -> (bool, serde_json::Value) {
         .env_remove("CONTROL_CTL_HOLD_SOCK")
         .env_remove("CONTROL_CTL_PROXY_ADDR")
         .env("CONTROL_CTL_PROXY_TOKEN", "tok")
-        .env("MOBILE_CALL_BRIDGE_ELEMENTS_CMD", "/usr/bin/false")
         .env("MOBILE_CALL_BRIDGE_SCREENSHOT_CMD", "/usr/bin/false")
         .output()
         .await
@@ -2747,7 +2340,8 @@ async fn hold_tap_text_waits_and_trailing_screen_share_the_socket() {
                 0 => &["시작"],
                 1 => &["불러오는 중"],
                 2 => &["완료", "불러오는 중"],
-                _ => &["완료"],
+                3..=5 => &["완료"],
+                _ => &["다음 화면"],
             }))
         })
     });
@@ -2761,7 +2355,7 @@ async fn hold_tap_text_waits_and_trailing_screen_share_the_socket() {
     let (ok, body) = hold.run(&["batch", &batch.to_string()]).await;
     assert!(ok, "{body}");
     assert_eq!(body["executed"], 5);
-    assert_eq!(body["screen"]["elements"][0]["label"], "완료");
+    assert_eq!(body["screen"]["elements"][0]["label"], "다음 화면");
     assert_eq!(body["screen"]["elements"][0]["x"], 201.0);
     assert_eq!(
         hold.commands(),
@@ -2777,6 +2371,7 @@ async fn hold_tap_text_waits_and_trailing_screen_share_the_socket() {
             "observe -json",
             "ready",
             "panel_tap 32768 32768 150 1",
+            "observe -json",
             "observe -json",
         ]
     );
@@ -2805,10 +2400,13 @@ async fn hold_open_setting_opens_the_screen_and_uses_the_new_orientation() {
         (args[0] == "display")
             .then(|| HoldAnswer::Out(hold_display(if seen == 0 { 0 } else { 90 })))
     });
-    let batch = json!([
-        {"op": "open_setting", "name": "wifi"},
-        {"op": "tap", "x": 874.0, "y": 0.0},
-    ]);
+    let batch = json!({
+        "return_screen": false,
+        "actions": [
+            {"op": "open_setting", "name": "wifi"},
+            {"op": "tap", "x": 874.0, "y": 0.0},
+        ],
+    });
     let (ok, body) = hold.run(&["batch", &batch.to_string()]).await;
     assert!(ok, "{body}");
     assert_eq!(
@@ -2820,7 +2418,6 @@ async fn hold_open_setting_opens_the_screen_and_uses_the_new_orientation() {
             "display",
             "ready",
             "panel_tap 0 0 150 1",
-            "observe -json",
         ]
     );
 }
@@ -3077,6 +2674,7 @@ fn screen_text_is_tappable_only_when_it_matches_the_display() {
         focused: false,
     };
     let screen = |width, height| Screen {
+        app: 1,
         width,
         height,
         elements: vec![

@@ -4,8 +4,10 @@ use crate::control::batch::{
 };
 use crate::control::coords::DisplayMetrics;
 use crate::control::device::resolve_launch_url;
+use crate::control::session::Device;
 use mobile_desk_control::input::{Panel, Point};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -121,10 +123,6 @@ impl HoldSession {
         &self.udid
     }
 
-    pub fn display_metrics(&self) -> &DisplayMetrics {
-        &self.display
-    }
-
     async fn request_within(&self, args: &[&str], timeout: Duration) -> Result<String, BatchError> {
         let stream = UnixStream::connect(&self.sock)
             .await
@@ -146,13 +144,6 @@ impl HoldSession {
         Ok(path)
     }
 
-    pub async fn take_screenshot(&self) -> Result<Vec<u8>, BatchError> {
-        let path = self.screenshot_file().await?;
-        let bytes = tokio::fs::read(&path).await;
-        let _ = tokio::fs::remove_file(&path).await;
-        bytes.map_err(|err| driver_error("screenshot read failed", err))
-    }
-
     async fn tap(&self, point: Point, hold_ms: u64, count: u8) -> Result<(), BatchError> {
         let [x, y] = [point.0, point.1].map(|v| v.to_string());
         self.request_within(
@@ -168,11 +159,35 @@ impl HoldSession {
         .await?;
         Ok(())
     }
+}
 
-    pub async fn cleanup(&mut self) {
+impl Device for HoldSession {
+    async fn take_screenshot(&mut self) -> Result<Vec<u8>, BatchError> {
+        let path = self.screenshot_file().await?;
+        let bytes = tokio::fs::read(&path).await;
+        let _ = tokio::fs::remove_file(&path).await;
+        bytes.map_err(|err| driver_error("screenshot read failed", err))
+    }
+
+    async fn launch_no_activate(
+        &mut self,
+        _bundle_id: &str,
+        _env: &BTreeMap<String, String>,
+        _terminate_existing: bool,
+    ) -> Result<u32, BatchError> {
+        Err(BatchError::Driver(
+            "launch-no-activate is not available while ios-hold is running: a second attach would disconnect it; stop ios-hold first".into(),
+        ))
+    }
+
+    async fn end_command(&mut self) {
         if std::mem::take(&mut self.keyboard_used) {
             let _ = self.request(&["keyboard_off"]).await;
         }
+    }
+
+    async fn close(&mut self) {
+        self.end_command().await;
     }
 }
 

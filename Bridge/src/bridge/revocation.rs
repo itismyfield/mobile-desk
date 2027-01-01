@@ -67,6 +67,10 @@ impl Revocations {
         self.unchecked || (!self.unsaved && self.age(now) <= STALE_SECONDS)
     }
 
+    pub(crate) fn allows_device(&self, key: &str) -> bool {
+        self.unchecked || !self.denies(key)
+    }
+
     pub(crate) fn allows_notification(&self, key: Option<&str>) -> bool {
         match key {
             Some(key) => valid_thumbprint(key) && !self.denies(key),

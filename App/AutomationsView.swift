@@ -656,7 +656,7 @@ struct AutomationsView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TouchTargetButtonStyle(.plain))
         .accessibilityIdentifier("starterTemplate-\(template.id)")
     }
 
@@ -691,7 +691,7 @@ struct AutomationsView: View {
                         .padding(.vertical, 10)
                         .background(.regularMaterial, in: Capsule())
                         .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
                 }
 
                 if let pending = pendingDeletion {
@@ -710,7 +710,7 @@ struct AutomationsView: View {
                             cancelPendingDeletion()
                         }
                         .font(.subheadline.weight(.semibold))
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
                         .tint(.teal)
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("automationsUndoDelete")
@@ -720,7 +720,7 @@ struct AutomationsView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
                     .padding(.horizontal, 16)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
                 }
 
                 if showsPinnedCreate {
@@ -1120,7 +1120,7 @@ private struct AutomationRowView: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TouchTargetButtonStyle(.plain))
 
             if dynamicTypeSize.isAccessibilitySize {
                 HStack {

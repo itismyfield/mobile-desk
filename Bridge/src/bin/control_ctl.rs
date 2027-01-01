@@ -1,28 +1,30 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::{Parser, Subcommand, ValueEnum};
 use mobile_call_bridge::control::apns::{ApnsClient, ApnsConfig, ApnsError};
-use mobile_call_bridge::control::batch::{
-    BatchAction, BatchError, BatchInput, ControlDriver, execute_batch_with_options,
-};
-use mobile_call_bridge::control::coords::DisplayMetrics;
-use mobile_call_bridge::control::device::{INNER_UNAVAILABLE_GUIDANCE, LiveDeviceSession};
+use mobile_call_bridge::control::batch::{BatchAction, BatchInput};
+use mobile_call_bridge::control::device::LiveDeviceSession;
 use mobile_call_bridge::control::goal::{
     GoalError, ProxyGoalPayload, send_proxy_goal, validate_goal,
 };
 use mobile_call_bridge::control::goal_daemon::{
     GoalDaemon, GoalDaemonRequest, default_min_update_interval, format_daemon_reply_json,
-    send_goal_daemon_request,
+    run_on_daemon, send_goal_daemon_request,
 };
 use mobile_call_bridge::control::hold_client::HoldSession;
 use mobile_call_bridge::control::keychain::{
     ClaimError, NotifyError, NotifyKind, ProxyNotifyPayload, claim_proxy_token, load_proxy_token,
     sanitized_claim_output, send_proxy_notification, store_proxy_token,
 };
+use mobile_call_bridge::control::session::{
+    CommandResult, Device, DeviceCommand, DeviceHandle, DeviceRequest, IDLE_CLOSE, ProxyLine,
+    ScreenshotCommand, failure, run_command, stopped,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use uuid::Uuid;
 
 #[derive(Parser)]
 #[command(
@@ -50,6 +52,8 @@ struct Cli {
         hide_env_values = true
     )]
     apns_config: Option<PathBuf>,
+    #[arg(long, global = true, env = "CONTROL_CTL_IN_CALL", hide = true)]
+    in_call: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -190,16 +194,18 @@ enum Command {
     Batch {
         first: String,
         second: Option<String>,
-        #[arg(long, env = "MOBILE_CALL_BRIDGE_ELEMENTS_CMD")]
-        elements_cmd: Option<String>,
         #[arg(long, env = "MOBILE_CALL_BRIDGE_SCREENSHOT_CMD")]
         screenshot_cmd: Option<String>,
         #[arg(long, default_value_t = false)]
         no_return_screen: bool,
         #[arg(long, default_value_t = false)]
         include_screenshot: bool,
+        #[arg(long, default_value_t = false)]
+        full: bool,
         #[arg(long)]
         goal: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
     },
     LaunchNoActivate {
         udid: String,
@@ -207,6 +213,8 @@ enum Command {
         env_json: String,
         #[arg(long, default_value_t = false)]
         terminate_existing: bool,
+        #[arg(long)]
+        id: Option<String>,
     },
 }
 
@@ -229,9 +237,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn until_stopped<T>(
-    work: impl Future<Output = Result<T, BatchError>>,
-) -> Result<T, BatchError> {
+async fn run_once<D: Device>(device: &mut D, command: &DeviceCommand) -> CommandResult {
     let mut terminate =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
     let terminated = async {
@@ -240,11 +246,71 @@ async fn until_stopped<T>(
             None => std::future::pending().await,
         }
     };
-    tokio::select! {
-        result = work => result,
-        _ = tokio::signal::ctrl_c() => Err(BatchError::Driver("stopped".into())),
-        _ = terminated => Err(BatchError::Driver("stopped".into())),
+    let result = tokio::select! {
+        result = run_command(device, command, None) => result,
+        _ = tokio::signal::ctrl_c() => Err(stopped()),
+        _ = terminated => Err(stopped()),
+    };
+    device.close().await;
+    result
+}
+
+struct Target<'a> {
+    proxy_addr: Option<&'a str>,
+    proxy_token: Option<&'a str>,
+    hold_sock: Option<&'a Path>,
+    goal_sock: Option<&'a Path>,
+    in_call: bool,
+}
+
+impl Target<'_> {
+    async fn run(
+        &self,
+        udid: Option<&str>,
+        command: DeviceCommand,
+        id: Option<String>,
+        goal: Option<String>,
+    ) -> Result<Value, CliError> {
+        if let Some(mut hold) = connect_hold(self.hold_sock, self.proxy_addr, udid).await? {
+            let warning = self.show_goal(goal).await;
+            return finish(run_once(&mut hold, &command).await, warning);
+        }
+        if let (Some(sock), Some(proxy_addr)) = (self.goal_sock, self.proxy_addr) {
+            let request = DeviceRequest {
+                id: id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+                proxy_addr: proxy_addr.to_owned(),
+                in_call: self.in_call,
+                goal: goal.clone(),
+                command: command.clone(),
+            };
+            if let Some(result) = run_on_daemon(sock, request).await {
+                return finish(result, None);
+            }
+        }
+        let mut session = connect_session(self.proxy_addr, self.proxy_token, udid).await?;
+        let warning = self.show_goal(goal).await;
+        finish(run_once(&mut session, &command).await, warning)
     }
+
+    async fn show_goal(&self, goal: Option<String>) -> Option<String> {
+        let request = GoalDaemonRequest::Set {
+            goal: goal?,
+            wait: false,
+        };
+        send_goal_daemon_request(self.goal_sock?, &request)
+            .await
+            .err()
+    }
+}
+
+fn finish(result: CommandResult, goal_warning: Option<String>) -> Result<Value, CliError> {
+    let warn = |mut body: Value| {
+        if let Some(warning) = &goal_warning {
+            body["goal_warning"] = json!(warning);
+        }
+        body
+    };
+    result.map(warn).map_err(|body| CliError::Json(warn(body)))
 }
 
 async fn connect_session(
@@ -252,32 +318,19 @@ async fn connect_session(
     proxy_token: Option<&str>,
     udid: Option<&str>,
 ) -> Result<LiveDeviceSession, CliError> {
-    if let Some(addr) = proxy_addr {
+    let session = if let Some(addr) = proxy_addr {
         let token = match proxy_token.filter(|t| !t.is_empty()) {
             Some(explicit) => explicit.to_owned(),
             None => load_proxy_token(addr).await.map_err(CliError::Message)?,
         };
-        return LiveDeviceSession::connect_proxy(addr, &token)
-            .await
-            .map_err(|err| {
-                let text = err.to_string();
-                if text.contains("inner_unavailable") {
-                    CliError::Json(json!({
-                        "ok": false,
-                        "code": "inner_unavailable",
-                        "error": INNER_UNAVAILABLE_GUIDANCE,
-                    }))
-                } else {
-                    CliError::Message(text)
-                }
-            });
-    }
-    let udid = udid.filter(|u| !u.is_empty()).ok_or_else(|| {
-        CliError::Message("udid is required when --proxy-addr is not set".to_owned())
-    })?;
-    LiveDeviceSession::connect(udid)
-        .await
-        .map_err(|e| CliError::Message(e.to_string()))
+        LiveDeviceSession::connect_proxy(addr, &token).await
+    } else {
+        let udid = udid.filter(|u| !u.is_empty()).ok_or_else(|| {
+            CliError::Message("udid is required when --proxy-addr is not set".to_owned())
+        })?;
+        LiveDeviceSession::connect(udid).await
+    };
+    session.map_err(|err| CliError::Json(failure(&err)))
 }
 
 async fn connect_hold(
@@ -313,22 +366,6 @@ async fn connect_hold(
     }
 }
 
-fn display_output(metrics: &DisplayMetrics) -> Result<String, CliError> {
-    let displayed_pixels = metrics.displayed_pixels().map_err(|e| e.to_string())?;
-    let displayed_points = metrics.displayed_points().map_err(|e| e.to_string())?;
-    Ok(json!({
-        "display_id": metrics.display_id,
-        "unique_id": metrics.unique_id,
-        "panel": metrics.panel,
-        "native_orientation": metrics.native_orientation,
-        "current_orientation": metrics.current_orientation,
-        "scale_factor": metrics.scale_factor,
-        "displayed_pixels": [displayed_pixels.0, displayed_pixels.1],
-        "displayed_points": [displayed_points.0, displayed_points.1],
-    })
-    .to_string())
-}
-
 async fn run(cli: Cli) -> Result<String, CliError> {
     let goal_sock = cli
         .goal_sock
@@ -344,6 +381,13 @@ async fn run(cli: Cli) -> Result<String, CliError> {
         .hold_sock
         .as_deref()
         .filter(|path| !path.as_os_str().is_empty());
+    let target = Target {
+        proxy_addr,
+        proxy_token,
+        hold_sock,
+        goal_sock,
+        in_call: cli.in_call,
+    };
     match cli.command {
         Command::Claim => {
             let addr = proxy_addr.filter(|a| !a.trim().is_empty()).ok_or_else(|| {
@@ -418,13 +462,21 @@ async fn run(cli: Cli) -> Result<String, CliError> {
                 Some(explicit) => explicit.to_owned(),
                 None => load_proxy_token(addr).await.map_err(CliError::Message)?,
             };
+            let line = ProxyLine {
+                addr: addr.to_owned(),
+                token: token.clone(),
+            };
+            let device = DeviceHandle::spawn(line, IDLE_CLOSE);
             let daemon = GoalDaemon::new(
                 addr.to_owned(),
                 token,
                 apns_client,
                 default_min_update_interval(),
             );
-            daemon.serve(sock).await.map_err(CliError::Message)?;
+            daemon
+                .serve(sock, Some(device))
+                .await
+                .map_err(CliError::Message)?;
             Ok(json!({ "ok": true, "stopped": true }).to_string())
         }
         Command::Goal { set, clear, stdin } => {
@@ -586,63 +638,41 @@ async fn run(cli: Cli) -> Result<String, CliError> {
             Ok(out.to_string())
         }
         Command::Display { udid } => {
-            if let Some(hold) = connect_hold(hold_sock, proxy_addr, udid.as_deref()).await? {
-                return display_output(hold.display_metrics());
-            }
-            let session = connect_session(proxy_addr, proxy_token, udid.as_deref()).await?;
-            display_output(session.display_metrics())
+            let command = DeviceCommand::Display;
+            let body = target.run(udid.as_deref(), command, None, None).await?;
+            Ok(body.to_string())
         }
         Command::Screenshot { udid, out } => {
-            let shot = match connect_hold(hold_sock, proxy_addr, udid.as_deref()).await? {
-                Some(hold) => hold.take_screenshot().await,
-                None => {
-                    connect_session(proxy_addr, proxy_token, udid.as_deref())
-                        .await?
-                        .take_screenshot()
-                        .await
-                }
-            };
-            let bytes = shot.map_err(|e| e.to_string())?;
+            let command = DeviceCommand::Screenshot;
+            let mut body = target.run(udid.as_deref(), command, None, None).await?;
             if let Some(path) = out {
-                std::fs::write(&path, &bytes)
+                let png = BASE64
+                    .decode(body["png_base64"].as_str().unwrap_or_default())
+                    .map_err(|e| format!("invalid screenshot data: {e}"))?;
+                std::fs::write(&path, &png)
                     .map_err(|e| format!("failed writing screenshot: {e}"))?;
-                Ok(json!({
+                body = json!({
                     "ok": true,
-                    "bytes": bytes.len(),
+                    "bytes": png.len(),
                     "path": path.to_string_lossy(),
-                })
-                .to_string())
-            } else {
-                Ok(json!({
-                    "ok": true,
-                    "bytes": bytes.len(),
-                    "png_base64": BASE64.encode(&bytes),
-                })
-                .to_string())
+                });
             }
+            Ok(body.to_string())
         }
         Command::Elements { udid } => {
-            let read = match connect_hold(hold_sock, proxy_addr, udid.as_deref()).await? {
-                Some(mut hold) => hold.read_screen(false).await,
-                None => {
-                    let mut session =
-                        connect_session(proxy_addr, proxy_token, udid.as_deref()).await?;
-                    let read = until_stopped(session.read_screen(false)).await;
-                    session.cleanup().await;
-                    read
-                }
-            };
-            let screen = read.map_err(|err| err.to_string())?;
-            Ok(json!({ "ok": true, "elements": screen.elements }).to_string())
+            let command = DeviceCommand::Elements;
+            let body = target.run(udid.as_deref(), command, None, None).await?;
+            Ok(body.to_string())
         }
         Command::Batch {
             first,
             second,
-            elements_cmd,
             screenshot_cmd,
             no_return_screen,
             include_screenshot,
+            full,
             goal,
+            id,
         } => {
             let (udid, batch_json) = if proxy_addr.is_some() || hold_sock.is_some() {
                 match second {
@@ -680,91 +710,29 @@ async fn run(cli: Cli) -> Result<String, CliError> {
                         .to_owned(),
                 );
             }
-            let attach_warn = |mut err: CliError, warn: &Option<String>| -> CliError {
-                if let Some(w) = warn {
-                    match err {
-                        CliError::Json(ref mut val) => {
-                            if let Some(obj) = val.as_object_mut() {
-                                obj.insert("goal_warning".to_owned(), Value::String(w.clone()));
-                            }
-                        }
-                        CliError::Message(msg) => {
-                            return CliError::Json(json!({
-                                "ok": false,
-                                "error": msg,
-                                "goal_warning": w,
-                            }));
-                        }
-                    }
-                }
-                err
+            let screenshot = screenshot_cmd
+                .filter(|command| !command.trim().is_empty())
+                .map(|command| ScreenshotCommand {
+                    command,
+                    udid: udid.clone().unwrap_or_default(),
+                });
+            let command = DeviceCommand::Batch {
+                spec,
+                full,
+                screenshot,
             };
-            let hold = connect_hold(hold_sock, proxy_addr, udid.as_deref())
-                .await
-                .map_err(|e| attach_warn(e, &goal_warning))?;
-            let outcome = if let Some(mut hold) = hold {
-                if let (Some(sock), Some(clean_goal)) = (goal_sock, validated_goal.as_ref())
-                    && let Err(err) = send_goal_daemon_request(
-                        sock,
-                        &GoalDaemonRequest::Set {
-                            goal: clean_goal.clone(),
-                            wait: false,
-                        },
-                    )
-                    .await
-                {
-                    goal_warning.get_or_insert(err);
+            let goal = validated_goal.filter(|_| goal_sock.is_some());
+            let warn = |mut body: Value| {
+                if let Some(warning) = &goal_warning {
+                    body["goal_warning"] = json!(warning);
                 }
-                let outcome = execute_batch_with_options(&mut hold, &spec).await;
-                hold.cleanup().await;
-                outcome
-            } else {
-                let mut session = connect_session(proxy_addr, proxy_token, udid.as_deref())
-                    .await
-                    .map_err(|e| attach_warn(e, &goal_warning))?;
-                if let (Some(sock), Some(clean_goal)) = (goal_sock, validated_goal.as_ref())
-                    && let Err(err) = send_goal_daemon_request(
-                        sock,
-                        &GoalDaemonRequest::Set {
-                            goal: clean_goal.clone(),
-                            wait: false,
-                        },
-                    )
-                    .await
-                {
-                    goal_warning.get_or_insert(err);
-                }
-                session.set_screen_commands(udid.unwrap_or_default(), elements_cmd, screenshot_cmd);
-                let outcome = until_stopped(execute_batch_with_options(&mut session, &spec)).await;
-                session.cleanup().await;
-                outcome
+                body
             };
-            match outcome {
-                Ok(done) => {
-                    let mut body = json!({
-                        "ok": true,
-                        "executed": done.executed,
-                    });
-                    if let Some(screen) = done.screen {
-                        body["screen"] = serde_json::to_value(screen)
-                            .map_err(|e| format!("failed serializing screen: {e}"))?;
-                    }
-                    if let Some(screen_error) = done.screen_error {
-                        body["screen_error"] = Value::String(screen_error);
-                    }
-                    if let Some(warn) = goal_warning {
-                        body["goal_warning"] = Value::String(warn);
-                    }
-                    Ok(body.to_string())
-                }
-                Err(err) => {
-                    let mut payload = err.failure_payload();
-                    if let Some(warn) = goal_warning
-                        && let Some(obj) = payload.as_object_mut()
-                    {
-                        obj.insert("goal_warning".to_owned(), Value::String(warn));
-                    }
-                    Err(CliError::Json(payload))
+            match target.run(udid.as_deref(), command, id, goal).await {
+                Ok(body) => Ok(warn(body).to_string()),
+                Err(CliError::Json(body)) => Err(CliError::Json(warn(body))),
+                Err(CliError::Message(error)) => {
+                    Err(CliError::Json(warn(json!({ "ok": false, "error": error }))))
                 }
             }
         }
@@ -773,29 +741,17 @@ async fn run(cli: Cli) -> Result<String, CliError> {
             bundle_id,
             env_json,
             terminate_existing,
+            id,
         } => {
             let env: BTreeMap<String, String> =
                 serde_json::from_str(&env_json).map_err(|e| format!("invalid env JSON: {e}"))?;
-            if connect_hold(hold_sock, proxy_addr, Some(&udid))
-                .await?
-                .is_some()
-            {
-                return Err(CliError::Message(
-                    "launch-no-activate is not available while ios-hold is running: a second attach would disconnect it; stop ios-hold first".to_owned(),
-                ));
-            }
-            let mut session = connect_session(proxy_addr, proxy_token, Some(&udid)).await?;
-            let pid = session
-                .launch_no_activate(&bundle_id, &env, terminate_existing)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({
-                "ok": true,
-                "bundle_id": bundle_id,
-                "pid": pid,
-                "terminate_existing": terminate_existing,
-            })
-            .to_string())
+            let command = DeviceCommand::LaunchNoActivate {
+                bundle_id,
+                env,
+                terminate_existing,
+            };
+            let body = target.run(Some(&udid), command, id, None).await?;
+            Ok(body.to_string())
         }
     }
 }

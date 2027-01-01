@@ -846,6 +846,12 @@ struct DiagnosticIssueView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .background {
+                Color.clear
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: copyDiagnostics)
+            }
             .accessibilityIdentifier(identifierPrefix + "copyDiagnosticsButton")
         }
         .multilineTextAlignment(.leading)

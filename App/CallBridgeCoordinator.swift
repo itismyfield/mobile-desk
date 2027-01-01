@@ -183,6 +183,9 @@ extension CallRuntime {
         if inkSpeaker.isSpeaking { return }
         #endif
         activeBridgeCall?.endSpeaking()
+        if !taskStatus.pendingAnnouncements.isEmpty {
+            flushTaskAnnouncementsIfReady()
+        }
     }
 
     func startPCAgentCall(
@@ -204,6 +207,7 @@ extension CallRuntime {
         failedBridgeUtteranceOriginID = nil
         let previousInjectedMemories = injectedMemories
         let previousInjectedMemoryState = injectedMemoryState
+        taskStatus.resetCard()
         injectedMemories = []
         injectedMemoryState = .loading
         defer {
@@ -371,7 +375,11 @@ extension CallRuntime {
                   !CallInstructionAssembler.containsSensitiveData(text),
                   !CallInstructionAssembler.containsSensitiveData(goal) else { return }
             self.updateGoal(goal)
-        }, hardStop: {}, teardown: {}, onTurn: onTurn, onFinish: onFinish)
+        }, hardStop: {}, teardown: {}, onTurn: onTurn, onFinish: onFinish, onAsk: { @MainActor [weak self] question in
+            guard let self, self.connectionID == id, !Task.isCancelled else { return }
+            self.taskStatus.requestAnswer(question: question)
+            self.syncLiveActivityOnPublish()
+        })
         let loop = ScreenControlCallLoop(model: screenControlModel, instructions: request.packet.instructions, hooks: hooks)
         activeBridgeCall = ActiveBridgeCallState(connectionID: id, backend: .screenControl(loop), audioPolicy: policy)
         sessionStartedConnectionID = id
@@ -529,6 +537,10 @@ extension CallRuntime {
             guard activeBridgeCall === active else { return false }
             stopInkSpeech()
             coordinator.cancelCurrentControl()
+            if taskStatus.card?.state == .needsAnswer {
+                taskStatus.clearAnswerRequest()
+                syncLiveActivityOnPublish()
+            }
             let id = UUID()
             active.screenControlTurn = id
             active.hasActiveTurn = true
@@ -539,6 +551,10 @@ extension CallRuntime {
             }
             do {
                 try await loop.receive(.final(trimmed))
+                if activeBridgeCall === active && active.screenControlTurn == id && taskStatus.card?.state == .inProgress {
+                    taskStatus.markDone()
+                    syncLiveActivityOnPublish()
+                }
                 return activeBridgeCall === active && active.screenControlTurn == id
             } catch {
                 #if MOBILE_DESK_LOCAL_TUNNEL_TEST
@@ -563,7 +579,9 @@ extension CallRuntime {
                 default:
                     message = ("요청을 처리하지 못했어요. 다시 말씀해 주세요.", "I couldn't complete the request. Please try again.")
                 }
-                surfaceBridgeErrorNotice(CallLocalization.text(ko: message.0, en: message.1, defaults: defaults), speak: true)
+                let localized = CallLocalization.text(ko: message.0, en: message.1, defaults: defaults)
+                failCurrentTask(reason: localized, speak: false)
+                surfaceBridgeErrorNotice(localized, speak: true)
                 return false
             }
         }
@@ -633,7 +651,11 @@ extension CallRuntime {
             coordinator.cancelCurrentControl()
             await loop.stop(clearContext: true)
             if activeBridgeCall === active {
-                updateGoal(CallLocalization.text(ko: "중지됨", en: "Stopped", defaults: defaults))
+                taskStatus.markStopped()
+                let stoppedLabel = CallLocalization.text(ko: "중지됨", en: "Stopped", defaults: defaults)
+                goalText = stoppedLabel
+                liveActivityText = stoppedLabel
+                syncLiveActivityOnPublish()
             }
             return true
         }
@@ -643,6 +665,7 @@ extension CallRuntime {
                 try await session.stopCurrentTurn()
                 guard activeBridgeCall === active else { return true }
                 active.hasActiveTurn = false
+                taskStatus.markStopped()
                 updateBridgeGoal(CallLocalization.text(ko: "중지됨", en: "Stopped", defaults: defaults))
                 return true
             } catch {
@@ -724,6 +747,7 @@ extension CallRuntime {
             ), replace: false)
         case .goal(_, _, _, let text):
             active.hasActiveTurn = true
+            taskStatus.beginTask(goal: text)
             updateBridgeGoal(text)
         case .steered(_, let turnID, let originID, _, let ackText):
             active.hasActiveTurn = true
@@ -738,6 +762,8 @@ extension CallRuntime {
             }
         case .answer(_, _, _, let text, _, _):
             active.hasActiveTurn = false
+            taskStatus.markDone()
+            syncLiveActivityOnPublish()
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
             inkText = trimmed
@@ -746,8 +772,10 @@ extension CallRuntime {
             active.hasActiveTurn = false
             stopInkSpeech()
             if let reason, BridgeCallSession.terminalStopReasons.contains(reason) {
+                markCurrentTaskUnknownIfInProgress()
                 await endPCAgentCallFromRemote(connectionID: active.connectionID, reason: reason)
             } else {
+                taskStatus.markStopped()
                 updateBridgeGoal(CallLocalization.text(ko: "중지됨", en: "Stopped", defaults: defaults))
             }
         case .error(_, _, _, let message):
@@ -767,6 +795,7 @@ extension CallRuntime {
                     defaults: defaults
                 )
             }
+            failCurrentTask(reason: display.isEmpty ? notice : display, speak: false)
             surfaceBridgeErrorNotice(notice, speak: true)
         }
     }
@@ -924,6 +953,7 @@ extension CallRuntime {
             }
         case .final(let text):
             active.dictationSession = nil
+            active.heardSpeechInCycle = false
             let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !trimmed.isEmpty {
                 active.consecutiveDictationFailures = 0
@@ -940,6 +970,7 @@ extension CallRuntime {
                     }
                 }
             }
+            flushTaskAnnouncementsIfReady()
             if activeBridgeCall === active, active.dictationCycleID == cycleID, !active.dictationStoppedByError {
                 startBridgeDictationCycle(for: active)
             }

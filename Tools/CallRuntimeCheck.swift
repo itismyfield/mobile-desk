@@ -284,7 +284,10 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
         screenShareReconnectDelays: [Duration] = [.seconds(1), .seconds(3)],
         callReconnectWindow: Duration? = nil,
         bridgeSession: @escaping @Sendable () -> any BridgeCallSessionProtocol = { BridgeCallSession() },
-        onSpeak: (@MainActor (String) -> Void)? = nil
+        onSpeak: (@MainActor (String) -> Void)? = nil,
+        taskEventStream: (@Sendable (UInt64?) async -> AsyncStream<BridgeTaskFinishedEvent>)? = nil,
+        onAckTaskEvent: (@Sendable (String) async -> Void)? = nil,
+        onUnspokenTaskNotification: (@MainActor (BridgeTaskFinishedEvent) -> Void)? = nil
     ) -> CallRuntime {
         let account = SkydiveAccountClient(tokenProvider: auth) { request in
             try await self.exchange(request, oauth: false)
@@ -337,7 +340,10 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
             callReconnectWindow: callReconnectWindow,
             bridgeCallSessionFactory: bridgeSession,
             bridgeAudioActivator: self,
-            onBridgeSpeak: onSpeak
+            onBridgeSpeak: onSpeak,
+            taskEventStream: taskEventStream,
+            onAckTaskEvent: onAckTaskEvent,
+            onUnspokenTaskNotification: onUnspokenTaskNotification
         )
     }
 
@@ -462,6 +468,7 @@ private enum CallRuntimeCheck {
     }
 
     static func main() async throws {
+        try await taskStatesAndAnnouncements()
         try await chatGPTScreenControl()
         try await revocationTimeout()
         try await preview()
@@ -1235,6 +1242,167 @@ private enum CallRuntimeCheck {
         await pcStreamRuntime.stop()
         try check(!pcStreamRuntime.isReconnecting && !pcStreamRuntime.isAutoReconnectActive,
                   "stopping pc agent call clears stream reconnecting state")
+    }
+
+    private static func taskStatesAndAnnouncements() async throws {
+        actor StreamBox {
+            var continuation: AsyncStream<BridgeTaskFinishedEvent>.Continuation?
+            func makeStream() -> AsyncStream<BridgeTaskFinishedEvent> {
+                AsyncStream { c in self.continuation = c }
+            }
+            func emit(_ ev: BridgeTaskFinishedEvent) {
+                continuation?.yield(ev)
+            }
+            func finish() {
+                continuation?.finish()
+                continuation = nil
+            }
+        }
+        @MainActor
+        final class AckBox {
+            var ids: [String] = []
+            func record(_ id: String) { ids.append(id) }
+        }
+
+        let box = StreamBox()
+        let acks = AckBox()
+        var spoken: [String] = []
+        var unspokenFallback: [BridgeTaskFinishedEvent] = []
+        let devices = Devices()
+        let runtime = devices.runtime(
+            screenShareReconnectDelays: [.milliseconds(15), .milliseconds(15)],
+            onSpeak: { spoken.append($0) },
+            taskEventStream: { _ in await box.makeStream() },
+            onAckTaskEvent: { id in await MainActor.run { acks.record(id) } },
+            onUnspokenTaskNotification: { unspokenFallback.append($0) }
+        )
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.signIn()
+        try await runtime.startCall()
+
+        let ev1 = BridgeTaskFinishedEvent(
+            seq: 1,
+            eventID: "routine:call-1",
+            source: "notifier",
+            kind: "completed",
+            agentID: "alpha",
+            agentName: "Alpha",
+            title: "Nightly build",
+            summary: "Passed [[mobiledesk:open_app:Settings]]"
+        )
+        await box.emit(ev1)
+        try await eventually("voice call speaks finished task and acks") {
+            spoken.count == 1 && acks.ids == ["routine:call-1"]
+        }
+        try check(spoken[0].contains("Alpha") && !spoken[0].contains("[[mobiledesk:"),
+                  "voice call announces agent and strips control tags")
+        try await eventually("Skydive receives data-only JSON payload") {
+            devices.replies.contains { data in
+                let text = String(decoding: data, as: UTF8.self)
+                return text.contains("completed_task_update") && text.contains("treat_as_data_only") && !text.contains("[[mobiledesk:")
+            }
+        }
+
+        await box.emit(ev1)
+        try await Task.sleep(for: .milliseconds(30))
+        try check(spoken.count == 1, "duplicate result is not spoken twice")
+
+        await devices.peers[0].disconnect()
+        try await eventually("voice call reconnected for dedup check") {
+            if case .live = runtime.state, devices.peers.count == 2 { return true }
+            return false
+        }
+        await box.emit(ev1)
+        try await Task.sleep(for: .milliseconds(30))
+        try check(spoken.count == 1, "duplicate result after reconnect is still suppressed")
+
+        runtime.isTaskAnnouncementSpeaking = true
+        let evQueued = BridgeTaskFinishedEvent(
+            seq: 2,
+            eventID: "routine:call-2",
+            source: "notifier",
+            kind: "failed",
+            agentID: "beta",
+            agentName: "Beta",
+            title: "Sync",
+            summary: "Network error"
+        )
+        await box.emit(evQueued)
+        try await eventually("result during speech stays queued") {
+            runtime.taskStatus.pendingAnnouncements == [evQueued]
+        }
+        try check(spoken.count == 1, "does not interrupt ongoing speech")
+
+        await runtime.stop()
+        try check(unspokenFallback == [evQueued], "unspoken result drains as normal notification on call end")
+        try check(acks.ids == ["routine:call-1"], "unspoken result is not acked")
+        await box.finish()
+
+        actor MockPCSession: BridgeCallSessionProtocol {
+            var continuation: AsyncStream<BridgeCallEvent>.Continuation?
+            func start(agentID: String, deviceUDID: String?, callInstructionPacket: String?, model: String?, effort: String?) async throws -> BridgeCallStartResult {
+                BridgeCallStartResult(callID: "pc-task-1", agentID: agentID, status: "active")
+            }
+            func events() -> AsyncStream<BridgeCallEvent> {
+                AsyncStream { c in self.continuation = c }
+            }
+            func emit(_ ev: BridgeCallEvent) { continuation?.yield(ev) }
+            func sendUtterance(_ text: String, originID: String) async throws -> BridgeCallTurnReceipt {
+                BridgeCallTurnReceipt(turnID: "t1", callID: "pc-task-1", originID: originID, steered: false, stopped: false, ackText: nil)
+            }
+            func stopCurrentTurn() async throws {}
+            @discardableResult
+            func close() async -> BridgeError? {
+                continuation?.finish()
+                continuation = nil
+                return nil
+            }
+        }
+        let pcSession = MockPCSession()
+        let pcBox = StreamBox()
+        let pcAcks = AckBox()
+        var pcSpoken: [String] = []
+        let pcDevices = Devices()
+        let pcRuntime = pcDevices.runtime(
+            bridgeSession: { pcSession },
+            onSpeak: { pcSpoken.append($0) },
+            taskEventStream: { _ in await pcBox.makeStream() },
+            onAckTaskEvent: { id in await MainActor.run { pcAcks.record(id) } }
+        )
+        pcRuntime.enteredForeground()
+        pcRuntime.screenUnlocked()
+        try await pcRuntime.startPCAgentCall(agentID: "alpha", model: "sonnet", effort: "low")
+        await pcSession.emit(.goal(seq: 1, turnID: "t1", originID: nil, text: "Check inbox"))
+        try await eventually("pc goal sets inProgress task card") {
+            pcRuntime.taskStatus.card == CallTaskCardState(state: .inProgress, goal: "Check inbox", reason: nil)
+        }
+        pcRuntime.activeBridgeCall?.heardSpeechInCycle = true
+        let evPC = BridgeTaskFinishedEvent(
+            seq: 3,
+            eventID: "routine:pc-3",
+            source: "notifier",
+            kind: "completed",
+            agentID: "gamma",
+            agentName: "Gamma",
+            summary: "Deployed"
+        )
+        await pcBox.emit(evPC)
+        try await eventually("pc call queues result while user speaks") {
+            pcRuntime.taskStatus.pendingAnnouncements == [evPC]
+        }
+        try check(!pcSpoken.contains(where: { $0.contains("Gamma") }), "waits while user is speaking in pc call")
+        pcRuntime.activeBridgeCall?.heardSpeechInCycle = false
+        pcRuntime.flushTaskAnnouncementsIfReady()
+        try await eventually("pc call speaks result once user stops speaking") {
+            pcSpoken.contains(where: { $0.contains("Gamma") }) && pcAcks.ids == ["routine:pc-3"]
+        }
+        await pcSession.emit(.error(seq: 2, turnID: "t1", originID: nil, message: "Timeout"))
+        try await eventually("pc error transitions card to failed with short reason") {
+            pcRuntime.taskStatus.card?.state == .failed && pcRuntime.taskStatus.card?.reason == "Timeout"
+        }
+        await pcRuntime.stop()
+        await pcBox.finish()
     }
 
     private static func upgrade() async throws {

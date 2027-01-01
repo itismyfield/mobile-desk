@@ -93,6 +93,7 @@ struct ChatSearchBar: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("chatSearchClear"))
@@ -102,7 +103,11 @@ struct ChatSearchBar: View {
         .padding(.leading, 10)
         .padding(.trailing, search.query.isEmpty ? 10 : 0)
         .frame(minHeight: 44)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .background {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                .onTapGesture { searchFocused = true }
+        }
     }
 
     private func close() {

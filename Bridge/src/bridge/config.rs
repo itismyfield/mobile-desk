@@ -31,6 +31,14 @@ impl AgentInfo {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&self.name)
     }
+
+    pub fn base_channel_provider(&self, channel_id: &str) -> Option<&str> {
+        let trimmed = channel_id.trim();
+        self.channels
+            .iter()
+            .find(|ch| ch.id == trimmed)
+            .map(|ch| ch.provider.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -337,7 +345,6 @@ pub struct BridgeConfig {
     pub public_origin: String,
     pub state_dir: PathBuf,
     pub control_ctl: String,
-    pub elements_cmd: Option<String>,
     pub screenshot_cmd: Option<String>,
     pub claude_bin: String,
     pub mcp_config: Option<PathBuf>,
@@ -410,7 +417,6 @@ pub(crate) mod fixtures {
             public_origin: "https://localhost:8446".to_owned(),
             state_dir: tmp.path().to_path_buf(),
             control_ctl: "control-ctl".to_owned(),
-            elements_cmd: None,
             screenshot_cmd: None,
             claude_bin: "claude".to_owned(),
             mcp_config: None,

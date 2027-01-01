@@ -85,6 +85,17 @@
 "callReconnecting" = "Reconnecting…";
 "callConnectionLost" = "Connection lost. Call ended.";
 "callReconnectedAnnouncement" = "Reconnected to call.";
+"callTaskInProgress" = "In progress";
+"callTaskNeedsAnswer" = "Needs your answer";
+"callTaskDone" = "Done";
+"callTaskFailed" = "Failed";
+"callTaskStopped" = "Stopped";
+"callTaskUnknown" = "Result unknown";
+"callTaskFailedDefaultReason" = "The task could not be completed.";
+"callTaskFailedSpokenPrefix" = "Task failed.";
+"callAnnounceTaskCompleted" = "%@ finished a task.";
+"callAnnounceTaskFailed" = "%@ task failed.";
+"callAnnounceTaskDecision" = "%@ needs your answer.";
 "callEnded" = "Call ended";
 "callFailed" = "Couldn’t connect the call. Check your internet connection and try again.";
 "callPCBridgeUnreachable" = "Couldn’t reach your Mac. Check that it’s awake, or call with ChatGPT.";

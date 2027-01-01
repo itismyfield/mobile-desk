@@ -72,7 +72,8 @@ struct ChatToolbar: ToolbarContent {
                             model.deliverSimulatedDemoReply()
                         } label: {
                             Image(systemName: "plus.bubble")
-                                .frame(minWidth: 32, minHeight: 44)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .accessibilityIdentifier("demoDeliverReply")
                     }
@@ -82,7 +83,8 @@ struct ChatToolbar: ToolbarContent {
                         model.refreshAll()
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .frame(minWidth: 32, minHeight: 44)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .disabled(model.busy)
                     .accessibilityLabel(Text("chatRefreshAction"))
@@ -105,7 +107,8 @@ struct ChatToolbar: ToolbarContent {
                         .accessibilityIdentifier("chatSettings")
                     } label: {
                         Image(systemName: "ellipsis")
-                            .frame(minWidth: 32, minHeight: 44)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel(Text("chatMoreAction"))
                     .accessibilityIdentifier("chatMore")

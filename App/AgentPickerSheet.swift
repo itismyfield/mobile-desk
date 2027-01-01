@@ -155,6 +155,7 @@ struct AgentPickerSheet: View {
 }
 
 private struct AgentPickerRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let entry: AgentPickerEntry
     let isSelectedAgent: Bool
     let currentChannelID: String?
@@ -203,17 +204,19 @@ private struct AgentPickerRow: View {
                         .padding(.top, 2)
 
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        AdaptiveAccessibilityStack(horizontalAlignment: .firstTextBaseline, horizontalSpacing: 6) {
                             Text(verbatim: agent.title(locale))
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(.primary)
-                                .lineLimit(1)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
 
                             if let status {
                                 statusBadge(status)
                             }
 
-                            Spacer(minLength: 4)
+                            if !dynamicTypeSize.isAccessibilitySize {
+                                Spacer(minLength: 4)
+                            }
 
                             if let latestDate = entry.latestDate {
                                 Text(verbatim: AgentPickerMetrics.relativeTimestamp(latestDate, locale: locale))

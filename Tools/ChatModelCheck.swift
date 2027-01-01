@@ -22,7 +22,9 @@ private func eventually(_ message: String, line: Int = #line, _ done: () async -
 
 private actor Server {
     private var pages: [String: [BridgeMessage]] = [:]
+    private var delayedReplies: [String: (remainingPolls: Int, messages: [BridgeMessage])] = [:]
     private var olderPages: [String: [BridgeMessage]] = [:]
+    private var nextTurnID = "turn-new"
     private var statuses: [String: (code: Int, error: String)] = [:]
     private var held: Set<String> = []
     private var offline = false
@@ -30,6 +32,10 @@ private actor Server {
     private(set) var origins: [String] = []
 
     func setMessages(_ messages: [BridgeMessage], for key: String) { pages[key] = messages }
+    func setDelayedReply(_ messages: [BridgeMessage], afterEmptyPolls polls: Int, for key: String) {
+        delayedReplies[key] = (polls, messages)
+    }
+    func setNextTurnID(_ turnID: String) { nextTurnID = turnID }
     func setOlder(_ messages: [BridgeMessage], for key: String) { olderPages[key] = messages }
     func setStatus(_ code: Int?, error: String = "failed", for route: String) {
         statuses[route] = code.map { ($0, error) }
@@ -44,7 +50,7 @@ private actor Server {
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         let segments = url.path.split(separator: "/").map(String.init)
         let last = segments.last ?? ""
-        let route = "\(method) \(last == "redeem" || last == "messages" || last == "agents" ? last : "grant")"
+        let route = "\(method) \(last == "redeem" || last == "messages" || last == "agents" || last == "events" ? last : "grant")"
         requests[route, default: 0] += 1
         if offline { throw URLError(.notConnectedToInternet) }
         func reply(_ body: String, _ code: Int = 200) throws -> (Data, URLResponse) {
@@ -53,12 +59,12 @@ private actor Server {
             }
             return (Data(body.utf8), response)
         }
-        let agentID = segments.count >= 2 ? segments[segments.count - 2] : ""
         let query = Dictionary(uniqueKeysWithValues: (parts.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let agentID = last == "events" ? (query["watch_agent"] ?? "") : (segments.count >= 2 ? segments[segments.count - 2] : "")
         let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        let channel = query["channel_id"] ?? body?["channel_id"] as? String
+        let channel = query["channel_id"] ?? query["watch_channel"] ?? body?["channel_id"] as? String
         let key = BridgeClient.conversationKey(agentID: agentID, channelID: channel)
-        while last == "messages", method == "GET", held.contains(key) {
+        while (last == "messages" || last == "events"), method == "GET", held.contains(key) {
             try? await Task.sleep(for: .milliseconds(2))
         }
         if last == "messages", method == "POST", let origin = body?["origin_id"] as? String { origins.append(origin) }
@@ -66,16 +72,29 @@ private actor Server {
             return try reply(#"{"error":"\#(status.error)"}"#, status.code)
         }
         switch route {
+        case "GET events":
+            let turnID = query["watch_turn"] ?? "turn-new"
+            let sse = "id: 1\nevent: task_finished\ndata: {\"seq\":1,\"event_id\":\"turn:\(agentID):\(turnID)\",\"source\":\"agent_turn\",\"kind\":\"completed\",\"agent_id\":\"\(agentID)\",\"agent_name\":\"Alpha\",\"turn_id\":\"\(turnID)\",\"title\":\"Alpha\",\"summary\":\"\"}\n\n"
+            return try reply(sse)
         case "GET agents", "POST redeem":
             return try reply(#"{"agents":["alpha","beta"],"agent_details":[{"id":"alpha","name":"Alpha"},{"id":"beta","name":"Beta"}],"grant_version":"grant-1","expires_in":3600}"#)
         case "GET messages":
             let older = query["before"] != nil
+            if !older, var delayed = delayedReplies[key] {
+                if delayed.remainingPolls > 0 {
+                    delayed.remainingPolls -= 1
+                    delayedReplies[key] = delayed
+                } else {
+                    pages[key] = delayed.messages
+                    delayedReplies.removeValue(forKey: key)
+                }
+            }
             let encoded = try JSONEncoder().encode((older ? olderPages : pages)[key] ?? [])
             let next = !older && olderPages[key] != nil ? #""cursor-1""# : "null"
             return try reply(#"{"agent_id":"\#(agentID)","messages":\#(String(decoding: encoded, as: UTF8.self)),"next_before":\#(next)}"#)
         case "POST messages":
             let origin = body?["origin_id"] as? String ?? ""
-            return try reply(#"{"ok":true,"agent_id":"\#(agentID)","origin_id":"\#(origin)","turn_id":"turn-new","delivery":"delivered","mirrored":false}"#)
+            return try reply(#"{"ok":true,"agent_id":"\#(agentID)","origin_id":"\#(origin)","turn_id":"\#(nextTurnID)","delivery":"delivered","mirrored":false}"#)
         default:
             return try reply("{}")
         }
@@ -200,13 +219,58 @@ private enum ChatModelCheck {
         try await eventually("the message is delivered") { f.model.waitingForReply }
         try expect(f.model.draft.isEmpty && f.model.messages.last?.text == "question" && f.count("sent") == 1, "the sent message shows at once and the draft clears")
         try expect(f.model.isSelectedAgentWorking && f.model.activeTurnAgentID == "alpha", "the agent shows as working")
+        try await eventually("waiting subscribes to shared events stream without reading messages") {
+            let counts = await f.server.requests
+            return counts["GET events", default: 0] == 1 && counts["GET messages", default: 0] == 0
+        }
         await f.server.setMessages([message("turn-new", "user", "question", minute: 3), message("turn-new", "assistant", "answer", minute: 4)], for: "alpha")
         await f.server.release("alpha")
         try await eventually("the reply arrives") { !f.model.waitingForReply }
         try expect(f.model.messages.map(\.text) == ["question", "answer"] && f.model.pendingTurns.isEmpty, "the reply replaces the waiting state without a duplicate question")
         try expect(f.events.contains("reply:answer"), "the reply is announced once")
         let requests = await f.server.requests
-        try expect(requests == ["POST messages": 1, "GET messages": 1], "a reply that is ready takes one send and one read")
+        try expect(requests == ["POST messages": 1, "GET events": 1, "GET messages": 1], "waiting for a reply uses the shared signal and reads messages once when finished")
+
+        await f.server.resetCounts()
+        await f.server.setNextTurnID("turn-long")
+        await f.server.hold("alpha")
+        f.model.draft = "long job"
+        f.model.sendDraft()
+        try await eventually("long job is waiting on shared signal") { f.model.waitingForReply }
+        try await Task.sleep(for: .milliseconds(350))
+        let midRequests = await f.server.requests
+        try expect(midRequests == ["POST messages": 1, "GET events": 1], "long-running task keeps waiting on open stream without polling messages")
+        await f.server.setMessages([
+            message("turn-new", "user", "question", minute: 3),
+            message("turn-new", "assistant", "answer", minute: 4),
+            message("turn-long", "user", "long job", minute: 5),
+            message("turn-long", "assistant", "long answer", minute: 8)
+        ], for: "alpha")
+        await f.server.release("alpha")
+        try await eventually("long job reply arrives") { !f.model.waitingForReply }
+        let longRequests = await f.server.requests
+        try expect(longRequests == ["POST messages": 1, "GET events": 1, "GET messages": 1], "long task reads messages once when finished")
+
+        await f.server.resetCounts()
+        await f.server.setNextTurnID("turn-late")
+        await f.server.setDelayedReply([
+            message("turn-new", "user", "question", minute: 3),
+            message("turn-new", "assistant", "answer", minute: 4),
+            message("turn-long", "user", "long job", minute: 5),
+            message("turn-long", "assistant", "long answer", minute: 8),
+            message("turn-late", "user", "false signal", minute: 9),
+            message("turn-late", "assistant", "late answer", minute: 10)
+        ], afterEmptyPolls: 3, for: "alpha")
+        f.model.draft = "false signal"
+        f.model.sendDraft()
+        try await eventually("reply arrives even after early false signal") {
+            !f.model.waitingForReply && f.model.messages.last?.text == "late answer"
+        }
+        try expect(f.events.contains("reply:late answer"), "late reply after false signal is still announced")
+        let falseSignalRequests = await f.server.requests
+        try expect(falseSignalRequests["GET events"] == 1 && falseSignalRequests["GET messages"] == 4,
+                   "early false signal continues polling past 2 reads until the reply appears")
+        await f.server.setNextTurnID("turn-new")
     }
 
     private static func failedSends(_ folder: URL) async throws {
@@ -317,12 +381,21 @@ private enum ChatModelCheck {
         await f.model.load()
         try expect(!f.model.connected && f.model.bridgeAddress == "https://bridge.example", "an unpaired app keeps the address")
         await f.server.setMessages([message("t1", "assistant", "hello", minute: 1)], for: "alpha")
-        f.model.redeem(BridgePairing(pairingID: "pairing", displayCode: "123456", expiresIn: 300, approved: true))
+        func outcomes() -> [String] { f.events.filter { $0 == "sent" || $0 == "sendFailed" } }
+        let pairing = BridgePairing(pairingID: "pairing", displayCode: "123456", expiresIn: 300, approved: true)
+        await f.server.setStatus(500, for: "POST redeem")
+        f.model.redeem(pairing)
+        try await eventually("failed pairing ends") { !f.model.busy }
+        try expect(!f.model.connected && outcomes() == ["sendFailed"], "a failed pairing reports one failure")
+        await f.server.setStatus(nil, for: "POST redeem")
+        f.model.redeem(pairing)
         try await eventually("pairing ends") { !f.model.busy }
+        try expect(outcomes() == ["sendFailed", "sent"], "an accepted pairing reports success")
         try expect(f.model.connected && f.model.selectedAgentID == "alpha" && f.model.messages.map(\.text) == ["hello"], "pairing opens the first agent")
         f.model.disconnectBridge()
         try await eventually("disconnecting ends") { !f.model.busy }
         try expect(!f.model.connected && f.model.messages.isEmpty && f.model.notice == "deviceRevoked", "disconnecting clears the chat")
+        try expect(outcomes() == ["sendFailed", "sent", "sent"], "disconnecting reports success once")
     }
 
     private static func sharedAccess(_ folder: URL) async throws {

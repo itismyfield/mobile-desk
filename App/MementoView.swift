@@ -282,6 +282,7 @@ struct MementoView: View {
                     try settings.save()
                     status = nil
                     success = "\(profileText("연결 설정을 저장했습니다.", "Connection settings saved.", locale: locale))"
+                    AppHaptics.shared.replySent()
                     if !settings.endpoint.isEmpty {
                         loadCallStartMemories()
                     } else {
@@ -293,6 +294,7 @@ struct MementoView: View {
                 } catch {
                     success = nil
                     status = ((error as? MementoError) ?? .storage).message(locale: locale)
+                    AppHaptics.shared.replyFailed()
                 }
             }
             .accessibilityIdentifier("mementoSaveSettings")
@@ -420,10 +422,12 @@ struct MementoView: View {
                 try await client.remember(note)
                 try Task.checkCancellation()
                 success = "mementoSaved"
+                AppHaptics.shared.replySent()
                 loadCallStartMemories()
             } catch {
                 guard !Task.isCancelled else { return }
                 status = ((error as? MementoError) ?? .unavailable).message(locale: locale)
+                AppHaptics.shared.replyFailed()
             }
         }
     }
@@ -452,10 +456,12 @@ struct MementoView: View {
                     )
                 }
                 success = "\(profileText("기억을 삭제했습니다.", "Memory deleted.", locale: locale))"
+                AppHaptics.shared.replySent()
                 loadCallStartMemories()
             } catch {
                 guard !Task.isCancelled else { return }
                 status = ((error as? MementoError) ?? .unavailable).message(locale: locale)
+                AppHaptics.shared.replyFailed()
             }
         }
     }

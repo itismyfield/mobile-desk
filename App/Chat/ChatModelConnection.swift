@@ -10,12 +10,13 @@ extension ChatModel {
             defer { busy = false }
             do {
                 pairing = try await client.startPairing(bridgeURL: bridgeAddress)
+                onEvent(.sent)
             } catch BridgeError.invalidURL {
-                notice = "bridgeInvalidAddress"
+                fail("bridgeInvalidAddress")
             } catch BridgeError.rateLimited {
-                notice = "bridgeRateLimited"
+                fail("bridgeRateLimited")
             } catch {
-                notice = "pairingUnavailable"
+                fail("pairingUnavailable")
             }
         }
     }
@@ -33,14 +34,16 @@ extension ChatModel {
                     displayCode: active.displayCode
                 )
                 pairing = updated
-                if !updated.approved {
+                if updated.approved {
+                    onEvent(.sent)
+                } else {
                     notice = "pairingStillPending"
                 }
             } catch BridgeError.notFound {
                 pairing = nil
-                notice = "pairingEnded"
+                fail("pairingEnded")
             } catch {
-                notice = "pairingUnavailable"
+                fail("pairingUnavailable")
             }
         }
     }
@@ -82,9 +85,9 @@ extension ChatModel {
                 notice = "pairingStillPending"
             } catch BridgeError.notFound {
                 pairing = nil
-                notice = "pairingEnded"
+                fail("pairingEnded")
             } catch {
-                notice = "redemptionUnconfirmed"
+                fail("redemptionUnconfirmed")
             }
         }
     }
@@ -99,11 +102,17 @@ extension ChatModel {
                 try await client.cancelPairing(bridgeURL: bridgeAddress, pairingID: active.pairingID)
                 pairing = nil
                 notice = "pairingCancelled"
+                onEvent(.sent)
             } catch {
                 pairing = nil
-                notice = "cancellationUnconfirmed"
+                fail("cancellationUnconfirmed")
             }
         }
+    }
+
+    private func fail(_ message: LocalizedStringKey) {
+        notice = message
+        if !Task.isCancelled { onEvent(.sendFailed) }
     }
 
     func disconnectBridge() {
@@ -124,15 +133,16 @@ extension ChatModel {
                 try await client.revokeGrant()
                 await clearLocalState(clearStore: false)
                 notice = "deviceRevoked"
+                onEvent(.sent)
             } catch BridgeError.serverRejected(status: 502, message: "partial_revoke") {
                 await clearLocalState(clearStore: false)
-                notice = "bridgePartialRevoke"
+                fail("bridgePartialRevoke")
             } catch BridgeError.serviceUnavailable {
-                notice = "bridgeRevokeUnavailable"
+                fail("bridgeRevokeUnavailable")
             } catch where Self.isCancellation(error) {
             } catch {
                 await clearLocalState(clearStore: true)
-                notice = "revokeFailed"
+                fail("revokeFailed")
             }
         }
     }

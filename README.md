@@ -45,7 +45,7 @@ Tapping Stop ends control at once. On a locked device, iOS asks you to unlock fi
 **Off, unfinished or untested:**
 
 - Agent cards in chat show sample data in debug builds only. Real messages and button presses are not connected.
-- Screen control is a ChatGPT mode that looks at screenshots and controls the device one step at a time. You can choose it instead of the default, Skydive, when you pick the AI for calls. It uses your ChatGPT plan, so you allow that once when you sign in. If the same action would run a third time on an unchanged screen, it stops and asks you what to do. We have not tested it with a real ChatGPT account yet.
+- Screen control is a ChatGPT mode that looks at screenshots and controls the device one step at a time. You can choose it instead of the default, Skydive, when you pick the AI for calls. It uses your ChatGPT plan, so you allow that once when you sign in. If the same action would run a third time on an unchanged screen, it stops and asks you what to do. We tested it on an iPad with a real ChatGPT account by having it finish a multiplication in Calculator. We have not tested other apps yet.
 - Connecting a device directly to an AgentDesk server, and answering agent cards from the app, is off by default. The server side is still in development. When you turn it on with `--device-status-base-url`, a call ends if the bridge cannot check for revoked devices for 10 minutes.
 
 **Device verification:** Automated checks use synthetic data and do not prove behavior on physical hardware. We have used live ChatGPT calls, enrollment, screen sharing and control on our own iPads, including one over cellular. On an iPad, we also received a 300 MB Taildrop file and a notification while the app was closed, and saw goals appear, change and disappear on the Lock Screen. Treat these as **unverified on device**: every feature on iPhone, Korean text entry in other apps, sharing, widgets, the call Live Activity on a locked device, Bluetooth audio, and the battery and memory use of agent icons.
@@ -151,7 +151,7 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 **꺼져 있거나, 완성되지 않았거나, 시험하지 않은 기능:**
 
 - 대화 속 에이전트 카드는 디버그 빌드에서 견본만 보여 줍니다. 실제 메시지와 버튼은 아직 연결되지 않았습니다.
-- 화면 보고 조작은 ChatGPT가 화면 사진을 보고 한 단계씩 조작하는 방식입니다. 통화할 AI를 고를 때 기본값인 Skydive 대신 선택할 수 있습니다. ChatGPT 구독 사용량을 쓰므로 로그인할 때 한 번 허용해야 합니다. 화면이 그대로인데 같은 조작을 세 번째 하려고 하면 멈추고 어떻게 할지 묻습니다. 실제 ChatGPT 계정으로는 아직 시험하지 않았습니다.
+- 화면 보고 조작은 ChatGPT가 화면 사진을 보고 한 단계씩 조작하는 방식입니다. 통화할 AI를 고를 때 기본값인 Skydive 대신 선택할 수 있습니다. ChatGPT 구독 사용량을 쓰므로 로그인할 때 한 번 허용해야 합니다. 화면이 그대로인데 같은 조작을 세 번째 하려고 하면 멈추고 어떻게 할지 묻습니다. iPad에서 실제 ChatGPT 계정으로 계산기 곱셈을 끝까지 시켜 확인했습니다. 다른 앱은 아직 시험하지 않았습니다.
 - 기기를 AgentDesk 서버에 직접 연결하는 기능과 앱에서 카드에 답하는 기능은 기본으로 꺼져 있습니다. 서버 쪽은 아직 만들고 있습니다. `--device-status-base-url`로 켜면, 브리지가 연결이 끊긴 기기 목록을 10분 동안 확인하지 못할 때 통화를 끝냅니다.
 
 **실제 기기 확인 상태:** 자동 시험은 가상 데이터로 실행하므로 실제 기기에서 잘 된다는 뜻은 아닙니다. ChatGPT 실시간 통화, 기기 등록, 화면 공유와 조작은 저희 iPad에서 써 봤고, 한 대에서는 셀룰러로도 확인했습니다. iPad에서 Taildrop으로 300MB 파일을 받는 것과 앱이 꺼져 있을 때 알림이 오는 것, 잠금 화면에서 목표가 뜨고 바뀌고 사라지는 것도 확인했습니다. 다음은 **실제 기기에서 확인하기 전**입니다. iPhone에서의 모든 기능, 다른 앱에 한글 입력, 공유하기, 위젯, 잠긴 기기에서 통화의 실시간 현황, 블루투스 오디오, 에이전트 아이콘의 배터리와 메모리 사용량.

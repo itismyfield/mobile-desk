@@ -90,17 +90,24 @@ enum GoalDemoMode: Sendable, Equatable {
 }
 #endif
 
+enum ControlActivityUrgency: String, Codable, Hashable, Sendable {
+    case normal
+    case needsAnswer
+}
+
 struct ControlLiveActivitySnapshot: Codable, Hashable, Sendable {
     let active: Bool
     let goalText: String
     let compactGoal: String
     let source: ControlActivitySource
+    let urgency: ControlActivityUrgency
 
     private enum CodingKeys: String, CodingKey {
         case active
         case goalText
         case compactGoal
         case source
+        case urgency
         case statusText
     }
 
@@ -108,7 +115,8 @@ struct ControlLiveActivitySnapshot: Codable, Hashable, Sendable {
         active: Bool,
         goalText: String,
         compactGoal: String? = nil,
-        source: ControlActivitySource = .voiceCall
+        source: ControlActivitySource = .voiceCall,
+        urgency: ControlActivityUrgency = .normal
     ) {
         let normalized = ControlLiveActivityFormatting.normalizeGoal(goalText)
         let finalGoal: String
@@ -130,6 +138,7 @@ struct ControlLiveActivitySnapshot: Codable, Hashable, Sendable {
             self.compactGoal = ControlLiveActivityFormatting.makeCompactGoal(from: finalGoal)
         }
         self.source = source
+        self.urgency = urgency
     }
 
     init(from decoder: any Decoder) throws {
@@ -143,7 +152,8 @@ struct ControlLiveActivitySnapshot: Codable, Hashable, Sendable {
         }
         let compactGoal = try container.decodeIfPresent(String.self, forKey: .compactGoal)
         let source = try container.decodeIfPresent(ControlActivitySource.self, forKey: .source) ?? .voiceCall
-        self.init(active: active, goalText: rawGoal, compactGoal: compactGoal, source: source)
+        let urgency = try container.decodeIfPresent(ControlActivityUrgency.self, forKey: .urgency) ?? .normal
+        self.init(active: active, goalText: rawGoal, compactGoal: compactGoal, source: source, urgency: urgency)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -152,6 +162,7 @@ struct ControlLiveActivitySnapshot: Codable, Hashable, Sendable {
         try container.encode(goalText, forKey: .goalText)
         try container.encode(compactGoal, forKey: .compactGoal)
         try container.encode(source, forKey: .source)
+        try container.encode(urgency, forKey: .urgency)
     }
 }
 
@@ -236,9 +247,6 @@ final class ControlLiveActivityCoalescer {
 
 #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
 import ActivityKit
-#if canImport(NetworkExtension)
-import NetworkExtension
-#endif
 import AppIntents
 
 @available(iOS 17.0, *)
@@ -248,23 +256,27 @@ struct ControlActivityAttributes: ActivityAttributes {
         let goalText: String
         let compactGoal: String
         let source: ControlActivitySource
+        let urgency: ControlActivityUrgency
 
         init(
             active: Bool,
             goalText: String,
             compactGoal: String? = nil,
-            source: ControlActivitySource = .voiceCall
+            source: ControlActivitySource = .voiceCall,
+            urgency: ControlActivityUrgency = .normal
         ) {
             let snapshot = ControlLiveActivitySnapshot(
                 active: active,
                 goalText: goalText,
                 compactGoal: compactGoal,
-                source: source
+                source: source,
+                urgency: urgency
             )
             self.active = snapshot.active
             self.goalText = snapshot.goalText
             self.compactGoal = snapshot.compactGoal
             self.source = snapshot.source
+            self.urgency = snapshot.urgency
         }
 
         init(snapshot: ControlLiveActivitySnapshot) {
@@ -272,6 +284,7 @@ struct ControlActivityAttributes: ActivityAttributes {
             self.goalText = snapshot.goalText
             self.compactGoal = snapshot.compactGoal
             self.source = snapshot.source
+            self.urgency = snapshot.urgency
         }
 
         init(from decoder: any Decoder) throws {
@@ -324,6 +337,7 @@ final class ControlLiveActivityManager {
     private var activityID: String?
     private var desiredGoal: String?
     private var desiredSource: ControlActivitySource = .voiceCall
+    private var desiredUrgency: ControlActivityUrgency = .normal
     private var coalescer: ControlLiveActivityCoalescer?
 
     var isActive: Bool { activityID != nil }
@@ -332,6 +346,7 @@ final class ControlLiveActivityManager {
         activityID = nil
         desiredGoal = nil
         desiredSource = .voiceCall
+        desiredUrgency = .normal
         coalescer?.reset()
         coalescer = nil
         let ids = Activity<ControlActivityAttributes>.activities.compactMap { item -> String? in
@@ -353,17 +368,22 @@ final class ControlLiveActivityManager {
     }
 
     @discardableResult
-    func start(goalText: String, source: ControlActivitySource = .voiceCall) -> String? {
+    func start(
+        goalText: String,
+        source: ControlActivitySource = .voiceCall,
+        urgency: ControlActivityUrgency = .normal
+    ) -> String? {
         desiredGoal = goalText
         desiredSource = source
+        desiredUrgency = urgency
         if activityID != nil {
-            update(goalText: goalText, source: source)
+            update(goalText: goalText, source: source, urgency: urgency)
             return nil
         }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             return "live_activity_disabled"
         }
-        let snapshot = ControlLiveActivitySnapshot(active: true, goalText: goalText, source: source)
+        let snapshot = ControlLiveActivitySnapshot(active: true, goalText: goalText, source: source, urgency: urgency)
         let attributes = ControlActivityAttributes(title: source.displayTitle)
         let state = ControlActivityAttributes.ContentState(snapshot: snapshot)
         let content = ActivityContent(state: state, staleDate: nil)
@@ -395,15 +415,26 @@ final class ControlLiveActivityManager {
     @discardableResult
     func retryIfNeeded() -> String? {
         guard activityID == nil, let goal = desiredGoal else { return nil }
-        return start(goalText: goal, source: desiredSource)
+        return start(goalText: goal, source: desiredSource, urgency: desiredUrgency)
     }
 
-    func update(goalText: String, source: ControlActivitySource? = nil) {
+    func update(
+        goalText: String,
+        source: ControlActivitySource? = nil,
+        urgency: ControlActivityUrgency? = nil
+    ) {
         let resolvedSource = source ?? desiredSource
+        let resolvedUrgency = urgency ?? desiredUrgency
         desiredGoal = goalText
         desiredSource = resolvedSource
+        desiredUrgency = resolvedUrgency
         guard activityID != nil, let coalescer else { return }
-        let snapshot = ControlLiveActivitySnapshot(active: true, goalText: goalText, source: resolvedSource)
+        let snapshot = ControlLiveActivitySnapshot(
+            active: true,
+            goalText: goalText,
+            source: resolvedSource,
+            urgency: resolvedUrgency
+        )
         coalescer.enqueue(snapshot)
     }
 
@@ -448,7 +479,6 @@ final class ActivityPushTokenObserver {
     static let shared = ActivityPushTokenObserver()
     private var startTask: Task<Void, Never>?
     private var activitiesTask: Task<Void, Never>?
-    private var vpnStatusTask: Task<Void, Never>?
     private var tokenTasks = [String: Task<Void, Never>]()
     private var pushToStartToken = ""
     private var activityPushToken = ""
@@ -511,17 +541,6 @@ final class ActivityPushTokenObserver {
                 }
             }
         }
-        #if canImport(NetworkExtension)
-        vpnStatusTask = Task { [weak self] in
-            for await note in NotificationCenter.default.notifications(named: .NEVPNStatusDidChange) {
-                guard let self, !Task.isCancelled else { break }
-                if let conn = note.object as? NEVPNConnection, conn.status != .connected {
-                    continue
-                }
-                self.pushCurrentIfAvailable(force: true)
-            }
-        }
-        #endif
         for existing in Activity<ControlActivityAttributes>.activities {
             observe(activity: existing)
         }

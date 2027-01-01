@@ -6,6 +6,7 @@ struct ChatConnectionView: View {
     @AppStorage("finishOnPause") private var finishOnPause = false
     @AppStorage("chatAutoplay") private var autoplay = false
 
+    @FocusState private var editingAddress: Bool
     @Bindable var model: ChatModel
     let voice: Voice
     let catchUpStore: CatchUpStore
@@ -30,9 +31,15 @@ struct ChatConnectionView: View {
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
+                        .focused($editingAddress)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
-                        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+                        .frame(minHeight: 44)
+                        .background {
+                            RoundedRectangle(cornerRadius: 12)
+                                .fill(Color(uiColor: .tertiarySystemFill))
+                                .onTapGesture { editingAddress = true }
+                        }
                         .disabled(model.busy || model.pairing != nil)
                         .accessibilityIdentifier("bridgeAddress")
 
@@ -57,7 +64,7 @@ struct ChatConnectionView: View {
                                     model.checkStatus(pairing)
                                 }
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
                             .frame(minHeight: 44)
                             .disabled(model.busy)
                             .accessibilityIdentifier("pairingAction")
@@ -67,6 +74,7 @@ struct ChatConnectionView: View {
                             Button("cancelPairing", role: .destructive) {
                                 model.cancel(pairing)
                             }
+                            .buttonStyle(TouchTargetButtonStyle(.automatic))
                             .frame(minHeight: 44)
                             .disabled(model.busy)
                             .accessibilityIdentifier("cancelPairing")
@@ -75,7 +83,7 @@ struct ChatConnectionView: View {
                         Button("beginPairing") {
                             model.beginPairing()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .disabled(model.busy || model.bridgeAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("beginPairing")

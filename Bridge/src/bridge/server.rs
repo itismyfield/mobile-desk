@@ -12,6 +12,7 @@ use crate::bridge::reply::{Failure, not_found, respond};
 use crate::bridge::revocation::{CHECK_TIMEOUT, PARTIAL_REVOKE, RevocationState};
 use crate::bridge::runner::{CallManager, CallSession, CallStartOptions};
 use crate::bridge::state::{StateStore, constant_time_eq};
+use crate::bridge::task_events::{TaskEventHub, TurnWatchTarget};
 use axum::body::{Body, Bytes};
 use axum::extract::DefaultBodyLimit;
 use axum::extract::rejection::{BytesRejection, JsonRejection, PathRejection};
@@ -62,6 +63,7 @@ pub struct BridgeApp {
     pub replay: Arc<Mutex<ReplayCache>>,
     pub automation_origins: Arc<Mutex<AutomationOriginCache>>,
     pub calls: Arc<CallManager>,
+    pub(crate) task_events: Arc<TaskEventHub>,
     pub(crate) revocations: Arc<RevocationState>,
     pub owner_token: Arc<str>,
     pub clock: Clock,
@@ -91,6 +93,7 @@ impl BridgeApp {
             replay: Arc::new(Mutex::new(ReplayCache::default())),
             automation_origins: Arc::new(Mutex::new(AutomationOriginCache::default())),
             calls: Arc::new(CallManager::default()),
+            task_events: Arc::new(TaskEventHub::default()),
             revocations: Arc::new(revocations),
             owner_token: owner_token.into(),
             clock,
@@ -168,6 +171,8 @@ impl BridgeApp {
             .route("/calls/{call_id}/turns", post(submit_turn))
             .route("/calls/{call_id}/events", get(call_events))
             .route("/calls/{call_id}/stop", post(stop_call))
+            .route("/events", get(task_events_stream))
+            .route("/events/ack", post(ack_task_event))
             .route("/pairings", post(start_pairing))
             .fallback(not_found)
             .method_not_allowed_fallback(not_found)
@@ -1263,6 +1268,32 @@ async fn post_agent_message(
     if raw["ok"] != true {
         return Err(Failure::DELIVERY_UNKNOWN);
     }
+    let response_turn_id = raw
+        .get("turn_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let response_channel_id = raw
+        .get("channel_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| channel_id.map(ToOwned::to_owned));
+    let agent_info = app.catalog.get(&agent_id);
+    let agent_name = agent_info
+        .map(|info| info.display_name().to_owned())
+        .unwrap_or_else(|| agent_id.clone());
+    let watch_target = resolve_turn_watch_target(agent_info, response_channel_id.as_deref());
+    app.task_events.watch_agent_turn(
+        adk.clone(),
+        agent_id.clone(),
+        agent_name,
+        response_channel_id,
+        watch_target,
+        response_turn_id,
+    );
     let mirror_text = if saved_attachments.is_empty() {
         req.text.clone()
     } else {
@@ -1730,6 +1761,237 @@ async fn call_events(
     Ok(response)
 }
 
+#[derive(Deserialize, Default)]
+struct TaskEventsQuery {
+    in_call: Option<u8>,
+    watch_agent: Option<String>,
+    watch_channel: Option<String>,
+    watch_turn: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AckTaskEventRequest {
+    id: String,
+}
+
+fn resolve_turn_watch_target(
+    agent_info: Option<&crate::bridge::config::AgentInfo>,
+    channel_id: Option<&str>,
+) -> TurnWatchTarget {
+    let Some(ch) = channel_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return TurnWatchTarget::AnyBase;
+    };
+    if let Some(provider) = agent_info.and_then(|info| info.base_channel_provider(ch)) {
+        TurnWatchTarget::BaseChannel {
+            provider: provider.to_owned(),
+        }
+    } else {
+        TurnWatchTarget::Thread(ch.to_owned())
+    }
+}
+
+async fn task_events_stream(
+    State(app): State<BridgeApp>,
+    Extension(DeviceKey(key)): Extension<DeviceKey>,
+    Query(query): Query<TaskEventsQuery>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let now = app.now();
+    let version = proof::only_header(&headers, "mobile-grant-version");
+    let grant = app
+        .store
+        .lock()
+        .map_err(|_| Failure::INTERNAL)?
+        .versioned_grant(&key, version, now)?;
+    let after_seq =
+        proof::only_header(&headers, "last-event-id").and_then(|v| v.parse::<u64>().ok());
+    let in_call = query.in_call == Some(1);
+    let (mut history, rx, guard) = app.task_events.subscribe(&key, after_seq, in_call);
+    if let Some(agent_id) = query
+        .watch_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && grant.agents.iter().any(|id| id == agent_id)
+        && let Some(agent_info) = app.catalog.get(agent_id)
+    {
+        if let Some(existing) = app.task_events.recent_turn_event(
+            agent_id,
+            query.watch_channel.as_deref(),
+            query.watch_turn.as_deref(),
+        ) {
+            if !history.iter().any(|ev| ev.event_id == existing.event_id) {
+                history.push(existing);
+            }
+        } else {
+            let adk = AdkClient::from_config(&app.config);
+            let agent_name = agent_info.display_name().to_owned();
+            let watch_target =
+                resolve_turn_watch_target(Some(agent_info), query.watch_channel.as_deref());
+            app.task_events.watch_agent_turn(
+                adk,
+                agent_id.to_owned(),
+                agent_name,
+                query.watch_channel.clone(),
+                watch_target,
+                query.watch_turn.clone(),
+            );
+        }
+    }
+    let updates = app.revocations.list.subscribe();
+    let clock = app.clock;
+    let store = Arc::clone(&app.store);
+    let grant_version_str = grant.grant_version.simple().to_string();
+    let device_key = key.clone();
+    let emitted_seqs: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    let combined = stream::unfold(
+        (
+            history.into_iter(),
+            rx,
+            updates,
+            guard,
+            grant,
+            store,
+            device_key,
+            grant_version_str,
+            emitted_seqs,
+        ),
+        move |(
+            mut history,
+            mut rx,
+            mut updates,
+            guard,
+            grant,
+            store,
+            device_key,
+            grant_version_str,
+            mut emitted_seqs,
+        )| {
+            let clock = clock.clone();
+            async move {
+                loop {
+                    let remaining_secs = grant.expires_at.saturating_sub(clock());
+                    if remaining_secs <= 0 {
+                        return None;
+                    }
+                    let ev = if let Some(ev) = history.next() {
+                        ev
+                    } else {
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(remaining_secs as u64)) => {
+                                return None;
+                            }
+                            changed = updates.changed() => {
+                                changed.ok()?;
+                                if !updates.borrow().allows_device(&device_key) {
+                                    return None;
+                                }
+                                continue;
+                            }
+                            result = rx.recv() => match result {
+                                Ok(ev) => ev,
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                                Err(_) => return None,
+                            }
+                        }
+                    };
+                    if !emitted_seqs.insert(ev.seq) {
+                        continue;
+                    }
+                    if !ev.agent_id.is_empty() && !grant.agents.iter().any(|id| id == &ev.agent_id)
+                    {
+                        continue;
+                    }
+                    while !updates.borrow().fresh(clock()) {
+                        let remaining_secs = grant.expires_at.saturating_sub(clock());
+                        if remaining_secs <= 0 {
+                            return None;
+                        }
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(remaining_secs as u64)) => {
+                                return None;
+                            }
+                            changed = updates.changed() => {
+                                changed.ok()?;
+                            }
+                        }
+                    }
+                    if !updates.borrow().allows_device(&device_key) {
+                        return None;
+                    }
+                    let grant_still_valid = store
+                        .lock()
+                        .ok()
+                        .and_then(|mut s| {
+                            s.versioned_grant(&device_key, Some(&grant_version_str), clock())
+                                .ok()
+                        })
+                        .is_some();
+                    if !grant_still_valid {
+                        return None;
+                    }
+                    if let Ok(data) = serde_json::to_string(&ev) {
+                        let item = Ok::<Event, Infallible>(
+                            Event::default()
+                                .id(ev.seq.to_string())
+                                .event("task_finished")
+                                .data(data),
+                        );
+                        return Some((
+                            item,
+                            (
+                                history,
+                                rx,
+                                updates,
+                                guard,
+                                grant,
+                                store,
+                                device_key,
+                                grant_version_str,
+                                emitted_seqs,
+                            ),
+                        ));
+                    }
+                }
+            }
+        },
+    );
+    let sse = Sse::new(combined).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)));
+    let mut response = sse.into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    Ok(response)
+}
+
+async fn ack_task_event(
+    State(app): State<BridgeApp>,
+    Extension(DeviceKey(key)): Extension<DeviceKey>,
+    headers: HeaderMap,
+    payload: Result<Json<AckTaskEventRequest>, JsonRejection>,
+) -> Result<Response, Failure> {
+    let now = app.now();
+    let version = proof::only_header(&headers, "mobile-grant-version");
+    let grant = app
+        .store
+        .lock()
+        .map_err(|_| Failure::INTERNAL)?
+        .versioned_grant(&key, version, now)?;
+    let Json(req) = payload.map_err(|_| Failure::INVALID)?;
+    let id = req.id.trim();
+    if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
+        return Err(Failure::INVALID);
+    }
+    let Some(agent_id) = app.task_events.event_agent_id(id) else {
+        return Err(Failure::NOT_FOUND);
+    };
+    if !agent_id.is_empty() && !grant.agents.iter().any(|allowed| allowed == &agent_id) {
+        return Err(Failure(StatusCode::FORBIDDEN, "forbidden"));
+    }
+    let _ = app.task_events.ack(&key, id);
+    Ok(respond(StatusCode::OK, json!({ "ok": true })))
+}
+
 async fn stop_call(
     State(app): State<BridgeApp>,
     Extension(DeviceKey(key)): Extension<DeviceKey>,
@@ -1971,6 +2233,7 @@ pub async fn serve(app: BridgeApp) -> Result<(), String> {
         Arc::clone(&app.catalog),
         Arc::clone(&app.clock),
         app.revocations.list.subscribe(),
+        Arc::clone(&app.task_events),
         stop_tx.subscribe(),
     );
 
