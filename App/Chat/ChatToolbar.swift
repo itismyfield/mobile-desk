@@ -7,6 +7,8 @@ struct ChatToolbar: ToolbarContent {
     @Binding var search: ChatSearchState
     @Binding var showingAgentPicker: Bool
     @Binding var showingSettingsSheet: Bool
+    @Binding var showingModelPicker: Bool
+    @Binding var showingNewConversationConfirm: Bool
     @FocusState.Binding var editing: Bool
     @FocusState.Binding var searchFocused: Bool
 
@@ -48,6 +50,12 @@ struct ChatToolbar: ToolbarContent {
                             if model.isSelectedAgentWorking {
                                 Text("chatAgentStatusWorking")
                                     .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else if let activeModel = model.currentConversationModel,
+                                      !activeModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text(verbatim: activeModel)
+                                    .font(.caption2.monospaced())
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
@@ -99,6 +107,27 @@ struct ChatToolbar: ToolbarContent {
                         }
                         .disabled(model.hasMissingSelection)
                         .accessibilityIdentifier("chatSearchButton")
+
+                        Button {
+                            showingNewConversationConfirm = true
+                        } label: {
+                            Label("chatNewConversationAction", systemImage: "square.and.pencil")
+                        }
+                        .disabled(model.hasMissingSelection || model.offlineCache || model.startingNewConversation)
+                        .accessibilityIdentifier("chatNewConversationButton")
+
+                        Button {
+                            showingModelPicker = true
+                        } label: {
+                            Label {
+                                Text(verbatim: modelMenuLabel)
+                            } icon: {
+                                Image(systemName: "cpu")
+                            }
+                        }
+                        .disabled(model.hasMissingSelection || model.offlineCache)
+                        .accessibilityIdentifier("chatChangeModelButton")
+
                         Button {
                             showingSettingsSheet = true
                         } label: {
@@ -125,6 +154,12 @@ struct ChatToolbar: ToolbarContent {
                 }
             }
         }
+    }
+    private var modelMenuLabel: String {
+        let base = String(localized: "chatChangeModelAction", locale: locale)
+        let current = model.currentConversationModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolved = current.isEmpty ? String(localized: "chatModelDefaultName", locale: locale) : current
+        return "\(base) · \(resolved)"
     }
 }
 

@@ -154,6 +154,16 @@ impl BridgeApp {
                     .post(post_agent_message)
                     .layer(DefaultBodyLimit::max(MAX_MESSAGE_BODY_BYTES)),
             )
+            .route("/agents/{id}/stop", post(stop_agent_reply))
+            .route(
+                "/agents/{id}/new-conversation",
+                post(start_new_conversation),
+            )
+            .route(
+                "/agents/{id}/conversation-settings",
+                get(get_conversation_settings),
+            )
+            .route("/agents/{id}/model", post(set_conversation_model))
             .route("/latest-messages", get(get_latest_messages))
             .route("/catchup", get(get_catchup))
             .route("/catchup/{id}/selection", post(post_catchup_selection))
@@ -1168,6 +1178,318 @@ async fn get_agent_messages(
     Ok(respond(
         StatusCode::OK,
         project_agent_messages(&raw, &agent_id),
+    ))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct AgentChannelActionRequest {
+    #[serde(default)]
+    channel_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetConversationModelRequest {
+    #[serde(default)]
+    channel_id: Option<String>,
+    model: String,
+}
+
+#[derive(Deserialize, Default)]
+struct ConversationSettingsQuery {
+    channel_id: Option<String>,
+}
+
+fn valid_model_selector(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    if trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn resolve_agent_channel(
+    catalog: &crate::bridge::config::AgentCatalog,
+    agent_id: &str,
+    requested_channel_id: Option<&str>,
+) -> Result<(Option<String>, String), Failure> {
+    let agent = catalog.get(agent_id).ok_or(Failure::NOT_FOUND)?;
+    if let Some(ch) = requested_channel_id {
+        if let Some(matched) = agent.channels.iter().find(|c| c.id == ch) {
+            return Ok((Some(matched.id.clone()), matched.provider.clone()));
+        }
+        return Err(Failure::NOT_FOUND);
+    }
+    if let Some(primary) = agent.channels.first() {
+        return Ok((Some(primary.id.clone()), primary.provider.clone()));
+    }
+    Ok((None, "claude".to_owned()))
+}
+
+fn available_models_for_provider(provider: &str, current: Option<&str>) -> Vec<String> {
+    let base: &[&str] = match provider {
+        "codex" => &["default", "gpt-6-luna", "gpt-6.3-astra"],
+        "antigravity" => &["default", "gemini-4-neon-high", "gemini-4-neon-medium"],
+        _ => &["default", "opus", "sonnet", "haiku"],
+    };
+    let mut models: Vec<String> = base.iter().map(|s| (*s).to_owned()).collect();
+    if let Some(cur) = current.map(str::trim).filter(|s| !s.is_empty())
+        && !models.iter().any(|m| m.eq_ignore_ascii_case(cur))
+    {
+        models.push(cur.to_owned());
+    }
+    models
+}
+
+async fn stop_agent_reply(
+    State(app): State<BridgeApp>,
+    Extension(DeviceKey(key)): Extension<DeviceKey>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Failure> {
+    let now = app.now();
+    let version = proof::only_header(&headers, "mobile-grant-version");
+    let grant = app
+        .store
+        .lock()
+        .map_err(|_| Failure::INTERNAL)?
+        .versioned_grant(&key, version, now)?;
+    let Path(agent_id) = id?;
+    if !grant.agents.contains(&agent_id) {
+        return Err(Failure::NOT_FOUND);
+    }
+    let req: AgentChannelActionRequest = if body.is_empty() {
+        AgentChannelActionRequest::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|_| Failure::INVALID)?
+    };
+    let requested = valid_optional_channel_id(req.channel_id.as_deref())?;
+    let (channel_id, _) = resolve_agent_channel(&app.catalog, &agent_id, requested)?;
+    let adk = AdkClient::from_config(&app.config);
+    let outcome = match channel_id.as_deref() {
+        Some(ch) => adk.cancel_channel_turn(ch).await,
+        None => adk.stop_agent_turn(&agent_id).await,
+    };
+    match outcome {
+        Ok((_, raw)) => Ok(respond(
+            StatusCode::OK,
+            json!({
+                "ok": true,
+                "stopped": true,
+                "already_idle": false,
+                "channel_id": channel_id,
+                "turn_id": raw.get("turn_id").and_then(Value::as_str),
+            }),
+        )),
+        Err(Failure::NOT_FOUND) => Ok(respond(
+            StatusCode::OK,
+            json!({
+                "ok": true,
+                "stopped": false,
+                "already_idle": true,
+                "channel_id": channel_id,
+            }),
+        )),
+        Err(err) => Err(err),
+    }
+}
+
+async fn start_new_conversation(
+    State(app): State<BridgeApp>,
+    Extension(DeviceKey(key)): Extension<DeviceKey>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Failure> {
+    let now = app.now();
+    let version = proof::only_header(&headers, "mobile-grant-version");
+    let grant = app
+        .store
+        .lock()
+        .map_err(|_| Failure::INTERNAL)?
+        .versioned_grant(&key, version, now)?;
+    let Path(agent_id) = id?;
+    if !grant.agents.contains(&agent_id) {
+        return Err(Failure::NOT_FOUND);
+    }
+    let req: AgentChannelActionRequest = if body.is_empty() {
+        AgentChannelActionRequest::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|_| Failure::INVALID)?
+    };
+    let requested = valid_optional_channel_id(req.channel_id.as_deref())?;
+    let (channel_id, _) = resolve_agent_channel(&app.catalog, &agent_id, requested)?;
+    let Some(ch) = channel_id else {
+        return Err(Failure::NOT_FOUND);
+    };
+    let adk = AdkClient::from_config(&app.config);
+    let (_, raw) = adk
+        .clear_channel_session(&ch, "mobile-desk new conversation")
+        .await?;
+    let cleared = raw.get("cleared").and_then(Value::as_bool) == Some(true);
+    if !cleared {
+        return Err(Failure::UPSTREAM);
+    }
+    Ok(respond(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "cleared": true,
+            "channel_id": ch,
+            "turn_stopped": raw.get("turn_stopped").and_then(Value::as_bool).unwrap_or(false),
+            "notice": raw.get("notice").and_then(Value::as_str).unwrap_or(""),
+        }),
+    ))
+}
+
+async fn get_conversation_settings(
+    State(app): State<BridgeApp>,
+    Extension(DeviceKey(key)): Extension<DeviceKey>,
+    id: Result<Path<String>, PathRejection>,
+    Query(query): Query<ConversationSettingsQuery>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let now = app.now();
+    let version = proof::only_header(&headers, "mobile-grant-version");
+    let grant = app
+        .store
+        .lock()
+        .map_err(|_| Failure::INTERNAL)?
+        .versioned_grant(&key, version, now)?;
+    let Path(agent_id) = id?;
+    if !grant.agents.contains(&agent_id) {
+        return Err(Failure::NOT_FOUND);
+    }
+    let requested = valid_optional_channel_id(query.channel_id.as_deref())?;
+    let (channel_id, mut provider) = resolve_agent_channel(&app.catalog, &agent_id, requested)?;
+    let adk = AdkClient::from_config(&app.config);
+    let mut current_model: Option<String> = None;
+    let mut active_turn = false;
+    let (sessions_ok, turn_ok) =
+        match tokio::join!(adk.fetch_sessions(), adk.fetch_agent_turn(&agent_id),) {
+            (Err(err), Err(_)) => return Err(err),
+            (s, t) => (s.ok(), t.ok()),
+        };
+    if let Some((_, raw)) = sessions_ok
+        && let Some(sessions) = raw.get("sessions").and_then(Value::as_array)
+    {
+        let matched = sessions.iter().find(|s| {
+            let same_agent = s.get("agent_id").and_then(Value::as_str) == Some(agent_id.as_str());
+            if !same_agent {
+                return false;
+            }
+            match channel_id.as_deref() {
+                Some(ch) => s.get("channel_id").and_then(Value::as_str) == Some(ch),
+                None => true,
+            }
+        });
+        if let Some(session) = matched {
+            if let Some(p) = session
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                provider = p.to_owned();
+            }
+            current_model = session
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            active_turn = session
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(crate::bridge::task_events::is_active_status);
+        }
+    }
+    if let Some((_, turn_raw)) = turn_ok {
+        let turn_matches = match channel_id.as_deref() {
+            Some(ch) => {
+                let target = resolve_turn_watch_target(app.catalog.get(&agent_id), Some(ch));
+                crate::bridge::task_events::inspect_turn_status(&turn_raw, &target).0
+            }
+            None => {
+                crate::bridge::task_events::inspect_turn_status(
+                    &turn_raw,
+                    &TurnWatchTarget::AnyBase,
+                )
+                .0
+            }
+        };
+        if turn_matches {
+            active_turn = true;
+        }
+    }
+    let available_models = available_models_for_provider(&provider, current_model.as_deref());
+    Ok(respond(
+        StatusCode::OK,
+        json!({
+            "agent_id": agent_id,
+            "channel_id": channel_id,
+            "provider": provider,
+            "model": current_model,
+            "available_models": available_models,
+            "active_turn": active_turn,
+        }),
+    ))
+}
+
+async fn set_conversation_model(
+    State(app): State<BridgeApp>,
+    Extension(DeviceKey(key)): Extension<DeviceKey>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    body: Result<Json<SetConversationModelRequest>, JsonRejection>,
+) -> Result<Response, Failure> {
+    let now = app.now();
+    let version = proof::only_header(&headers, "mobile-grant-version");
+    let grant = app
+        .store
+        .lock()
+        .map_err(|_| Failure::INTERNAL)?
+        .versioned_grant(&key, version, now)?;
+    let Path(agent_id) = id?;
+    if !grant.agents.contains(&agent_id) {
+        return Err(Failure::NOT_FOUND);
+    }
+    let Json(req) = body?;
+    let Some(model) = valid_model_selector(&req.model) else {
+        return Err(Failure::INVALID);
+    };
+    let requested = valid_optional_channel_id(req.channel_id.as_deref())?;
+    let (channel_id, provider) = resolve_agent_channel(&app.catalog, &agent_id, requested)?;
+    let Some(ch) = channel_id else {
+        return Err(Failure::NOT_FOUND);
+    };
+    let adk = AdkClient::from_config(&app.config);
+    let (_, raw) = adk.set_channel_model(&ch, &model).await?;
+    let effective_model = if model.eq_ignore_ascii_case("default") {
+        None
+    } else {
+        Some(model)
+    };
+    Ok(respond(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "agent_id": agent_id,
+            "channel_id": ch,
+            "provider": raw.get("provider").and_then(Value::as_str).unwrap_or(&provider),
+            "model": effective_model,
+            "outcome": raw.get("outcome").and_then(Value::as_str).unwrap_or("applied"),
+            "notice": raw.get("notice").and_then(Value::as_str).unwrap_or(""),
+        }),
     ))
 }
 

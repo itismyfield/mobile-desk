@@ -287,9 +287,12 @@ final class BridgeClient: Sendable {
         throw BridgeError.serviceUnavailable
     }
 
-    func handleFailure(status: Int, data: Data) async -> BridgeError {
+    func handleFailure(status: Int, data: Data, expectedGrantVersion: String? = nil) async -> BridgeError {
         let err = mapFailure(status: status, data: data)
         if err == .unauthorized {
+            if let expectedGrantVersion, await store.current().grantVersion != expectedGrantVersion {
+                return err
+            }
             try? await store.clearGrant()
         }
         return err

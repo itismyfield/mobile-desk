@@ -10,6 +10,18 @@ enum ChatDemoMode {
         isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-incoming-reply")
     }
 
+    static var showsWorkingStatus: Bool {
+        isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-working")
+    }
+
+    static var showsModelPicker: Bool {
+        isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-model-picker")
+    }
+
+    static var showsNewConversationConfirm: Bool {
+        isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-new-conversation")
+    }
+
     private struct CardTransport: AgentCardTransport {
         func send(_ press: AgentCardPress) async throws {
             try await Task.sleep(for: .milliseconds(600))

@@ -104,6 +104,83 @@ struct BridgeDecisionResult: Codable, Sendable, Equatable {
     }
 }
 
+struct BridgeStopReplyResult: Codable, Sendable, Equatable {
+    let ok: Bool
+    let stopped: Bool
+    let alreadyIdle: Bool
+    let channelID: String?
+    let turnID: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case ok, stopped
+        case alreadyIdle = "already_idle"
+        case channelID = "channel_id"
+        case turnID = "turn_id"
+    }
+}
+
+struct BridgeNewConversationResult: Codable, Sendable, Equatable {
+    let ok: Bool
+    let cleared: Bool
+    let channelID: String?
+    let turnStopped: Bool
+    let notice: String
+
+    private enum CodingKeys: String, CodingKey {
+        case ok, cleared, notice
+        case channelID = "channel_id"
+        case turnStopped = "turn_stopped"
+    }
+}
+
+struct BridgeConversationSettings: Codable, Sendable, Equatable {
+    let agentID: String
+    let channelID: String?
+    let provider: String
+    let model: String?
+    let availableModels: [String]
+    let activeTurn: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case provider, model
+        case agentID = "agent_id"
+        case channelID = "channel_id"
+        case availableModels = "available_models"
+        case activeTurn = "active_turn"
+    }
+
+    var withoutActiveTurn: BridgeConversationSettings {
+        replacing(model: model, activeTurn: false)
+    }
+
+    func replacing(model: String?, activeTurn: Bool) -> BridgeConversationSettings {
+        BridgeConversationSettings(
+            agentID: agentID,
+            channelID: channelID,
+            provider: provider,
+            model: model,
+            availableModels: availableModels,
+            activeTurn: activeTurn
+        )
+    }
+}
+
+struct BridgeModelChangeResult: Codable, Sendable, Equatable {
+    let ok: Bool
+    let agentID: String
+    let channelID: String?
+    let provider: String
+    let model: String?
+    let outcome: String
+    let notice: String
+
+    private enum CodingKeys: String, CodingKey {
+        case ok, provider, model, outcome, notice
+        case agentID = "agent_id"
+        case channelID = "channel_id"
+    }
+}
+
 extension BridgeClient {
     func fetchMessages(agentID: String, limit: Int = 20, before: String? = nil, channelID: String? = nil) async throws -> BridgeMessagesPage {
         guard Self.validPathSegment(agentID) else { throw BridgeError.invalidInput }
@@ -124,7 +201,7 @@ extension BridgeClient {
             jsonBody: nil
         )
         guard status == 200, let page = try? JSONDecoder().decode(BridgeMessagesPage.self, from: data) else {
-            let err = await handleFailure(status: status, data: data)
+            let err = await handleFailure(status: status, data: data, expectedGrantVersion: grantVersion)
             if err == .forbidden || err == .notFound {
                 let key = Self.conversationKey(agentID: agentID, channelID: channelID)
                 try? await store.update { state in
@@ -295,5 +372,91 @@ extension BridgeClient {
             }
         }
         return receipt
+    }
+
+    func stopAgentReply(agentID: String, channelID: String? = nil) async throws -> BridgeStopReplyResult {
+        guard Self.validPathSegment(agentID) else { throw BridgeError.invalidInput }
+        let (base, grantVersion) = try await requireGrant()
+        var payload: [String: Any] = [:]
+        if let channelID, !channelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["channel_id"] = channelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let (data, status) = try await send(
+            base: base,
+            method: "POST",
+            path: "/api/mobile/v1/agents/\(agentID)/stop",
+            grantVersion: grantVersion,
+            jsonBody: body
+        )
+        guard status == 200, let result = try? JSONDecoder().decode(BridgeStopReplyResult.self, from: data) else {
+            throw await handleFailure(status: status, data: data, expectedGrantVersion: grantVersion)
+        }
+        return result
+    }
+
+    func startNewConversation(agentID: String, channelID: String? = nil) async throws -> BridgeNewConversationResult {
+        guard Self.validPathSegment(agentID) else { throw BridgeError.invalidInput }
+        let (base, grantVersion) = try await requireGrant()
+        var payload: [String: Any] = [:]
+        if let channelID, !channelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["channel_id"] = channelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let (data, status) = try await send(
+            base: base,
+            method: "POST",
+            path: "/api/mobile/v1/agents/\(agentID)/new-conversation",
+            grantVersion: grantVersion,
+            jsonBody: body
+        )
+        guard status == 200, let result = try? JSONDecoder().decode(BridgeNewConversationResult.self, from: data) else {
+            throw await handleFailure(status: status, data: data, expectedGrantVersion: grantVersion)
+        }
+        return result
+    }
+
+    func fetchConversationSettings(agentID: String, channelID: String? = nil) async throws -> BridgeConversationSettings {
+        guard Self.validPathSegment(agentID) else { throw BridgeError.invalidInput }
+        let (base, grantVersion) = try await requireGrant()
+        var queryItems: [URLQueryItem] = []
+        if let channelID, !channelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            queryItems.append(URLQueryItem(name: "channel_id", value: channelID.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        let (data, status) = try await send(
+            base: base,
+            method: "GET",
+            path: "/api/mobile/v1/agents/\(agentID)/conversation-settings",
+            queryItems: queryItems,
+            grantVersion: grantVersion,
+            jsonBody: nil
+        )
+        guard status == 200, let result = try? JSONDecoder().decode(BridgeConversationSettings.self, from: data) else {
+            throw await handleFailure(status: status, data: data, expectedGrantVersion: grantVersion)
+        }
+        return result
+    }
+
+    func changeConversationModel(agentID: String, channelID: String? = nil, model: String) async throws -> BridgeModelChangeResult {
+        guard Self.validPathSegment(agentID) else { throw BridgeError.invalidInput }
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty, trimmedModel.utf8.count <= 64 else { throw BridgeError.invalidInput }
+        let (base, grantVersion) = try await requireGrant()
+        var payload: [String: Any] = ["model": trimmedModel]
+        if let channelID, !channelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["channel_id"] = channelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let (data, status) = try await send(
+            base: base,
+            method: "POST",
+            path: "/api/mobile/v1/agents/\(agentID)/model",
+            grantVersion: grantVersion,
+            jsonBody: body
+        )
+        guard status == 200, let result = try? JSONDecoder().decode(BridgeModelChangeResult.self, from: data) else {
+            throw await handleFailure(status: status, data: data, expectedGrantVersion: grantVersion)
+        }
+        return result
     }
 }

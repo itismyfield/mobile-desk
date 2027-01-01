@@ -177,25 +177,33 @@ struct ChatWorkingStatus: View {
     let model: ChatModel
 
     var body: some View {
-        HStack(spacing: 10) {
-            if reduceMotion {
-                Image(systemName: "ellipsis.circle")
-                    .foregroundStyle(.tint)
-            } else {
-                ProgressView()
-                    .controlSize(.small)
+        AdaptiveAccessibilityStack(horizontalSpacing: 10, verticalSpacing: 8) {
+            HStack(spacing: 10) {
+                if reduceMotion {
+                    Image(systemName: "ellipsis.circle")
+                        .foregroundStyle(.tint)
+                        .accessibilityHidden(true)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Text("waiting")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Text("waiting")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button("cancelWait") {
-                model.cancelWaiting()
+
+            Button(role: .destructive) {
+                Task { await model.stopActiveReply() }
+            } label: {
+                Text(model.stoppingReply ? "chatStoppingReply" : "chatStopReply")
+                    .font(.footnote.weight(.medium))
             }
-            .font(.footnote.weight(.medium))
-            .buttonStyle(TouchTargetButtonStyle(.automatic))
+            .buttonStyle(TouchTargetButtonStyle(.bordered))
+            .controlSize(.small)
             .frame(minHeight: 44)
-            .accessibilityIdentifier("cancelWait")
+            .disabled(model.stoppingReply || model.offlineCache)
+            .accessibilityIdentifier("stopReply")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)

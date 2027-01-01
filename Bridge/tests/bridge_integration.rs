@@ -6247,3 +6247,279 @@ async fn call_session_delivers_completed_task_context_passively_without_chat_ech
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
+
+#[tokio::test]
+async fn chat_conversation_controls_stop_clear_and_switch_model_with_channel_isolation() {
+    use axum::{
+        Json, Router,
+        extract::{Path as AxPath, State as AxState},
+        routing::{get, post},
+    };
+    use std::sync::Mutex as StdMutex;
+    use tokio::net::TcpListener;
+
+    #[derive(Default)]
+    struct ControlsAdkState {
+        calls: StdMutex<Vec<(String, Value)>>,
+        active_turn: StdMutex<bool>,
+        model: StdMutex<Option<String>>,
+    }
+
+    let state = Arc::new(ControlsAdkState {
+        calls: StdMutex::new(Vec::new()),
+        active_turn: StdMutex::new(true),
+        model: StdMutex::new(Some("opus".to_owned())),
+    });
+
+    let app = Router::new()
+        .route(
+            "/api/sessions",
+            get(|AxState(st): AxState<Arc<ControlsAdkState>>| async move {
+                let model = st.model.lock().unwrap().clone();
+                let active = *st.active_turn.lock().unwrap();
+                Json(json!({
+                    "sessions": [
+                        {
+                            "agent_id": "alpha",
+                            "channel_id": "111",
+                            "provider": "claude",
+                            "model": model,
+                            "status": if active { "turn_active" } else { "idle" }
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/api/agents/{id}/turn",
+            get(
+                |AxState(st): AxState<Arc<ControlsAdkState>>, AxPath(_id): AxPath<String>| async move {
+                    let active = *st.active_turn.lock().unwrap();
+                    Json(json!({
+                        "active": active,
+                        "provider": "claude",
+                        "thread_channel_id": Value::Null
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/api/turns/{channel_id}/cancel",
+            post(
+                |AxState(st): AxState<Arc<ControlsAdkState>>, AxPath(ch): AxPath<String>| async move {
+                    st.calls
+                        .lock()
+                        .unwrap()
+                        .push((format!("POST /api/turns/{ch}/cancel"), json!({})));
+                    let mut active = st.active_turn.lock().unwrap();
+                    if *active {
+                        *active = false;
+                        (
+                            StatusCode::OK,
+                            Json(json!({ "ok": true, "turn_id": "turn-stop-1" })),
+                        )
+                    } else {
+                        (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({ "error": "no active turn" })),
+                        )
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/channels/{id}/clear",
+            post(
+                |AxState(st): AxState<Arc<ControlsAdkState>>,
+                 AxPath(ch): AxPath<String>,
+                 Json(body): Json<Value>| async move {
+                    st.calls
+                        .lock()
+                        .unwrap()
+                        .push((format!("POST /api/channels/{ch}/clear"), body));
+                    *st.active_turn.lock().unwrap() = false;
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "channel_id": ch,
+                            "cleared": true,
+                            "turn_stopped": false,
+                            "notice": "세션을 초기화했어요."
+                        })),
+                    )
+                },
+            ),
+        )
+        .route(
+            "/api/channels/{id}/settings",
+            post(
+                |AxState(st): AxState<Arc<ControlsAdkState>>,
+                 AxPath(ch): AxPath<String>,
+                 Json(body): Json<Value>| async move {
+                    st.calls
+                        .lock()
+                        .unwrap()
+                        .push((format!("POST /api/channels/{ch}/settings"), body.clone()));
+                    let next = body
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .unwrap_or("default");
+                    *st.model.lock().unwrap() = if next == "default" {
+                        None
+                    } else {
+                        Some(next.to_owned())
+                    };
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "channel_id": ch,
+                            "provider": "claude",
+                            "outcome": "deferred",
+                            "notice": "모델을 저장했어요."
+                        })),
+                    )
+                },
+            ),
+        )
+        .with_state(Arc::clone(&state));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut h = TestHarness::with_adk(format!("http://{addr}"), None, None, false);
+    let yaml = "agents:\n  - id: alpha\n    name: Alpha\n    channels:\n      claude:\n        id: \"111\"\n        name: alpha-cc\n        provider: claude\n  - id: beta\n    name: Beta\n    channels:\n      codex:\n        id: \"222\"\n        name: beta-cdx\n        provider: codex\n";
+    fs::write(&h.yaml_path, yaml).unwrap();
+    let config = (*h.app.config).clone();
+    let now = h.now.clone();
+    h.app = BridgeApp::new(
+        config,
+        AgentCatalog::load_yaml(&h.yaml_path).unwrap(),
+        StateStore::open(&h.state_dir, 300, 2_592_000, 5, 60).unwrap(),
+        h.owner_token.clone(),
+        Arc::new(move || now.load(Ordering::SeqCst)),
+    );
+
+    let phone = DeviceSigner::generate();
+    let grant = h.pair_and_grant(&phone, &["alpha"]).await;
+
+    let (st, _, settings) = h
+        .device_req(
+            &phone,
+            Method::GET,
+            "/api/mobile/v1/agents/alpha/conversation-settings?channel_id=111",
+            Some(&grant),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(settings["model"], "opus");
+    assert_eq!(settings["active_turn"], true);
+    assert!(
+        settings["available_models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m == "sonnet")
+    );
+
+    let (cross_st, _, _) = h
+        .device_req(
+            &phone,
+            Method::POST,
+            "/api/mobile/v1/agents/alpha/new-conversation",
+            Some(&grant),
+            Some(json!({ "channel_id": "222" })),
+        )
+        .await;
+    assert_eq!(cross_st, StatusCode::NOT_FOUND);
+
+    let (ungranted_st, _, _) = h
+        .device_req(
+            &phone,
+            Method::POST,
+            "/api/mobile/v1/agents/beta/stop",
+            Some(&grant),
+            Some(json!({ "channel_id": "222" })),
+        )
+        .await;
+    assert_eq!(ungranted_st, StatusCode::NOT_FOUND);
+
+    let (stop_st, _, stopped) = h
+        .device_req(
+            &phone,
+            Method::POST,
+            "/api/mobile/v1/agents/alpha/stop",
+            Some(&grant),
+            Some(json!({ "channel_id": "111" })),
+        )
+        .await;
+    assert_eq!(stop_st, StatusCode::OK);
+    assert_eq!(stopped["stopped"], true);
+    assert_eq!(stopped["already_idle"], false);
+
+    let (idle_st, _, idle_resp) = h
+        .device_req(
+            &phone,
+            Method::POST,
+            "/api/mobile/v1/agents/alpha/stop",
+            Some(&grant),
+            Some(json!({ "channel_id": "111" })),
+        )
+        .await;
+    assert_eq!(idle_st, StatusCode::OK);
+    assert_eq!(idle_resp["stopped"], false);
+    assert_eq!(idle_resp["already_idle"], true);
+
+    let (clear_st, _, cleared) = h
+        .device_req(
+            &phone,
+            Method::POST,
+            "/api/mobile/v1/agents/alpha/new-conversation",
+            Some(&grant),
+            Some(json!({ "channel_id": "111" })),
+        )
+        .await;
+    assert_eq!(clear_st, StatusCode::OK);
+    assert_eq!(cleared["cleared"], true);
+
+    let (bad_model_st, _, _) = h
+        .device_req(
+            &phone,
+            Method::POST,
+            "/api/mobile/v1/agents/alpha/model",
+            Some(&grant),
+            Some(json!({ "channel_id": "111", "model": "bad model!!" })),
+        )
+        .await;
+    assert_eq!(bad_model_st, StatusCode::BAD_REQUEST);
+
+    let (model_st, _, model_resp) = h
+        .device_req(
+            &phone,
+            Method::POST,
+            "/api/mobile/v1/agents/alpha/model",
+            Some(&grant),
+            Some(json!({ "channel_id": "111", "model": "sonnet" })),
+        )
+        .await;
+    assert_eq!(model_st, StatusCode::OK);
+    assert_eq!(model_resp["model"], "sonnet");
+    assert_eq!(model_resp["outcome"], "deferred");
+
+    let (default_st, _, default_resp) = h
+        .device_req(
+            &phone,
+            Method::POST,
+            "/api/mobile/v1/agents/alpha/model",
+            Some(&grant),
+            Some(json!({ "channel_id": "111", "model": "default" })),
+        )
+        .await;
+    assert_eq!(default_st, StatusCode::OK);
+    assert!(default_resp["model"].is_null());
+
+    server_handle.abort();
+}

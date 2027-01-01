@@ -520,4 +520,57 @@ impl AdkClient {
         let path = format!("/api/routines/{}/detach", encode_query_value(routine_id));
         self.routine_request(Method::POST, &path, None).await
     }
+
+    pub async fn fetch_sessions(&self) -> Result<(StatusCode, Value), Failure> {
+        self.send_json(Method::GET, "/api/sessions", None, &[], true)
+            .await
+    }
+
+    pub async fn cancel_channel_turn(
+        &self,
+        channel_id: &str,
+    ) -> Result<(StatusCode, Value), Failure> {
+        let path = format!(
+            "/api/turns/{}/cancel?force=false",
+            encode_query_value(channel_id)
+        );
+        self.send_json(Method::POST, &path, None, &[], true).await
+    }
+
+    pub async fn stop_agent_turn(&self, agent_id: &str) -> Result<(StatusCode, Value), Failure> {
+        let path = format!("/api/agents/{}/turn/stop", encode_query_value(agent_id));
+        self.send_json(Method::POST, &path, None, &[], true).await
+    }
+
+    pub async fn clear_channel_session(
+        &self,
+        channel_id: &str,
+        reason: &str,
+    ) -> Result<(StatusCode, Value), Failure> {
+        let path = format!("/api/channels/{}/clear", encode_query_value(channel_id));
+        self.send_json(
+            Method::POST,
+            &path,
+            Some(json!({ "reason": reason })),
+            &[],
+            true,
+        )
+        .await
+    }
+
+    pub async fn set_channel_model(
+        &self,
+        channel_id: &str,
+        model: &str,
+    ) -> Result<(StatusCode, Value), Failure> {
+        let path = format!("/api/channels/{}/settings", encode_query_value(channel_id));
+        self.send_json(
+            Method::POST,
+            &path,
+            Some(json!({ "model": model })),
+            &[],
+            true,
+        )
+        .await
+    }
 }

@@ -28,6 +28,9 @@ private actor Server {
     private var statuses: [String: (code: Int, error: String)] = [:]
     private var held: Set<String> = []
     private var offline = false
+    private var modelByKey: [String: String?] = [:]
+    private var modelOutcome = "applied"
+    private var stopAlreadyIdle = false
     private(set) var requests: [String: Int] = [:]
     private(set) var origins: [String] = []
 
@@ -37,6 +40,9 @@ private actor Server {
     }
     func setNextTurnID(_ turnID: String) { nextTurnID = turnID }
     func setOlder(_ messages: [BridgeMessage], for key: String) { olderPages[key] = messages }
+    func setModel(_ model: String?, for key: String) { modelByKey[key] = model }
+    func setModelOutcome(_ outcome: String) { modelOutcome = outcome }
+    func setStopAlreadyIdle(_ value: Bool) { stopAlreadyIdle = value }
     func setStatus(_ code: Int?, error: String = "failed", for route: String) {
         statuses[route] = code.map { ($0, error) }
     }
@@ -50,7 +56,8 @@ private actor Server {
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         let segments = url.path.split(separator: "/").map(String.init)
         let last = segments.last ?? ""
-        let route = "\(method) \(last == "redeem" || last == "messages" || last == "agents" || last == "events" ? last : "grant")"
+        let known = ["redeem", "messages", "agents", "events", "stop", "new-conversation", "conversation-settings", "model"]
+        let route = "\(method) \(known.contains(last) ? last : "grant")"
         requests[route, default: 0] += 1
         if offline { throw URLError(.notConnectedToInternet) }
         func reply(_ body: String, _ code: Int = 200) throws -> (Data, URLResponse) {
@@ -95,6 +102,20 @@ private actor Server {
         case "POST messages":
             let origin = body?["origin_id"] as? String ?? ""
             return try reply(#"{"ok":true,"agent_id":"\#(agentID)","origin_id":"\#(origin)","turn_id":"\#(nextTurnID)","delivery":"delivered","mirrored":false}"#)
+        case "POST stop":
+            let stopped = !stopAlreadyIdle
+            return try reply(#"{"ok":true,"stopped":\#(stopped),"already_idle":\#(stopAlreadyIdle)}"#)
+        case "POST new-conversation":
+            return try reply(#"{"ok":true,"cleared":true,"turn_stopped":false,"notice":"reset"}"#)
+        case "GET conversation-settings":
+            let current = modelByKey[key] ?? nil
+            let modelJSON = current.map { #""\#($0)""# } ?? "null"
+            return try reply(#"{"agent_id":"\#(agentID)","provider":"claude","model":\#(modelJSON),"available_models":["default","opus","sonnet","haiku"],"active_turn":false}"#)
+        case "POST model":
+            let requested = (body?["model"] as? String) ?? "default"
+            let effective: String? = requested.caseInsensitiveCompare("default") == .orderedSame ? nil : requested
+            let modelJSON = effective.map { #""\#($0)""# } ?? "null"
+            return try reply(#"{"ok":true,"agent_id":"\#(agentID)","provider":"claude","model":\#(modelJSON),"outcome":"\#(modelOutcome)","notice":"updated"}"#)
         default:
             return try reply("{}")
         }
@@ -169,6 +190,7 @@ private enum ChatModelCheck {
         try await attachments(folder)
         try await connecting(folder)
         try await sharedAccess(folder)
+        try await conversationControls(folder)
         print("ChatModelCheck passed (\(checks) checks)")
     }
 
@@ -430,6 +452,71 @@ private enum ChatModelCheck {
         try expect(f.model.selectedAgentID == nil && f.model.draft.isEmpty && f.count("disconnected") == 1, "the chat clears once")
         let kept = await f.model.client.cachedSnapshot().draftsByConversation["beta"]
         try expect(kept == "for beta", "clearing the screen keeps the saved draft")
+    }
+
+    private static func conversationControls(_ folder: URL) async throws {
+        let f = try await Fixture(folder)
+        await f.server.setMessages([message("t1", "assistant", "earlier reply", minute: 1)], for: "alpha")
+        await f.server.setModel("opus", for: "alpha")
+        try await f.open()
+
+        f.model.refreshConversationSettings(agentID: "alpha", channelID: nil)
+        try await eventually("conversation settings load") { f.model.conversationSettings?.model == "opus" }
+        try expect(f.model.currentConversationModel == "opus", "selected conversation reports current model")
+        try expect(f.model.availableConversationModels.contains("sonnet"), "available models are exposed")
+
+        await f.server.hold("alpha")
+        f.model.draft = "long running question"
+        f.model.sendDraft()
+        try await eventually("waiting for reply starts") { f.model.waitingForReply && f.model.isSelectedAgentWorking }
+        await f.model.switchConversation(toAgentID: "beta", channelID: nil)
+        try expect(!f.model.waitingForReply && !f.model.isSelectedAgentWorking, "switching away hides alpha waiting state")
+        await f.server.release("alpha")
+        await f.model.switchConversation(toAgentID: "alpha", channelID: nil)
+        try expect(f.model.waitingForReply && f.model.isSelectedAgentWorking, "switching back restores active turn waiting state and stop control")
+        let stopped = await f.model.stopActiveReply()
+        try expect(stopped && !f.model.waitingForReply && f.model.notice == "chatStopReplySucceeded", "stopActiveReply cancels waiting turn and notifies user")
+
+        await f.server.setStopAlreadyIdle(true)
+        let idleStop = await f.model.stopActiveReply()
+        try expect(idleStop && f.model.notice == "chatStopReplyAlreadyIdle", "stopping an idle conversation reports already idle")
+        await f.server.setStopAlreadyIdle(false)
+
+        let cleared = await f.model.startNewConversation()
+        try expect(cleared && f.model.notice == "chatNewConversationStarted", "startNewConversation resets context with clear notice")
+        try expect(f.model.messages.map(\.text) == ["earlier reply"], "earlier messages remain available after starting a new conversation")
+
+        f.model.conversationSettings = nil
+        await f.server.setModelOutcome("deferred")
+        let changedDeferred = await f.model.changeConversationModel(to: "sonnet")
+        try expect(changedDeferred && f.model.currentConversationModel == "sonnet" && f.model.notice == "chatModelChangedDeferred", "deferred model change updates state and notice")
+
+        func reload() async throws {
+            f.model.conversationSettings = nil
+            f.model.refreshConversationSettings(agentID: "alpha", channelID: nil)
+            try await eventually("conversation settings reload") { f.model.conversationSettings != nil }
+        }
+        try await reload()
+        try expect(f.model.currentConversationModel == "sonnet" && f.model.chosenConversationModel != nil, "a chosen model stays shown until a reply uses it")
+        await f.server.setModel("sonnet", for: "alpha")
+        try await reload()
+        let usedThenReset = await f.model.changeConversationModel(to: "default")
+        try await reload()
+        try expect(usedThenReset && f.model.currentConversationModel == nil, "going back to the default holds after the chosen model was used")
+        await f.server.setModel("haiku", for: "alpha")
+        try await reload()
+        try expect(f.model.currentConversationModel == "haiku" && f.model.chosenConversationModel == nil, "a model changed elsewhere replaces the earlier choice")
+
+        await f.server.setModelOutcome("applied")
+        let resetDefault = await f.model.changeConversationModel(to: "default")
+        try expect(resetDefault && f.model.currentConversationModel == nil && f.model.notice == "chatModelChangedApplied", "resetting to default clears explicit model")
+
+        try await reload()
+        try expect(f.model.currentConversationModel == nil && f.model.chosenConversationModel != nil, "the default choice is not replaced by the last used model")
+
+        await f.model.switchConversation(toAgentID: "beta", channelID: nil)
+        try expect(f.model.chosenConversationModel == nil, "a choice belongs to one conversation")
+        try expect(f.model.conversationSettings == nil, "switching agent clears prior conversation settings")
     }
 }
 

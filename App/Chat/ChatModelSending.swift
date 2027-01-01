@@ -1,5 +1,11 @@
 import SwiftUI
 
+struct ModelChoice: Equatable {
+    let model: String?
+    let previousModel: String?
+    let previousModelKnown: Bool
+}
+
 extension ChatModel {
     func scheduleDraftPersist(_ text: String) {
         guard !isDemo, let ids = activeConversationIDs else { return }
@@ -35,7 +41,7 @@ extension ChatModel {
     }
 
     func sendDraft() {
-        guard !isDemo, let ids = activeConversationIDs else { return }
+        guard !isDemo, let ids = activeConversationIDs, !stoppingReply, !startingNewConversation else { return }
         let conversationKey = BridgeClient.conversationKey(agentID: ids.agentID, channelID: ids.channelID)
         guard !inFlightSendsByConversation.contains(conversationKey) else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -50,6 +56,7 @@ extension ChatModel {
         let priorAssistantIDs = Set(messages.filter { $0.role == "assistant" }.map(\.id))
         let sendTaskID = UUID()
         let sendGrantVersion = grantVersion
+        let sendControlToken = conversationControlTokens[conversationKey, default: 0]
 
         sendTasks[sendTaskID] = Task {
             defer {
@@ -183,7 +190,10 @@ extension ChatModel {
                 userMessage: userMessage,
                 priorAssistantIDs: priorAssistantIDs
             )
-            guard !Task.isCancelled, grantVersion != nil, grantVersion == sendGrantVersion else {
+            guard !Task.isCancelled,
+                  grantVersion != nil,
+                  grantVersion == sendGrantVersion,
+                  conversationControlTokens[conversationKey, default: 0] == sendControlToken else {
                 return
             }
             pendingTurns.append(pending)
@@ -389,6 +399,318 @@ extension ChatModel {
         scroll.resetGeometry()
         waitingForReply = false
         notice = "bridgeReplyPending"
+    }
+
+    func refreshConversationSettings(
+        agentID: String,
+        channelID: String?,
+        expectedToken: Int? = nil
+    ) {
+        guard !isDemo else { return }
+        let token = expectedToken ?? conversationSwitchToken
+        let startGrant = grantVersion
+        let startRevision = modelSettingsRevision
+        settingsWork?.cancel()
+        settingsWork = Task {
+            do {
+                let fetched = try await client.fetchConversationSettings(
+                    agentID: agentID,
+                    channelID: channelID
+                )
+                guard !Task.isCancelled,
+                      conversationSwitchToken == token,
+                      grantVersion == startGrant,
+                      modelSettingsRevision == startRevision,
+                      selectedAgentID == agentID,
+                      selectedChannelID == channelID else {
+                    return
+                }
+                conversationSettings = applyingModelChoice(to: fetched, agentID: agentID, channelID: channelID)
+            } catch BridgeError.unauthorized {
+                guard !Task.isCancelled, grantVersion == startGrant else { return }
+                await clearLocalState(clearStore: true)
+                notice = "deviceDenied"
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func applyingModelChoice(
+        to fetched: BridgeConversationSettings,
+        agentID: String,
+        channelID: String?
+    ) -> BridgeConversationSettings {
+        let key = BridgeClient.conversationKey(agentID: agentID, channelID: channelID)
+        guard let choice = modelChoices[key] else { return fetched }
+        guard !choice.previousModelKnown || fetched.model == choice.model || fetched.model == choice.previousModel else {
+            modelChoices[key] = nil
+            return fetched
+        }
+        modelChoices[key] = ModelChoice(model: choice.model, previousModel: fetched.model, previousModelKnown: true)
+        return fetched.replacing(model: choice.model, activeTurn: fetched.activeTurn)
+    }
+
+    @discardableResult
+    func stopActiveReply() async -> Bool {
+        if isDemo {
+            waitingForReply = false
+            if let existing = conversationSettings {
+                conversationSettings = existing.withoutActiveTurn
+            }
+            notice = "chatStopReplySucceeded"
+            return true
+        }
+        guard let ids = activeConversationIDs, !stoppingReply else { return false }
+        let token = conversationSwitchToken
+        let startGrant = grantVersion
+        let requestID = UUID()
+        let conversationKey = BridgeClient.conversationKey(agentID: ids.agentID, channelID: ids.channelID)
+        let originsToStop = Set(
+            pendingTurns
+                .filter { $0.agentID == ids.agentID && $0.channelID == ids.channelID }
+                .map(\.originID)
+        )
+        activeStopRequestID = requestID
+        stoppingReply = true
+        defer {
+            if activeStopRequestID == requestID {
+                activeStopRequestID = nil
+                stoppingReply = false
+            }
+        }
+        do {
+            let result = try await client.stopAgentReply(agentID: ids.agentID, channelID: ids.channelID)
+            guard grantVersion == startGrant else { return false }
+            conversationControlTokens[conversationKey, default: 0] += 1
+            pendingTurns.removeAll {
+                $0.agentID == ids.agentID && $0.channelID == ids.channelID && originsToStop.contains($0.originID)
+            }
+            guard conversationSwitchToken == token else { return true }
+            let stillHasPending = pendingTurns.contains { $0.agentID == ids.agentID && $0.channelID == ids.channelID }
+            if !stillHasPending {
+                pollTask?.cancel()
+                pollTask = nil
+                waitingForReply = false
+            }
+            if let existing = conversationSettings,
+               existing.agentID == ids.agentID {
+                conversationSettings = existing.withoutActiveTurn
+            }
+            let outcomeNotice: LocalizedStringKey = result.stopped ? "chatStopReplySucceeded" : "chatStopReplyAlreadyIdle"
+            await fetchRemoteMessages(
+                agentID: ids.agentID,
+                channelID: ids.channelID,
+                preserveReadingPosition: true,
+                expectedToken: token
+            )
+            if conversationSwitchToken == token, grantVersion == startGrant, notice == nil {
+                notice = outcomeNotice
+            }
+            return true
+        } catch BridgeError.unauthorized {
+            guard grantVersion == startGrant else { return false }
+            await clearLocalState(clearStore: true)
+            notice = "deviceDenied"
+            return false
+        } catch BridgeError.forbidden, BridgeError.notFound {
+            guard conversationSwitchToken == token, grantVersion == startGrant else { return false }
+            clearInaccessibleConversation(agentID: ids.agentID, channelID: ids.channelID)
+            notice = "bridgeSelectedAgentUnavailable"
+            return false
+        } catch where Self.isCancellation(error) {
+            return false
+        } catch {
+            if conversationSwitchToken == token, grantVersion == startGrant {
+                if Self.isTransportOffline(error) {
+                    offlineCache = true
+                }
+                notice = "chatStopReplyFailed"
+            }
+            return false
+        }
+    }
+
+    @discardableResult
+    func startNewConversation() async -> Bool {
+        if isDemo {
+            waitingForReply = false
+            notice = "chatNewConversationStarted"
+            return true
+        }
+        guard let ids = activeConversationIDs, !startingNewConversation else { return false }
+        let token = conversationSwitchToken
+        let startGrant = grantVersion
+        let requestID = UUID()
+        let conversationKey = BridgeClient.conversationKey(agentID: ids.agentID, channelID: ids.channelID)
+        let originsToClear = Set(
+            pendingTurns
+                .filter { $0.agentID == ids.agentID && $0.channelID == ids.channelID }
+                .map(\.originID)
+        )
+        activeNewConversationRequestID = requestID
+        startingNewConversation = true
+        defer {
+            if activeNewConversationRequestID == requestID {
+                activeNewConversationRequestID = nil
+                startingNewConversation = false
+            }
+        }
+        do {
+            let result = try await client.startNewConversation(agentID: ids.agentID, channelID: ids.channelID)
+            guard grantVersion == startGrant else { return false }
+            guard result.cleared else {
+                if conversationSwitchToken == token {
+                    notice = "chatNewConversationFailed"
+                }
+                return false
+            }
+            conversationControlTokens[conversationKey, default: 0] += 1
+            pendingTurns.removeAll {
+                $0.agentID == ids.agentID && $0.channelID == ids.channelID && originsToClear.contains($0.originID)
+            }
+            guard conversationSwitchToken == token else { return true }
+            let stillHasPending = pendingTurns.contains { $0.agentID == ids.agentID && $0.channelID == ids.channelID }
+            if !stillHasPending {
+                pollTask?.cancel()
+                pollTask = nil
+                waitingForReply = false
+            }
+            if let existing = conversationSettings,
+               existing.agentID == ids.agentID {
+                conversationSettings = existing.withoutActiveTurn
+            }
+            await fetchRemoteMessages(
+                agentID: ids.agentID,
+                channelID: ids.channelID,
+                preserveReadingPosition: false,
+                expectedToken: token
+            )
+            if conversationSwitchToken == token, grantVersion == startGrant, notice == nil {
+                notice = "chatNewConversationStarted"
+            }
+            return true
+        } catch BridgeError.unauthorized {
+            guard grantVersion == startGrant else { return false }
+            await clearLocalState(clearStore: true)
+            notice = "deviceDenied"
+            return false
+        } catch BridgeError.forbidden, BridgeError.notFound {
+            guard conversationSwitchToken == token, grantVersion == startGrant else { return false }
+            clearInaccessibleConversation(agentID: ids.agentID, channelID: ids.channelID)
+            notice = "bridgeSelectedAgentUnavailable"
+            return false
+        } catch where Self.isCancellation(error) {
+            return false
+        } catch {
+            if conversationSwitchToken == token, grantVersion == startGrant {
+                if Self.isTransportOffline(error) {
+                    offlineCache = true
+                }
+                notice = "chatNewConversationFailed"
+            }
+            return false
+        }
+    }
+
+    @discardableResult
+    func changeConversationModel(to selector: String) async -> Bool {
+        let trimmed = selector.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if isDemo {
+            let effective = trimmed.caseInsensitiveCompare("default") == .orderedSame ? nil : trimmed
+            let existing = conversationSettings
+            let baseModels = existing?.availableModels ?? availableConversationModels
+            var models = baseModels
+            if let effective, !models.contains(where: { $0.caseInsensitiveCompare(effective) == .orderedSame }) {
+                models.append(effective)
+            }
+            conversationSettings = BridgeConversationSettings(
+                agentID: selectedAgentID ?? "alpha",
+                channelID: selectedChannelID,
+                provider: existing?.provider ?? "claude",
+                model: effective,
+                availableModels: models,
+                activeTurn: existing?.activeTurn ?? false
+            )
+            notice = "chatModelChangedApplied"
+            return true
+        }
+        guard let ids = activeConversationIDs, !changingModel else { return false }
+        let token = conversationSwitchToken
+        let startGrant = grantVersion
+        let requestID = UUID()
+        settingsWork?.cancel()
+        settingsWork = nil
+        modelSettingsRevision += 1
+        activeModelChangeRequestID = requestID
+        changingModel = true
+        defer {
+            if activeModelChangeRequestID == requestID {
+                activeModelChangeRequestID = nil
+                changingModel = false
+            }
+        }
+        do {
+            let result = try await client.changeConversationModel(
+                agentID: ids.agentID,
+                channelID: ids.channelID,
+                model: trimmed
+            )
+            guard conversationSwitchToken == token, grantVersion == startGrant else { return false }
+            settingsWork?.cancel()
+            settingsWork = nil
+            modelSettingsRevision += 1
+            let earlierChoice = chosenConversationModel
+            modelChoices[BridgeClient.conversationKey(agentID: ids.agentID, channelID: ids.channelID)] = ModelChoice(
+                model: result.model,
+                previousModel: earlierChoice.map(\.previousModel) ?? conversationSettings?.model,
+                previousModelKnown: earlierChoice?.previousModelKnown ?? (conversationSettings != nil)
+            )
+            var models = availableConversationModels
+            if let effective = result.model,
+               !effective.isEmpty,
+               !models.contains(where: { $0.caseInsensitiveCompare(effective) == .orderedSame }) {
+                models.append(effective)
+            }
+            conversationSettings = BridgeConversationSettings(
+                agentID: ids.agentID,
+                channelID: result.channelID ?? ids.channelID,
+                provider: result.provider,
+                model: result.model,
+                availableModels: models,
+                activeTurn: conversationSettings?.activeTurn ?? false
+            )
+            switch result.outcome {
+            case "deferred":
+                notice = "chatModelChangedDeferred"
+            case "unchanged":
+                notice = "chatModelUnchanged"
+            default:
+                notice = "chatModelChangedApplied"
+            }
+            return true
+        } catch BridgeError.unauthorized {
+            guard grantVersion == startGrant else { return false }
+            await clearLocalState(clearStore: true)
+            notice = "deviceDenied"
+            return false
+        } catch BridgeError.forbidden, BridgeError.notFound {
+            guard conversationSwitchToken == token, grantVersion == startGrant else { return false }
+            clearInaccessibleConversation(agentID: ids.agentID, channelID: ids.channelID)
+            notice = "bridgeSelectedAgentUnavailable"
+            return false
+        } catch where Self.isCancellation(error) {
+            return false
+        } catch {
+            if conversationSwitchToken == token, grantVersion == startGrant {
+                if Self.isTransportOffline(error) {
+                    offlineCache = true
+                }
+                notice = "chatModelChangeFailed"
+            }
+            return false
+        }
     }
 
     func removePendingAttachment(id: String) {

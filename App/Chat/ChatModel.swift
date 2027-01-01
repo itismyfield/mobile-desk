@@ -53,6 +53,10 @@ final class ChatModel {
     var inFlightSendsByConversation: Set<String> = []
     var busy = false
     var waitingForReply = false
+    var stoppingReply = false
+    var startingNewConversation = false
+    var changingModel = false
+    var conversationSettings: BridgeConversationSettings?
     var offlineCache = false
     var notice: LocalizedStringKey?
     var demoSnapshot: BridgeCacheSnapshot?
@@ -60,11 +64,18 @@ final class ChatModel {
     @ObservationIgnored var attachmentsByConversation: [String: [BridgeAttachmentPayload]] = [:]
     @ObservationIgnored var attachmentTargetConversation: ConversationTarget?
     @ObservationIgnored var conversationSwitchToken = 0
+    @ObservationIgnored var conversationControlTokens: [String: Int] = [:]
+    @ObservationIgnored var modelSettingsRevision = 0
+    var modelChoices: [String: ModelChoice] = [:]
+    @ObservationIgnored var activeStopRequestID: UUID?
+    @ObservationIgnored var activeNewConversationRequestID: UUID?
+    @ObservationIgnored var activeModelChangeRequestID: UUID?
     @ObservationIgnored var sendTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var work: Task<Void, Never>?
     @ObservationIgnored var pollTask: Task<Void, Never>?
     @ObservationIgnored var olderWork: Task<Void, Never>?
     @ObservationIgnored var draftSaveTask: Task<Void, Never>?
+    @ObservationIgnored var settingsWork: Task<Void, Never>?
 
     init(
         client: BridgeClient,
@@ -144,12 +155,59 @@ final class ChatModel {
     }
 
     var activeTurnAgentID: String? {
-        waitingForReply ? pendingTurns.last?.agentID : nil
+        if waitingForReply, let pendingAgent = pendingTurns.last?.agentID {
+            return pendingAgent
+        }
+        if serverTurnActive {
+            return selectedAgentID
+        }
+        return nil
+    }
+
+    var serverTurnActive: Bool {
+        guard let settings = conversationSettings,
+              settings.activeTurn,
+              settings.agentID == selectedAgentID else {
+            return false
+        }
+        if let selectedChannelID, let settingsChannel = settings.channelID {
+            return selectedChannelID == settingsChannel
+        }
+        return true
     }
 
     var isSelectedAgentWorking: Bool {
+        if serverTurnActive { return true }
         guard waitingForReply, let selectedAgentID else { return false }
         return pendingTurns.contains { $0.agentID == selectedAgentID }
+    }
+
+    var currentConversationModel: String? {
+        if let settings = conversationSettings,
+           settings.agentID == selectedAgentID,
+           (selectedChannelID == nil || settings.channelID == nil || settings.channelID == selectedChannelID) {
+            return settings.model
+        }
+        return messages.last(where: { $0.role == "assistant" && !($0.model?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) })?.model
+    }
+
+    var chosenConversationModel: ModelChoice? {
+        guard let ids = activeConversationIDs else { return nil }
+        return modelChoices[BridgeClient.conversationKey(agentID: ids.agentID, channelID: ids.channelID)]
+    }
+
+    var availableConversationModels: [String] {
+        if let settings = conversationSettings,
+           settings.agentID == selectedAgentID,
+           !settings.availableModels.isEmpty {
+            return settings.availableModels
+        }
+        guard let current = currentConversationModel?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !current.isEmpty,
+              current.caseInsensitiveCompare("default") != .orderedSame else {
+            return ["default"]
+        }
+        return ["default", current]
     }
 
     func load() async {
@@ -258,10 +316,19 @@ final class ChatModel {
             pollTask?.cancel()
             pollTask = nil
             olderWork?.cancel()
+            settingsWork?.cancel()
+            settingsWork = nil
             scroll.stopSettling()
             onEvent(.closeSearch)
             scroll.resetGeometry()
             waitingForReply = false
+            stoppingReply = false
+            startingNewConversation = false
+            changingModel = false
+            activeStopRequestID = nil
+            activeNewConversationRequestID = nil
+            activeModelChangeRequestID = nil
+            conversationSettings = nil
             loadingOlder = false
             nextBefore = nil
             scroll.hasUnreadBelow = false
@@ -305,6 +372,10 @@ final class ChatModel {
             } else {
                 scroll.isNearBottom = true
                 scroll.request(to: ChatScroll.bottomID, anchor: .bottom, animated: false)
+            }
+            if !isDemo,
+               let activePending = pendingTurns.last(where: { $0.agentID == nextAgentID && $0.channelID == nextChannelID }) {
+                startReplyPolling(agentID: nextAgentID, channelID: nextChannelID, pending: activePending)
             }
         } else {
             switchToken = conversationSwitchToken
@@ -423,6 +494,7 @@ final class ChatModel {
         expectedToken: Int? = nil
     ) async {
         let token = expectedToken ?? conversationSwitchToken
+        let startGrant = grantVersion
         busy = true
         notice = nil
         defer { busy = false }
@@ -441,6 +513,7 @@ final class ChatModel {
             applyUpdatedMessages(merged, preserveReadingPosition: preserveReadingPosition)
             offlineCache = false
         } catch BridgeError.unauthorized {
+            guard grantVersion == startGrant else { return }
             await clearLocalState(clearStore: true)
             notice = "deviceDenied"
         } catch BridgeError.forbidden, BridgeError.notFound {
@@ -582,6 +655,16 @@ final class ChatModel {
         attachmentTargetConversation = nil
         scroll.resetGeometry()
         waitingForReply = false
+        stoppingReply = false
+        startingNewConversation = false
+        changingModel = false
+        activeStopRequestID = nil
+        activeNewConversationRequestID = nil
+        activeModelChangeRequestID = nil
+        modelChoices = [:]
+        conversationSettings = nil
+        settingsWork?.cancel()
+        settingsWork = nil
         offlineCache = false
         scroll.hasUnreadBelow = false
         scroll.isNearBottom = true
@@ -694,6 +777,11 @@ final class ChatModel {
         messages = updated
 
         if arrivedNewReply {
+            if let existing = conversationSettings,
+               existing.activeTurn,
+               existing.agentID == selectedAgentID {
+                conversationSettings = existing.withoutActiveTurn
+            }
             if scroll.isNearBottom || !preserveReadingPosition {
                 scroll.request(to: ChatScroll.bottomID, anchor: .bottom, animated: !wasEmpty)
             } else {
@@ -751,10 +839,15 @@ final class ChatModel {
         pollTask?.cancel()
         olderWork?.cancel()
         draftSaveTask?.cancel()
+        settingsWork?.cancel()
     }
 
     #if DEBUG
-    func showDemo(_ snapshot: BridgeCacheSnapshot, cards: [String: AgentCardSession]) {
+    func showDemo(
+        _ snapshot: BridgeCacheSnapshot,
+        cards: [String: AgentCardSession],
+        showsWorkingStatus: Bool = false
+    ) {
         demoSnapshot = snapshot
         bridgeAddress = snapshot.bridgeURL ?? ""
         selectedAgentID = snapshot.selectedAgentID
@@ -763,6 +856,17 @@ final class ChatModel {
             let key = BridgeClient.conversationKey(agentID: agentID, channelID: snapshot.selectedChannelID)
             messages = snapshot.messagesByAgent[key] ?? []
             cardSessions = cards
+            conversationSettings = BridgeConversationSettings(
+                agentID: agentID,
+                channelID: snapshot.selectedChannelID,
+                provider: "claude",
+                model: "opus",
+                availableModels: ["default", "opus", "sonnet", "haiku"],
+                activeTurn: showsWorkingStatus
+            )
+            if showsWorkingStatus {
+                waitingForReply = true
+            }
         }
         scroll.isNearBottom = true
         scroll.request(to: ChatScroll.bottomID, anchor: .bottom, animated: false)

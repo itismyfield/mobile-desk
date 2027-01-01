@@ -584,7 +584,7 @@ pub fn inspect_turn_status(body: &Value, target: &TurnWatchTarget) -> (bool, &'s
     }
 }
 
-fn is_active_status(status: &str) -> bool {
+pub(crate) fn is_active_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
         "turn_active" | "active" | "running" | "in_progress" | "working" | "busy"

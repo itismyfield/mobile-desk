@@ -23,6 +23,8 @@ struct Chat: View {
     @State private var imagePreview: ImagePreviewItem?
     @State private var showingAgentPicker = false
     @State private var showingSettingsSheet = false
+    @State private var showingModelPicker = false
+    @State private var showingNewConversationConfirm = false
     @State private var search = ChatSearchState()
     @FocusState private var searchFocused: Bool
     @State private var voice = Voice()
@@ -94,6 +96,8 @@ struct Chat: View {
                     search: $search,
                     showingAgentPicker: $showingAgentPicker,
                     showingSettingsSheet: $showingSettingsSheet,
+                    showingModelPicker: $showingModelPicker,
+                    showingNewConversationConfirm: $showingNewConversationConfirm,
                     editing: $editing,
                     searchFocused: $searchFocused
                 )
@@ -129,6 +133,17 @@ struct Chat: View {
             .sheet(isPresented: $showingSettingsSheet) {
                 ChatSettingsSheet(model: model, voice: voice, crate: crate)
             }
+            .sheet(isPresented: $showingModelPicker) {
+                ChatModelPickerSheet(model: model)
+            }
+            .alert("chatNewConversationConfirmTitle", isPresented: $showingNewConversationConfirm) {
+                Button("chatNewConversationConfirmAction") {
+                    Task { _ = await model.startNewConversation() }
+                }
+                Button("cancel", role: .cancel) {}
+            } message: {
+                Text("chatNewConversationConfirmMessage")
+            }
             .sheet(item: $imagePreview) { item in
                 ImageAttachmentPreviewSheet(filename: item.filename, data: item.data)
             }
@@ -163,7 +178,17 @@ struct Chat: View {
                 model.onEvent = handle
                 #if DEBUG
                 if Self.isDemo {
-                    model.showDemo(ChatDemoMode.makeSnapshot(), cards: ChatDemoMode.makeCards())
+                    model.showDemo(
+                        ChatDemoMode.makeSnapshot(),
+                        cards: ChatDemoMode.makeCards(),
+                        showsWorkingStatus: ChatDemoMode.showsWorkingStatus
+                    )
+                    if ChatDemoMode.showsModelPicker {
+                        showingModelPicker = true
+                    } else if ChatDemoMode.showsNewConversationConfirm {
+                        try? await Task.sleep(for: .seconds(1))
+                        showingNewConversationConfirm = true
+                    }
                     return
                 }
                 #endif
