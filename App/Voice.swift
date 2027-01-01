@@ -1,6 +1,5 @@
 import AVFoundation
 import Accelerate
-import NaturalLanguage
 import os
 import Speech
 import SwiftUI
@@ -256,20 +255,6 @@ final class Voice {
         return (voices, advisory.recommendsEnhancedDownload)
     }
 
-    static func utterance(for text: String) -> AVSpeechUtterance? {
-        utterance(for: text, preferredVoiceID: nil, speed: 1)
-    }
-
-    static func utterance(for text: String, preferredVoiceID: String? = nil, speed: Float = 1) -> AVSpeechUtterance? {
-        let spoken = SpokenTextFormatter.format(text)
-        guard !spoken.isEmpty else { return nil }
-        let language = NLLanguageRecognizer.dominantLanguage(for: spoken)?.rawValue
-            ?? AVSpeechSynthesisVoice.currentLanguageCode()
-        return SpeechVoice(spokenText: spoken, language: language, catalog: .installed(),
-                           preferredID: preferredVoiceID, preferredLanguages: Locale.preferredLanguages,
-                           speed: speed)?.utterance()
-    }
-
     func play(_ text: String) {
         play(text) { _ in }
     }
@@ -285,11 +270,7 @@ final class Voice {
 
     func play(_ text: String, onEnd: @escaping @MainActor (Bool) -> Void) {
         guard begin(onEnd) else { return }
-        let defaults = UserDefaults.standard
-        let preferredVoiceID = defaults.string(forKey: "preferredKoreanVoiceID")
-        let speechRateMultiplier = (defaults.object(forKey: "speechRateMultiplier") as? NSNumber)?.floatValue ?? 1
-        guard let utterance = Self.utterance(for: text, preferredVoiceID: preferredVoiceID,
-                                            speed: speechRateMultiplier) else {
+        guard let utterance = SpeechVoice.chatUtterance(for: text) else {
             end(warning: "missing")
             return
         }

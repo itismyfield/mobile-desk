@@ -12,10 +12,14 @@ final class SpeechOutputTests: XCTestCase {
         try await check("음성으로 작성한 메시지를 확인해 주세요.", language: "ko")
     }
 
+    func testKoreanWithEnglishNames() async throws {
+        try await check("Tailscale VPN이 꺼져 있습니다.", language: "ko")
+    }
+
     private func check(_ text: String, language: String) async throws {
         try XCTSkipUnless(AVSpeechSynthesisVoice.speechVoices().contains { $0.language.hasPrefix(language) },
                           "No system voice for \(language)")
-        let utterance = try XCTUnwrap(Voice.utterance(for: text))
+        let utterance = try XCTUnwrap(SpeechVoice.chatUtterance(for: text))
         XCTAssertTrue(utterance.voice?.language.hasPrefix(language) == true)
         let synth = AVSpeechSynthesizer()
         let (signals, channel) = AsyncStream<Void>.makeStream()
