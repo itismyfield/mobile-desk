@@ -3410,7 +3410,12 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
                             Json(json!({
                                 "agent_id": "alpha",
                                 "next_before": "cursor-2",
-                                "channels": [{ "id": "ch-alpha", "name": "alpha" }],
+                                "channels": [{
+                                    "channel_id": "ch-alpha-thread",
+                                    "name": "alpha",
+                                    "parent_channel_id": "ch-alpha",
+                                    "last_at": "2026-12-31T05:00:00Z"
+                                }],
                                 "transcripts": [
                                     {
                                         "id": 102,
@@ -3908,6 +3913,7 @@ async fn catchup_waits_for_the_answer_of_a_run_that_only_delivered_its_input() {
     assert_eq!(daily["kind"], "completed");
     assert_eq!(daily["title"], "아침 브리핑");
     assert_eq!(daily["summary"], "오늘 일정은 2건이고 비 소식은 없습니다.");
+    assert_eq!(daily["thread_id"], "1001");
     let once = find(&answered, "routine:run-once-5").unwrap();
     assert_eq!(once["title"], "");
     assert_eq!(once["summary"], "빨래를 꺼낼 시간입니다.");
@@ -4131,6 +4137,8 @@ async fn agent_messages_get_and_post_round_trip_and_optional_discord_mirror() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(msgs["agent_id"], "alpha");
     assert_eq!(msgs["next_before"], "cursor-2");
+    assert_eq!(msgs["channels"][0]["channel_id"], "ch-alpha-thread");
+    assert_eq!(msgs["channels"][0]["parent_channel_id"], "ch-alpha");
     let rows = msgs["messages"].as_array().unwrap();
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[0]["role"], "user");
@@ -4377,6 +4385,11 @@ async fn mobile_v1_contract() {
         (
             200,
             json!({"ok":false,"error":"send_failed"}),
+            "send_failed",
+        ),
+        (
+            503,
+            json!({"ok":false,"status":"thread_parent_unverified","retryable":true}),
             "send_failed",
         ),
         (503, json!({"error":"timeout"}), "delivery_unknown"),

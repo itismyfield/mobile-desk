@@ -356,9 +356,7 @@ final class ChatModel {
             draft = snapshot.draftsByConversation[nextKey] ?? ""
             pendingAttachments = attachmentsByConversation[nextKey] ?? []
 
-            let cachedList = snapshot.messagesByAgent[nextKey]
-                ?? (nextChannelID == nil ? snapshot.messagesByAgent[nextAgentID] : nil)
-                ?? []
+            let cachedList = snapshot.messagesByAgent[nextKey] ?? []
             messages = mergeMessages(cachedList, agentID: nextAgentID, channelID: nextChannelID)
 
             if let savedAnchor = snapshot.scrollAnchorByConversation[nextKey],

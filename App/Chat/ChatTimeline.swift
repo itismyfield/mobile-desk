@@ -64,10 +64,7 @@ extension Sequence where Element == BridgeMessage {
 
 extension BridgeCacheSnapshot {
     func latestMessage(for agentID: String) -> BridgeMessage? {
-        let prefix = "\(agentID)#"
-        var candidates = messagesByAgent
-            .filter { $0.key == agentID || $0.key.hasPrefix(prefix) }
-            .flatMap(\.value)
+        var candidates = conversationIDs(of: agentID).flatMap { messagesByAgent[$0] ?? [] }
         if let fetched = latestMessageByAgent[agentID] {
             candidates.append(fetched)
         }

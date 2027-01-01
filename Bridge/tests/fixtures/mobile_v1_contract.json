@@ -101,7 +101,7 @@
           "multiple": false,
           "options": [],
           "summary": "오늘 일정은 2건이고 비 소식은 없습니다.",
-          "thread_id": null,
+          "thread_id": "1001",
           "title": "아침 브리핑"
         },
         {
@@ -184,8 +184,10 @@
       "agent_id": "alpha",
       "channels": [
         {
-          "id": "ch-alpha",
-          "name": "alpha"
+          "channel_id": "ch-alpha-thread",
+          "last_at": "2026-12-31T05:00:00Z",
+          "name": "alpha",
+          "parent_channel_id": "ch-alpha"
         }
       ],
       "messages": [

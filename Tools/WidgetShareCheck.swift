@@ -275,7 +275,7 @@ enum WidgetShareCheck {
         await inbox.consume(client: client, router: router)
         try check(store.pendingHandoffs().isEmpty, "durable write releases the item")
         let reloaded = await BridgeLocalStore(directory: bridgeDirectory).current()
-        try check(reloaded.draftsByConversation["alpha#c1"] == "쓰던 글\n\n보존", "retry is on disk exactly once")
+        try check(reloaded.draftsByConversation["c1"] == "쓰던 글\n\n보존", "retry is on disk exactly once")
 
         await client.setDraft("보낸 글", agentID: "alpha", channelID: "c1")
         try store.enqueue(handoff("concurrent", text: "나중 글"))

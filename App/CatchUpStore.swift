@@ -27,6 +27,12 @@ final class CatchUpStore {
     static var confirmedSendFailureMessage: String {
         AppStrings.text("catchUpErrorSendFailed", defaultValue: "보내지 못했습니다.")
     }
+    static var cardConversationFailureMessage: String {
+        AppStrings.text(
+            "catchUpErrorCardConversation",
+            defaultValue: "이 카드의 대화로 보내지 못했습니다. 다른 대화로도 보내지 않았습니다."
+        )
+    }
     static var uncertainDeliveryMessage: String {
         AppStrings.text("catchUpErrorUncertainDelivery", defaultValue: "전달됐는지 확인하지 못했습니다.")
     }
@@ -480,14 +486,13 @@ final class CatchUpStore {
     }
 
     private func sendCardMessage(_ card: CatchUpCard, text: String, originID: String) async throws {
-        let snapshot = await bridgeClient.cachedSnapshot()
-        let channels = snapshot.agents.first { $0.id == card.agentID }?.channels ?? []
-        let channel = channels.first { $0.id == card.threadID } ?? channels.first
+        let agents = await bridgeClient.cachedSnapshot().agents
+        let defaultChannelID = agents.first { $0.id == card.agentID }?.channels.first?.id
         _ = try await bridgeClient.sendMessage(
             agentID: card.agentID,
             text: text,
             originID: originID,
-            channelID: channel?.id
+            channelID: card.threadID ?? defaultChannelID
         )
     }
 
@@ -612,7 +617,7 @@ final class CatchUpStore {
             } catch where Self.isCancellation(error) {
                 return
             } catch {
-                let info = Self.failureInfo(for: error)
+                let info = Self.failureInfo(for: error, card: snapshotCard)
                 self.draftsByCardID[cardID] = trimmed
                 self.applyAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: useReduceMotion)) {
                     self.engine.failInlineReply(
@@ -884,7 +889,7 @@ final class CatchUpStore {
             } catch where Self.isCancellation(error) {
                 return
             } catch {
-                let info = Self.failureInfo(for: error)
+                let info = Self.failureInfo(for: error, card: snapshotCard)
                 self.applyAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: useReduceMotion)) {
                     self.engine.failInlineReply(
                         cardID: cardID,
@@ -1028,7 +1033,7 @@ final class CatchUpStore {
             } catch where Self.isCancellation(error) {
                 return
             } catch {
-                let info = Self.failureInfo(for: error)
+                let info = Self.failureInfo(for: error, card: card)
                 self.applyAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: self.reduceMotion)) {
                     self.engine.failDispatchedDecision(
                         cardID: item.cardID,
@@ -1089,7 +1094,9 @@ final class CatchUpStore {
         return false
     }
 
-    private static func failureInfo(for error: Error) -> (reason: String, uncertainDelivery: Bool) {
+    private static func failureInfo(for error: Error, card: CatchUpCard) -> (reason: String, uncertainDelivery: Bool) {
+        let refused = card.isDecisionCard || card.threadID == nil
+            ? confirmedSendFailureMessage : cardConversationFailureMessage
         if let bridgeError = error as? BridgeError {
             switch bridgeError {
             case .ownerSessionRequired:
@@ -1099,10 +1106,10 @@ final class CatchUpStore {
             case .notPaired, .unauthorized:
                 return (pairingRequiredMessage, false)
             default:
-                return (confirmedSendFailureMessage, false)
+                return (refused, false)
             }
         }
-        return (confirmedSendFailureMessage, false)
+        return (refused, false)
     }
 
     #if canImport(SwiftUI)

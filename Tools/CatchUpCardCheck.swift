@@ -400,6 +400,7 @@ enum CatchUpCardCheck {
         var failCatchUpFetch = false
         var emptyCatchUpWithPartialError = false
         var partialErrorOnFetch = false
+        var threadCardIncluded = false
         var decision1Completed = false
         var decision3Completed = false
         var decision1AgentReply: String? = nil
@@ -418,6 +419,7 @@ enum CatchUpCardCheck {
         func setFailCatchUpFetch(_ value: Bool) { failCatchUpFetch = value }
         func setEmptyCatchUpWithPartialError(_ value: Bool) { emptyCatchUpWithPartialError = value }
         func setPartialErrorOnFetch(_ value: Bool) { partialErrorOnFetch = value }
+        func setThreadCardIncluded(_ value: Bool) { threadCardIncluded = value }
         func setDecision1Completed(_ value: Bool) { decision1Completed = value }
         func setDecision3Completed(_ value: Bool) { decision3Completed = value }
         func setDecision1AgentReply(_ reply: String?) { decision1AgentReply = reply }
@@ -464,6 +466,22 @@ enum CatchUpCardCheck {
                 } else {
                     replyJSON = "null"
                 }
+                let threadCard = threadCardIncluded ? #"""
+                    {
+                      "id": "routine:run-thread",
+                      "kind": "stalled",
+                      "agent_id": "beta",
+                      "title": "로그 정리",
+                      "summary": "응답 없음",
+                      "created_at": "2026-12-31T00:30:00Z",
+                      "evidence": [],
+                      "options": [],
+                      "multiple": false,
+                      "decision_request_id": null,
+                      "latest_agent_reply": null,
+                      "thread_id": "beta-thread"
+                    },
+                    """# : ""
                 let partialJSON = partialErrorOnFetch
                     ? #"[{"source":"routines_today","reason":"HTTP 503"}]"#
                     : "[]"
@@ -472,6 +490,7 @@ enum CatchUpCardCheck {
                   "owner_session_ready": \((mode == .ok || mode == .idempotentReplayFalse) ? "true" : "false"),
                   "partial_errors": \(partialJSON),
                   "items": [
+                    \(threadCard)
                     {
                       "id": "decision:req-1",
                       "kind": "\(kind1)",
@@ -949,7 +968,7 @@ enum CatchUpCardCheck {
         closedStore.submitFreeformReply(cardID: "routine:run-fail", text: "원인 다시 확인해 줘")
         await closedStore.waitForPendingReplies()
         try check(closedStore.engine.card(for: "routine:run-fail")?.failureReason == "느린 응답", "follow-up reply send failure must NOT overwrite routine failureReason")
-        try check(closedStore.engine.card(for: "routine:run-fail")?.exchanges.last?.failureReason == CatchUpStore.confirmedSendFailureMessage, "exchange still records reply send failure")
+        try check(closedStore.engine.card(for: "routine:run-fail")?.exchanges.last?.failureReason == CatchUpStore.cardConversationFailureMessage, "exchange still records reply send failure")
 
         await fixMock.setMode(.gateway502)
         closedStore.retryFailedReply(cardID: "routine:run-fail")
@@ -967,9 +986,50 @@ enum CatchUpCardCheck {
         let channelIDs = await fixMock.messageChannelIDs
         try check(channelIDs == ["beta-cdx", "beta-cdx", "beta-cdx", "alpha-cc"], "retries use the matching channel and untargeted cards use the agent default")
         let conversations = await fixClient.cachedSnapshot().messagesByAgent
-        try check(conversations["beta#beta-cdx"]?.first?.channelID == "beta-cdx", "card reply is cached in its thread")
-        try check(conversations["alpha#alpha-cc"]?.first?.channelID == "alpha-cc", "retry is cached in the default channel")
+        try check(conversations["beta-cdx"]?.first?.channelID == "beta-cdx", "card reply is cached in its thread")
+        try check(conversations["alpha-cc"]?.first?.channelID == "alpha-cc", "retry is cached in the default channel")
         try check(conversations["alpha"] == nil && conversations["beta"] == nil, "channel replies stay out of the agent-wide cache")
+
+        let threadStore = CatchUpStore(
+            demoMode: nil,
+            haptics: AppHaptics(),
+            bridgeClient: fixClient,
+            triageStore: CatchUpTriageStore(directory: fixTempDir.appendingPathComponent("thread", isDirectory: true)),
+            locale: Locale(identifier: "ko_KR")
+        )
+        await fixMock.setThreadCardIncluded(true)
+        await threadStore.refreshFromBridge()
+        let sentBeforeThread = await fixMock.messageChannelIDs.count
+        func threadChannelIDs() async -> [String?] { Array(await fixMock.messageChannelIDs.dropFirst(sentBeforeThread)) }
+
+        threadStore.submitRetrySkipped(cardID: "routine:run-thread")
+        await threadStore.waitForPendingReplies()
+        try check(await threadChannelIDs() == ["beta-thread"], "doing a thread card again goes to its thread, once")
+        try check(threadStore.engine.card(for: "routine:run-thread")?.exchanges.last?.failureReason == nil, "the thread accepted the request")
+        let afterThread = await fixClient.cachedSnapshot()
+        try check(afterThread.messagesByAgent["beta-thread"]?.first?.channelID == "beta-thread", "the message is saved in the thread")
+        try check(afterThread.messagesByAgent["beta-cc"] == nil, "nothing is saved in the first channel")
+        try check(afterThread.conversation("beta-thread")?.agentID == "beta", "the thread is known by its own ID")
+
+        threadStore.submitFreeformReply(cardID: "routine:run-thread", text: "남은 것만 해 줘")
+        await threadStore.waitForPendingReplies()
+        try check(await threadChannelIDs() == ["beta-thread", "beta-thread"], "an opinion written on a thread card goes to its thread")
+
+        await fixMock.setMode(.confirmedFailure)
+        threadStore.submitFreeformReply(cardID: "routine:run-thread", text: "다시 확인해 줘")
+        await threadStore.waitForPendingReplies()
+        let refused = threadStore.engine.card(for: "routine:run-thread")?.exchanges.last
+        try check(refused?.failureReason == "이 카드의 대화로 보내지 못했습니다. 다른 대화로도 보내지 않았습니다.", "a refused thread says nothing went elsewhere")
+        try check(refused?.uncertainDelivery == false, "a refusal is not an unknown delivery")
+        threadStore.retryFailedReply(cardID: "routine:run-thread")
+        await threadStore.waitForPendingReplies()
+        try check(await threadChannelIDs() == Array(repeating: "beta-thread", count: 4), "a refused message is never sent to another conversation")
+
+        threadStore.submitRetrySkipped(cardID: "routine:run-skip")
+        await threadStore.waitForPendingReplies()
+        try check(threadStore.engine.card(for: "routine:run-skip")?.exchanges.last?.failureReason == CatchUpStore.confirmedSendFailureMessage, "a card without a conversation keeps the plain failure")
+        await fixMock.setThreadCardIncluded(false)
+        await fixMock.setMode(.ok)
 
         let serialStore = CatchUpStore(
             demoMode: nil,
