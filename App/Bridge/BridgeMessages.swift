@@ -209,6 +209,7 @@ extension BridgeClient {
                     state.draftsByConversation.removeValue(forKey: key)
                     state.scrollAnchorByConversation.removeValue(forKey: key)
                     state.pendingRetriesByConversation.removeValue(forKey: key)
+                    state.pendingTurns.removeAll { $0.conversationKey == key }
                     state.lastReadMessageIDByConversation.removeValue(forKey: key)
                     if channelID == nil {
                         state.messagesByAgent.removeValue(forKey: agentID)
@@ -227,6 +228,7 @@ extension BridgeClient {
                 let allowed = Self.allowedConversationKeys(for: state.agents)
                 guard allowed.contains(key) else { return }
                 state.messagesByAgent[key] = page.messages
+                Self.settlePendingTurns(&state, with: page, key: key)
             }
         }
         return page
@@ -266,7 +268,8 @@ extension BridgeClient {
         text: String,
         originID: String = UUID().uuidString,
         channelID: String? = nil,
-        attachments: [BridgeAttachmentPayload] = []
+        attachments: [BridgeAttachmentPayload] = [],
+        awaitingReplyAfter priorAssistantIDs: Set<String>? = nil
     ) async throws -> BridgeSendReceipt {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.validPathSegment(agentID),
@@ -283,7 +286,8 @@ extension BridgeClient {
             originID: originID,
             channelID: channelID,
             attachments: attachments,
-            persistOptimistic: true
+            persistOptimistic: true,
+            awaitingReplyAfter: priorAssistantIDs
         )
     }
 
@@ -295,7 +299,8 @@ extension BridgeClient {
         originID: String,
         channelID: String?,
         attachments: [BridgeAttachmentPayload],
-        persistOptimistic: Bool
+        persistOptimistic: Bool,
+        awaitingReplyAfter priorAssistantIDs: Set<String>? = nil
     ) async throws -> BridgeSendReceipt {
         var payload: [String: Any] = ["text": text, "origin_id": originID]
         if let channelID, !channelID.isEmpty {
@@ -340,7 +345,8 @@ extension BridgeClient {
               receipt.ok, receipt.delivery != "unconfirmed", receipt.originID == originID,
               receipt.agentID == agentID else { throw BridgeError.deliveryUnknown }
         if persistOptimistic {
-            let turnKey = receipt.turnID.flatMap { $0.isEmpty ? nil : $0 } ?? receipt.originID
+            let turnID = receipt.turnID.flatMap { $0.isEmpty ? nil : $0 }
+            let turnKey = turnID ?? receipt.originID
             let createdAt = ISO8601DateFormatter().string(from: Date())
             let displayAttachments = attachments.map { item in
                 BridgeMessageAttachment(
@@ -368,6 +374,17 @@ extension BridgeClient {
                 if !existing.contains(where: { $0.id == optimistic.id }) {
                     existing.append(optimistic)
                     state.messagesByAgent[key] = existing
+                }
+                if let priorAssistantIDs, state.grantVersion == grantVersion {
+                    state.pendingTurns.removeAll { $0.originID == originID }
+                    state.pendingTurns.append(BridgePendingTurn(
+                        agentID: agentID,
+                        channelID: channelID,
+                        originID: originID,
+                        turnID: turnID,
+                        userMessage: optimistic,
+                        priorAssistantIDs: priorAssistantIDs
+                    ))
                 }
             }
         }

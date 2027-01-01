@@ -6,6 +6,26 @@ struct BridgePendingRetry: Codable, Sendable, Equatable {
     let attachmentDigests: [String]
 }
 
+struct BridgePendingTurn: Codable, Sendable, Equatable {
+    let agentID: String
+    let channelID: String?
+    let originID: String
+    let turnID: String?
+    let userMessage: BridgeMessage
+    let priorAssistantIDs: Set<String>
+
+    var conversationKey: String {
+        BridgeClient.conversationKey(agentID: agentID, channelID: channelID)
+    }
+
+    func reply(in messages: [BridgeMessage]) -> BridgeMessage? {
+        if let turnID {
+            return messages.last { $0.role == "assistant" && $0.turnID == turnID }
+        }
+        return messages.last { $0.role == "assistant" && !priorAssistantIDs.contains($0.id) }
+    }
+}
+
 extension BridgeClient {
     static func conversationKey(agentID: String, channelID: String?) -> String {
         let trimmedChannel = channelID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -30,6 +50,7 @@ extension BridgeClient {
         state.draftsByConversation = state.draftsByConversation.filter { allowed.contains($0.key) }
         state.scrollAnchorByConversation = state.scrollAnchorByConversation.filter { allowed.contains($0.key) }
         state.pendingRetriesByConversation = state.pendingRetriesByConversation.filter { allowed.contains($0.key) }
+        state.pendingTurns = state.pendingTurns.filter { allowed.contains($0.conversationKey) }
         state.lastReadMessageIDByConversation = state.lastReadMessageIDByConversation.filter { allowed.contains($0.key) }
         state.latestMessageByAgent = state.latestMessageByAgent.filter { agentID, message in
             guard let agent = agentsByID[agentID] else { return false }
@@ -126,6 +147,24 @@ extension BridgeClient {
     func pendingRetry(agentID: String, channelID: String?) async -> BridgePendingRetry? {
         let key = Self.conversationKey(agentID: agentID, channelID: channelID)
         return await store.current().pendingRetriesByConversation[key]
+    }
+
+    static func settlePendingTurns(_ state: inout BridgeCacheSnapshot, with page: BridgeMessagesPage, key: String) {
+        let waiting = state.pendingTurns.filter { $0.conversationKey == key }
+        let answered = waiting.lastIndex { $0.reply(in: page.messages) != nil }
+        var settled = Set(waiting.prefix(answered.map { $0 + 1 } ?? 0).map(\.originID))
+        if page.nextBefore != nil, let oldest = page.messages.first.flatMap({ BridgeTimestamp.date($0.createdAt) }) {
+            for turn in waiting where BridgeTimestamp.date(turn.userMessage.createdAt).map({ $0 < oldest }) == true {
+                settled.insert(turn.originID)
+            }
+        }
+        state.pendingTurns.removeAll { settled.contains($0.originID) }
+    }
+
+    func removePendingTurns(originIDs: Set<String>) async {
+        try? await store.update { state in
+            state.pendingTurns.removeAll { originIDs.contains($0.originID) }
+        }
     }
 
     func setScrollAnchor(_ messageID: String?, agentID: String, channelID: String?) async {

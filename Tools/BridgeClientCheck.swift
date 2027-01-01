@@ -1550,7 +1550,14 @@ struct BridgeClientCheck {
                 "beta": betaMsg
             ]
         )
+        isoSnapshot.pendingTurns = [("alpha", "ch-1"), ("alpha", "ch-revoked"), ("beta", nil)].map { agentID, channelID in
+            BridgePendingTurn(
+                agentID: agentID, channelID: channelID, originID: "\(agentID)-\(channelID ?? "")", turnID: nil,
+                userMessage: alphaMsg1, priorAssistantIDs: []
+            )
+        }
         BridgeClient.pruneInaccessibleState(&isoSnapshot)
+        try expect(isoSnapshot.pendingTurns.map(\.conversationKey) == ["alpha#ch-1"], "pruneInaccessibleState removes waits of revoked agents and channels")
         try expect(
             Array(isoSnapshot.messagesByAgent.keys) == ["alpha#ch-1"],
             "pruneInaccessibleState removes revoked agent and channel cached messages"
