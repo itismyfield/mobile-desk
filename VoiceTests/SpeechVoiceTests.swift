@@ -195,13 +195,14 @@ final class SpeechVoiceTests: XCTestCase {
 
     @MainActor
     func testVoiceUsesCleanedTextAndPreferredKoreanVoice() async throws {
-        XCTAssertNil(Voice.utterance(for: "https://example.org"))
+        XCTAssertNil(SpeechVoice.chatUtterance(for: "https://example.org"))
         let catalog = SpeechVoiceCatalog.installed()
         guard let voice = catalog.voices.first(where: { !$0.isPersonalVoice && $0.language.hasPrefix("ko") }) else {
             throw XCTSkip("No Korean voice installed")
         }
         let text = "**음성으로 작성한 메시지를 확인해 주세요**"
-        let utterance = try XCTUnwrap(Voice.utterance(for: text, preferredVoiceID: voice.identifier, speed: 1.2))
+        let utterance = try XCTUnwrap(SpeechVoice.chatUtterance(
+            for: text, settings: .init(preferredKoreanVoiceID: voice.identifier, speed: 1.2)))
         XCTAssertEqual(utterance.speechString, "음성으로 작성한 메시지를 확인해 주세요.")
         XCTAssertEqual(utterance.voice?.identifier, voice.identifier)
         let tuning = SpeechTuning(language: "ko", speed: 1.2)

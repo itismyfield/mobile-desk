@@ -245,9 +245,17 @@ extension SpeechVoice {
                              tuning: SpeechTuning(language: target, speed: settings.speed))
     }
 
+    @available(iOS 17.0, macOS 14.0, *)
+    @MainActor
+    static func chatUtterance(for text: String, settings: Settings = Settings()) -> AVSpeechUtterance? {
+        let spoken = SpokenTextFormatter.format(text)
+        return SpeechVoice(spokenText: spoken, language: detectedLanguage(for: spoken), catalog: .installed(),
+                           settings: settings)?.utterance()
+    }
+
     @MainActor
     private static func detectedLanguage(for text: String) -> String {
-        if text.range(of: #"\p{Hangul}"#, options: .regularExpression) != nil { return "ko" }
+        if text.range(of: #"\p{script=Hangul}"#, options: .regularExpression) != nil { return "ko" }
         return NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue
             ?? AVSpeechSynthesisVoice.currentLanguageCode()
     }

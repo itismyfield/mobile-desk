@@ -147,6 +147,40 @@ enum SpeechVoiceCheck {
                 precondition(utterance?.voice?.identifier == korean.identifier)
                 precondition(utterance?.rate == AVSpeechUtteranceDefaultSpeechRate * ko.rateMultiplier * 1.2)
             }
+            let plain = SpeechVoice.Settings(preferredKoreanVoiceID: nil, speed: 1)
+            let koreanVoice = installed.select(language: "ko")
+            let mixed = [
+                "회의는 오후 3시 30분에 시작합니다.",
+                "Xcode 27.3과 Swift 6으로 빌드했습니다.",
+                "iPhone 17 Pro와 iPad mini를 연결하세요.",
+                "Mobile Desk의 Catch-Up 카드 3개를 확인해 주세요.",
+                "Tailscale VPN이 꺼져 있습니다.",
+                "PR #46을 merge하기 전에 review해 주세요.",
+                "README.md와 project.yml을 고쳤습니다.",
+                "Release build passed, 이제 배포해도 됩니다.",
+                "GitHub Actions에서 Swift 6 빌드가 실패했습니다.",
+                "OAuth token을 refresh한 뒤 다시 로그인하세요."
+            ]
+            for text in mixed {
+                let chat = SpeechVoice.chatUtterance(for: text, settings: plain)
+                precondition(chat?.voice?.identifier == koreanVoice?.identifier, "Chat must read in Korean: \(text)")
+                guard let koreanVoice else { continue }
+                let call = SpeechVoice.utterance(for: text, settings: plain)
+                precondition(call?.voice?.identifier == koreanVoice.identifier, "Calls must read in Korean: \(text)")
+            }
+            for (text, language) in [
+                ("Your message is ready for review.", "en"),
+                ("Votre message est prêt à être relu avant demain matin.", "fr"),
+                ("「メッセージ」を開いて、内容を確認してください。", "ja"),
+                ("请打开消息，确认内容。", "zh-Hans")
+            ] {
+                let expected = installed.select(language: language, preferredLanguages: Locale.preferredLanguages)
+                let chat = SpeechVoice.chatUtterance(for: text, settings: plain)
+                precondition(chat?.voice?.identifier == expected?.identifier, "Chat must read in \(language): \(text)")
+                guard let expected else { continue }
+                let call = SpeechVoice.utterance(for: text, settings: plain)
+                precondition(call?.voice?.identifier == expected.identifier, "Calls must read in \(language): \(text)")
+            }
             guard let voice = installed.select(language: "ko") ?? installed.select(language: "en") else {
                 preconditionFailure("No Korean or English voice installed")
             }
