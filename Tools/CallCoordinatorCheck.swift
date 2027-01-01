@@ -160,8 +160,10 @@ enum CallCoordinatorCheck {
                        "provider isolated from Skydive history")
             await f.call.ownerStop()
         }
-        try expect(f.transport.connections.first?.request.packet == f.transport.connections.last?.request.packet,
-                   "same instructions across providers")
+        let given = f.transport.connections.map(\.request.packet.instructions)
+        try expect(given[0].contains("remember(topic,content)") && !given[0].contains("[[mobiledesk:remember"),
+                   "screen control gets actions as JSON commands")
+        try expect(!given[1].contains("remember"), "a provider that cannot run actions is not offered any")
         f.enterForegroundUnlocked()
         do {
             try await f.call.startCall(route: .agentDesk, baseRules: "base", profile: CallProfile(),
@@ -170,6 +172,8 @@ enum CallCoordinatorCheck {
         } catch CallCoordinator.Failure.unsupportedRoute {}
         try await f.call.startCall(route: .agentDesk, baseRules: "base", profile: CallProfile(), memories: [])
         let agentConn = try require(f.transport.connections.last)
+        try expect(!agentConn.request.packet.instructions.contains("remember"),
+                   "the Mac gets the actions apart from the packet, so a bridge that cannot run them offers none")
         try expect(agentConn.request.route == .agentDesk && !f.call.canControl &&
                    f.call.ingestHistory(update, connectionID: agentConn.id) == .rejected,
                    "agentDesk route connects cleanly without Skydive history or device control")

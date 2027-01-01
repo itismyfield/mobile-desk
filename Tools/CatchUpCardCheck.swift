@@ -500,7 +500,7 @@ enum CatchUpCardCheck {
                       "created_at": "2026-12-31T04:10:00Z",
                       "evidence": ["검증 완료", "릴리스 노트 대기"],
                       "options": [
-                        {"ordinal": 1, "label": "내부 테스트", "recommended": true, "recommendation_percent": 85},
+                        {"ordinal": 1, "label": "내부 테스트", "detail": "팀 기기에만 설치합니다.", "recommended": true, "recommendation_percent": 85},
                         {"ordinal": 2, "label": "전체 배포", "recommended": false, "recommendation_percent": 15}
                       ],
                       "multiple": false,
@@ -720,6 +720,7 @@ enum CatchUpCardCheck {
         try check(mappedReq1?.evidence.count == 2, "preserved evidence items")
         try check(mappedReq1?.question?.options.count == 2, "preserved options count")
         try check(mappedReq1?.question?.options.first?.recommended == true && mappedReq1?.question?.options.first?.recommendationPercent == 85, "preserved recommended and recommendation_percent")
+        try check(mappedReq1?.question?.options.map(\.detail) == ["팀 기기에만 설치합니다.", nil], "option detail from the bridge reaches the card, and an option without one has none")
         try check(store.engine.card(for: "routine:run-done")?.status == .completed, "mapped completed status")
         try check(store.engine.card(for: "routine:run-fail")?.status == .failed, "mapped failed status")
         try check(store.engine.card(for: "routine:run-skip")?.status == .skipped, "mapped skipped status")

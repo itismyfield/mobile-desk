@@ -3,13 +3,14 @@ import Foundation
 struct CatchUpOption: Identifiable, Codable, Sendable, Equatable {
     let ordinal: Int
     let label: String
+    let detail: String?
     let recommended: Bool
     let recommendationPercent: Int?
 
     var id: Int { ordinal }
 
     private enum CodingKeys: String, CodingKey {
-        case ordinal, label, recommended
+        case ordinal, label, detail, recommended
         case recommendationPercent = "recommendation_percent"
     }
 }
