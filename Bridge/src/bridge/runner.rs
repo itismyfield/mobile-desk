@@ -769,6 +769,80 @@ pub fn is_stop_utterance(text: &str) -> bool {
         .is_some_and(is_stop_clause)
 }
 
+const ACKNOWLEDGEMENT_WORDS: &[&str] = &[
+    "응",
+    "응응",
+    "어",
+    "음",
+    "네",
+    "네네",
+    "예",
+    "넵",
+    "넹",
+    "그래",
+    "그래그래",
+    "그래요",
+    "알겠어",
+    "알겠어요",
+    "알겠습니다",
+    "알았어",
+    "알았어요",
+    "오케이",
+    "오키",
+    "좋아",
+    "좋아요",
+    "맞아",
+    "맞아요",
+    "그렇구나",
+    "그렇군요",
+    "아하",
+    "고마워",
+    "고마워요",
+    "고맙습니다",
+    "감사해요",
+    "감사합니다",
+    "계속",
+    "계속해",
+    "계속해요",
+    "계속해줘",
+    "계속해주세요",
+    "ok",
+    "okay",
+    "yeah",
+    "yes",
+    "yep",
+    "sure",
+    "right",
+    "alright",
+    "cool",
+    "thanks",
+];
+
+const ACKNOWLEDGEMENT_PHRASES: &[&str] = &[
+    "계속 해",
+    "계속 해줘",
+    "계속 해 줘",
+    "계속해 줘",
+    "계속해 주세요",
+    "got it",
+    "i see",
+    "go on",
+    "go ahead",
+    "keep going",
+    "thank you",
+];
+
+fn is_acknowledgement(text: &str) -> bool {
+    let lowered = text.to_lowercase();
+    let words: Vec<&str> = lowered
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    !words.is_empty()
+        && (words.iter().all(|w| ACKNOWLEDGEMENT_WORDS.contains(w))
+            || ACKNOWLEDGEMENT_PHRASES.contains(&words.join(" ").as_str()))
+}
+
 const STEER_VERB_SUFFIXES: &[&str] = &[
     "해 주세요",
     "해 줘요",
@@ -980,6 +1054,30 @@ fn drain_acked_uuid(pending: &mut VecDeque<String>, uuid: &str) {
     if let Some(pos) = pending.iter().position(|id| id == uuid) {
         pending.drain(..=pos);
     }
+}
+
+fn result_message_ids(result: &Value) -> Vec<&str> {
+    result
+        .get("user_message_uuids")
+        .and_then(Value::as_array)
+        .map(|ids| ids.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+fn is_background_result(result: &Value) -> bool {
+    result_message_ids(result).is_empty()
+        && result.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification")
+}
+
+fn is_error_result(result: &Value) -> bool {
+    result
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || result
+            .get("subtype")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.starts_with("error"))
 }
 
 async fn write_user_message(stdin: &mut ChildStdin, text: &str) -> Result<String, String> {
@@ -1271,6 +1369,29 @@ impl CallSession {
         let _ = self.tx.send(item);
     }
 
+    async fn emit_background_result(&self, result: &Value, model: &str, effort: &str) {
+        if is_error_result(result) {
+            return;
+        }
+        let raw = result.get("result").and_then(Value::as_str).unwrap_or("");
+        let spoken = strip_spoken_markdown(&extract_goal_markers(raw).1);
+        if spoken.is_empty() {
+            return;
+        }
+        self.emit(
+            "answer",
+            json!({
+                "call_id": self.call_id.simple().to_string(),
+                "turn_id": Value::Null,
+                "origin_id": Value::Null,
+                "text": spoken,
+                "model": model,
+                "effort": effort,
+            }),
+        )
+        .await;
+    }
+
     pub async fn submit_turn(
         &self,
         origin_id: String,
@@ -1280,9 +1401,11 @@ impl CallSession {
             return Err(Failure::NOT_FOUND);
         }
         let is_stop = is_stop_utterance(&text);
-        let is_active = self.current_turn.lock().await.is_some();
+        let active_turn_id = self.current_turn.lock().await.as_ref().map(|(id, _)| *id);
+        let is_active = active_turn_id.is_some();
+        let acknowledged_turn_id = active_turn_id.filter(|_| is_acknowledgement(&text));
         let should_stop_active = is_stop && is_active;
-        let steered = !should_stop_active && is_active;
+        let steered = !should_stop_active && is_active && acknowledged_turn_id.is_none();
         let ack_text = steered.then(|| build_steer_ack_text(&text));
         let receipt = {
             let mut map = self.turns_by_origin.lock().await;
@@ -1293,7 +1416,7 @@ impl CallSession {
                 return Err(Failure::ORIGIN_CONFLICT);
             }
             let receipt = TurnReceipt {
-                turn_id: Uuid::new_v4(),
+                turn_id: acknowledged_turn_id.unwrap_or_else(Uuid::new_v4),
                 origin_id: origin_id.clone(),
                 text: text.clone(),
                 steered,
@@ -1306,6 +1429,9 @@ impl CallSession {
 
         if should_stop_active {
             self.stop_current_turn("user_stop").await;
+            return Ok(receipt);
+        }
+        if acknowledged_turn_id.is_some() {
             return Ok(receipt);
         }
 
@@ -1456,22 +1582,48 @@ impl CallSession {
         turn_rx: &mut mpsc::UnboundedReceiver<SubmittedTurn>,
         close_rx: &mut watch::Receiver<bool>,
         idle_timeout: Duration,
+        proc: &mut Option<ActiveProcess>,
+        session_started: bool,
     ) -> Option<SubmittedTurn> {
-        loop {
+        'wait: loop {
             if self.closed.load(Ordering::Acquire) || *close_rx.borrow() {
                 return None;
             }
             let has_subscribers = self.active_subscribers.load(Ordering::Acquire) > 0;
-            let received = tokio::select! {
-                biased;
-                _ = close_rx.changed() => return None,
-                msg = turn_rx.recv() => msg,
-                _ = self.subscriber_notify.notified() => continue,
-                _ = tokio::time::sleep(idle_timeout), if !has_subscribers && !idle_timeout.is_zero() => {
-                    if self.active_subscribers.load(Ordering::Acquire) == 0 {
-                        return None;
+            let idle = tokio::time::sleep(idle_timeout);
+            tokio::pin!(idle);
+            let received = loop {
+                let read = async {
+                    match proc.as_mut() {
+                        Some(active) => active.stdout_lines.next_line().await,
+                        None => std::future::pending().await,
                     }
-                    continue;
+                };
+                let line = tokio::select! {
+                    biased;
+                    _ = close_rx.changed() => return None,
+                    msg = turn_rx.recv() => break msg,
+                    _ = self.subscriber_notify.notified() => continue 'wait,
+                    _ = &mut idle, if !has_subscribers && !idle_timeout.is_zero() => {
+                        if self.active_subscribers.load(Ordering::Acquire) == 0 {
+                            return None;
+                        }
+                        continue 'wait;
+                    }
+                    line = read, if session_started => line,
+                };
+                if let Ok(Some(line)) = line {
+                    if let Some(active) = proc.as_ref()
+                        && let Ok(value) = serde_json::from_str::<Value>(&line)
+                        && value.get("type").and_then(Value::as_str) == Some("result")
+                        && is_background_result(&value)
+                    {
+                        self.emit_background_result(&value, &active.model, &active.effort)
+                            .await;
+                    }
+                } else if let Some(mut exited) = proc.take() {
+                    exited.terminate().await;
+                    self.active_pid.store(0, Ordering::Release);
                 }
             }?;
             if received.stop_epoch < self.stop_epoch.load(Ordering::Acquire) {
@@ -1507,7 +1659,13 @@ impl CallSession {
                 _ => {
                     *self.current_turn.lock().await = None;
                     match self
-                        .next_submitted_turn(&mut turn_rx, &mut close_rx, idle_timeout)
+                        .next_submitted_turn(
+                            &mut turn_rx,
+                            &mut close_rx,
+                            idle_timeout,
+                            &mut proc,
+                            session_started,
+                        )
                         .await
                     {
                         Some(t) => t,
@@ -1691,6 +1849,7 @@ impl CallSession {
                         if let Some(ms) = steer_ms {
                             payload["steer_to_first_action_ms"] = json!(ms);
                         }
+                        *self.current_turn.lock().await = None;
                         self.emit("answer", payload).await;
                         break;
                     }
@@ -2027,20 +2186,17 @@ impl CallSession {
                 }
                 "result" => {
                     *session_started = true;
-                    if let Some(uuids) = value.get("user_message_uuids").and_then(Value::as_array) {
-                        for id in uuids.iter().filter_map(Value::as_str) {
-                            drain_acked_uuid(&mut pending_user_uuids, id);
-                        }
+                    if is_background_result(&value) {
+                        self.emit_background_result(&value, &proc.model, &proc.effort)
+                            .await;
+                        last_assistant_text.clear();
+                        continue;
                     }
-                    let is_error = value
-                        .get("is_error")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                        || value
-                            .get("subtype")
-                            .and_then(Value::as_str)
-                            .is_some_and(|s| s.starts_with("error"));
-                    if is_error {
+                    let message_ids = result_message_ids(&value);
+                    for id in &message_ids {
+                        drain_acked_uuid(&mut pending_user_uuids, id);
+                    }
+                    if is_error_result(&value) {
                         let msg = value
                             .get("result")
                             .and_then(Value::as_str)
@@ -2048,7 +2204,9 @@ impl CallSession {
                             .to_owned();
                         return TurnOutcome::Failed(msg);
                     }
-                    if saw_replay_protocol && !pending_user_uuids.is_empty() {
+                    if (saw_replay_protocol || !message_ids.is_empty())
+                        && !pending_user_uuids.is_empty()
+                    {
                         last_assistant_text.clear();
                         continue;
                     }
@@ -2179,6 +2337,32 @@ impl CallManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acknowledgement_matches_whole_utterances_only() {
+        for text in [
+            "네",
+            "네, 알겠어요.",
+            "고마워요!",
+            "감사합니다",
+            "계속 해 줘",
+            "Thank you",
+            "OK, thanks!",
+        ] {
+            assert!(is_acknowledgement(text), "{text}");
+        }
+        for text in [
+            "",
+            "...",
+            "네 그리고 내일도",
+            "29 말고 39로",
+            "멈춰",
+            "고마워 그런데 모레는",
+            "thank him",
+        ] {
+            assert!(!is_acknowledgement(text), "{text}");
+        }
+    }
 
     #[test]
     fn event_log_caps_retained_events_and_preserves_monotonic_seq() {
