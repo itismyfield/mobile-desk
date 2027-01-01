@@ -1,3 +1,4 @@
+use super::hid_peer::{HidPeer, Input, Received, with_paused_clock};
 use super::*;
 use idevice::RemoteXpcClient;
 
@@ -418,6 +419,7 @@ impl Session {
                 display: test.display().unwrap(),
                 surface: touch_surface(&[], Some("internal")).unwrap(),
                 hid: UniversalHid::Test(test.clone()),
+                ready_at: Instant::now(),
                 reopened: false,
             }),
             keyboard: None,
@@ -433,6 +435,7 @@ pub(crate) struct DeviceState {
     pub display: Option<Value>,
     pub opens: usize,
     pub fail_open: bool,
+    pub hid_peer: Option<HidPeer>,
     pub surfaces: Vec<HidSurface>,
     pub list_errors: std::collections::VecDeque<crate::Status>,
     pub before_list: Option<Box<dyn FnOnce() + Send>>,
@@ -450,11 +453,18 @@ pub(super) struct TestDevice {
 
 impl TestDevice {
     pub(super) fn socket(&self, name: &str) -> Option<Wire> {
-        if name != screen_text::SERVICE {
-            return None;
-        }
-        let wire = self.state.lock().unwrap().screen_text.pop_front()?;
+        let mut state = self.state.lock().unwrap();
+        let wire = match name {
+            HID => state.hid_peer.as_ref()?.dial(),
+            screen_text::SERVICE => state.screen_text.pop_front()?,
+            _ => return None,
+        };
         Some(Box::new(wire))
+    }
+
+    pub(super) fn fake_channel(&self) -> Option<std::sync::mpsc::Sender<Event>> {
+        let real_hid = self.state.lock().unwrap().hid_peer.is_some();
+        (!real_hid).then(|| self.events.clone())
     }
 
     pub(super) fn display(&self) -> Result<DisplayInfo> {
@@ -468,13 +478,14 @@ impl TestDevice {
         })
     }
 
-    pub(super) fn open(&self) -> Result<UniversalHid> {
+    pub(super) fn open(&self) -> Option<Result<UniversalHid>> {
         let mut state = self.state.lock().unwrap();
         state.opens += 1;
         if state.fail_open {
-            return Err(Unsupported);
+            return Some(Err(Unsupported));
         }
-        Ok(UniversalHid::Test(self.clone()))
+        let real_hid = state.hid_peer.is_some();
+        (!real_hid).then(|| Ok(UniversalHid::Test(self.clone())))
     }
 
     pub(super) async fn list(&self) -> Result<Vec<HidSurface>> {
@@ -518,4 +529,159 @@ impl Session {
         self.touch = None;
         self.test.as_ref().unwrap().state.clone()
     }
+}
+
+fn session_with(peer: &HidPeer) -> Session {
+    let (events, _) = std::sync::mpsc::channel();
+    let mut session = Session::for_test(
+        (Uuid::new_v4(), Uuid::new_v4()),
+        Deadline::after(60_000_000_000),
+        Arc::default(),
+        events,
+    );
+    session.unprepared().lock().unwrap().hid_peer = Some(peer.clone());
+    session
+}
+
+async fn act(
+    session: &mut Session,
+    mut step: serde_json::Value,
+    stop: &Cancel,
+) -> (Result<()>, Delivery) {
+    step["id"] = json!(Uuid::new_v4());
+    let run = Run {
+        step: serde_json::from_value(step).unwrap(),
+        resolved_bundle_id: None,
+        panel: PANEL,
+    };
+    let mut delivery = Delivery::NotSent;
+    let limit = Deadline::after(60_000_000_000);
+    let mut error_detail = None;
+    let result = session
+        .run(&run, stop, limit, &mut delivery, &mut error_detail)
+        .await;
+    (result, delivery)
+}
+
+async fn inputs(
+    session: &mut Session,
+    peer: &HidPeer,
+    step: serde_json::Value,
+) -> (Duration, Vec<Received>) {
+    let started = Instant::now();
+    assert_eq!(
+        act(session, step, &Cancel::default()).await,
+        (Ok(()), Delivery::Submitted)
+    );
+    let received = peer.take().await;
+    (received[0].at - started, received)
+}
+
+fn assert_waited(time: Duration, expected: Duration) {
+    let slack = Duration::from_millis(5);
+    assert!(
+        (expected..expected + slack).contains(&time),
+        "{time:?} instead of {expected:?}"
+    );
+}
+
+fn touches() -> [serde_json::Value; 5] {
+    [
+        json!({"type":"tap","x":0.5,"y":0.5}),
+        json!({"type":"long_press","x":0.5,"y":0.5,"duration_ms":600}),
+        json!({"type":"swipe","from_x":0,"from_y":1,"to_x":1,"to_y":0,"duration_ms":32}),
+        json!({"type":"drag","from_x":0,"from_y":1,"to_x":1,"to_y":0,"duration_ms":32}),
+        json!({"type":"key","name":"app_switcher"}),
+    ]
+}
+
+#[test]
+fn only_the_first_touch_waits_for_the_connection_to_be_ready() {
+    with_paused_clock(|| async {
+        for first in touches() {
+            let peer = HidPeer::default();
+            let mut session = session_with(&peer);
+            session
+                .prepare_touch(&mut Stage::None, &mut None)
+                .await
+                .unwrap();
+            let (waited, _) = inputs(&mut session, &peer, first).await;
+            assert_waited(waited, HID_READY_WAIT);
+            for later in touches() {
+                let (waited, _) = inputs(&mut session, &peer, later).await;
+                assert_waited(waited, Duration::ZERO);
+            }
+            assert_eq!(peer.opened(), 1);
+        }
+    });
+}
+
+#[test]
+fn time_spent_connected_counts_toward_the_wait() {
+    with_paused_clock(|| async {
+        let peer = HidPeer::default();
+        let mut session = session_with(&peer);
+        session
+            .prepare_touch(&mut Stage::None, &mut None)
+            .await
+            .unwrap();
+        sleep(HID_READY_WAIT + Duration::from_millis(300)).await;
+        let [tap, ..] = touches();
+        let (waited, received) = inputs(&mut session, &peer, tap).await;
+        assert_waited(waited, Duration::ZERO);
+        assert_eq!(received[0].input, Input::Touch(true));
+        assert_eq!(received[1].input, Input::Touch(false));
+        assert_waited(received[1].at - received[0].at, Duration::from_millis(150));
+    });
+}
+
+#[test]
+fn a_reopened_touch_connection_waits_again() {
+    with_paused_clock(|| async {
+        for step in touches() {
+            let peer = HidPeer::default();
+            let mut session = session_with(&peer);
+            inputs(&mut session, &peer, step.clone()).await;
+            peer.hang_up().await;
+            let (waited, received) = inputs(&mut session, &peer, step).await;
+            assert_waited(waited, HID_READY_WAIT);
+            assert!(received.iter().all(|input| input.connection == 2));
+            assert_eq!(peer.opened(), 2);
+        }
+    });
+}
+
+#[test]
+fn stopping_during_the_wait_sends_nothing() {
+    with_paused_clock(|| async {
+        for step in touches()
+            .into_iter()
+            .chain([json!({"type":"home"}), json!({"type":"enter","field":"f"})])
+        {
+            let peer = HidPeer::default();
+            let mut session = session_with(&peer);
+            let stop = Cancel::default();
+            let (result, ()) = tokio::join!(act(&mut session, step, &stop), async {
+                sleep(HID_READY_WAIT / 2).await;
+                stop.cancel();
+            });
+            assert_eq!(result, (Err(Cancelled), Delivery::NotSent));
+            sleep(HID_READY_WAIT).await;
+            assert!(peer.take().await.is_empty());
+        }
+    });
+}
+
+#[test]
+fn only_the_first_key_waits_for_the_keyboard_to_be_ready() {
+    with_paused_clock(|| async {
+        let peer = HidPeer::default();
+        let mut session = session_with(&peer);
+        for wait in [HID_READY_WAIT, Duration::ZERO, Duration::ZERO] {
+            let (waited, received) = inputs(&mut session, &peer, json!({"type":"home"})).await;
+            assert_waited(waited, wait);
+            assert_eq!(received[0].input, Input::Keys(1));
+        }
+        assert_eq!(peer.opened(), 1);
+    });
 }

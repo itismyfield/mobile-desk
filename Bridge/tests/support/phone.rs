@@ -416,13 +416,11 @@ impl Device for FakePhone {
         self.open_app(bundle_id, None).await.map(|()| 4242)
     }
 
-    async fn end_command(&mut self) {
-        self.state().keyboard = false;
-    }
+    async fn end_command(&mut self) {}
 
     async fn close(&mut self) {
-        self.end_command().await;
         let mut state = self.state();
+        state.keyboard = false;
         state.goodbyes += usize::from(!state.lost);
     }
 }

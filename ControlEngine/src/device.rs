@@ -1,7 +1,7 @@
 use crate::{
     Cancel, Deadline, Delivery, Result, Secret, Stage,
     Status::*,
-    input::{self, Driver, Event, Execution, Panel, Run, Step},
+    input::{self, Driver, Event, Execution, HID_READY_WAIT, Panel, Run, Step},
     proxy::ProxyTunnelInfo,
     route::CheckedStream,
     screen_text,
@@ -33,7 +33,7 @@ use std::{
     time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 use uuid::Uuid;
 
 type Wire = Box<dyn ReadWrite>;
@@ -448,8 +448,8 @@ impl Session {
 
     async fn universal_hid(&mut self) -> Result<UniversalHid> {
         #[cfg(test)]
-        if let Some(test) = &self.test {
-            return test.open();
+        if let Some(hid) = self.test.as_ref().and_then(tests::TestDevice::open) {
+            return hid;
         }
         let socket = self.socket(HID).await.map_err(|error| match error {
             Cancelled | Expired => error,
@@ -479,6 +479,7 @@ impl Session {
             display,
             surface,
             hid,
+            ready_at: Instant::now() + HID_READY_WAIT,
             reopened: false,
         })
     }
@@ -504,17 +505,16 @@ impl Session {
         let mut hid = self.universal_hid().await?;
         touch.verify(&hid.list().await?)?;
         touch.hid = hid;
+        sleep(HID_READY_WAIT).await;
         Ok(())
     }
 
     async fn take_touch(
         &mut self,
-        run: &Run,
+        display: DisplayInfo,
         stop: &Cancel,
         deadline: Deadline,
     ) -> Result<Channel> {
-        let display = self.display().await?;
-        check_panel_sides(display.panel, run.panel)?;
         let mut touch = match self.touch.take() {
             Some(mut touch) => {
                 touch.update_display(display)?;
@@ -539,16 +539,20 @@ impl Session {
                 return Err(error);
             }
         }
+        sleep_until(touch.ready_at).await;
         Ok(Channel::Touch(touch))
     }
 
-    async fn prepare(&mut self, run: &Run) -> Result<Channel> {
-        #[cfg(test)]
-        if let Some(test) = &self.test {
-            return Ok(Channel::Test(test.events.clone()));
-        }
+    async fn prepare(&mut self, run: &Run, stop: &Cancel, deadline: Deadline) -> Result<Channel> {
         let display = self.display().await?;
         check_panel_sides(display.panel, run.panel)?;
+        if run.step.touch() {
+            return self.take_touch(display, stop, deadline).await;
+        }
+        #[cfg(test)]
+        if let Some(events) = self.test.as_ref().and_then(tests::TestDevice::fake_channel) {
+            return Ok(Channel::Test(events));
+        }
         if let Some((name, url)) = run.step.launch() {
             let entries = self.apps().await?;
             let bundle = run
@@ -584,12 +588,8 @@ impl Session {
             let pasteboard =
                 PasteboardServiceClient::from_stream(self.socket(PASTEBOARD).await?).await?;
             Ok(Channel::Paste(kb, Box::new(pasteboard)))
-        } else if run.step.keyboard() {
-            Ok(Channel::Keyboard(self.take_keyboard().await?))
         } else {
-            Ok(Channel::Touch(
-                self.open_touch(display, &mut Stage::Service).await?,
-            ))
+            Ok(Channel::Keyboard(self.take_keyboard().await?))
         }
     }
 
@@ -600,7 +600,7 @@ impl Session {
         let (wire, written) = TrackedWire::wrap(self.socket(HID).await?);
         let mut hid = UniversalHidServiceClient::from_stream(wire).await?;
         let service = hid.create_main_keyboard().await.map_err(kb_error)?;
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        sleep(HID_READY_WAIT).await;
         Ok(PreparedKeyboard {
             hid: Box::new(hid),
             service,
@@ -622,16 +622,11 @@ impl Session {
             self.deadline.min(limit)
         };
         deadline.check(stop)?;
-        let channel = if matches!(run.step, Step::Tap { .. }) {
-            deadline
-                .run(stop, self.take_touch(run, stop, deadline))
-                .await?
-        } else {
-            deadline.run(stop, self.prepare(run)).await?
-        };
+        let channel = deadline
+            .run(stop, self.prepare(run, stop, deadline))
+            .await?;
         let driver = Live {
             channel,
-            run,
             session: self,
             error_detail,
         };
@@ -893,6 +888,7 @@ struct PreparedTouch {
     display: DisplayInfo,
     surface: TouchSurface,
     hid: UniversalHid,
+    ready_at: Instant,
     reopened: bool,
 }
 
@@ -1052,7 +1048,6 @@ enum Channel {
 
 struct Live<'a> {
     channel: Channel,
-    run: &'a Run,
     session: &'a mut Session,
     error_detail: &'a mut Option<String>,
 }
@@ -1061,8 +1056,6 @@ impl Driver for Live<'_> {
     fn touch_panel(&self) -> Result<Panel> {
         match &self.channel {
             Channel::Touch(touch) => Ok(touch.display.panel),
-            #[cfg(test)]
-            Channel::Test(_) => Ok(self.run.panel),
             _ => Err(Unsupported),
         }
     }
@@ -1074,7 +1067,7 @@ impl Driver for Live<'_> {
         Ok(())
     }
     async fn reopen_touch(&mut self) -> Result<()> {
-        let (Channel::Touch(touch), Step::Tap { .. }) = (&mut self.channel, &self.run.step) else {
+        let Channel::Touch(touch) = &mut self.channel else {
             return Err(Transport);
         };
         self.session.reopen_touch(touch).await
@@ -1166,5 +1159,8 @@ impl Driver for Live<'_> {
     }
 }
 
+#[cfg(test)]
+#[path = "../tests/support/hid_peer.rs"]
+mod hid_peer;
 #[cfg(test)]
 pub(crate) mod tests;
