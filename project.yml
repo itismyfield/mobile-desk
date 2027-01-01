@@ -71,6 +71,19 @@ targets:
       configs:
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) DEBUG CARD_GALLERY
+  SpeechQuality:
+    type: application
+    platform: iOS
+    sources:
+      - path: Tools/SpeechQuality
+      - path: App
+        includes: [SpeechLocale.swift, SpeechVoice.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.MobileDesk.SpeechQuality
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
   MobileDeskWidgets:
     type: app-extension
     platform: iOS
@@ -174,6 +187,10 @@ schemes:
         MobileDesk: all
     test:
       targets: [MobileDeskVoiceTests, MobileDeskUITests]
+  SpeechQuality:
+    build:
+      targets:
+        SpeechQuality: [run]
   AgentCardGallery:
     build:
       targets:

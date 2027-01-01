@@ -343,6 +343,18 @@ def run_plan():
         print(f"{command[0]} passed")
 
 
+def speech_quality_check():
+    lab = ("Tools/SpeechQuality/SpeechQualityLog.swift", "Tools/SpeechQuality/SpeechPlayback.swift")
+    check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+          *lab, "Tools/SpeechQualityCheck.swift", "-o", "build/speech-quality-check")
+    check("build/speech-quality-check")
+    sdk = tool("xcrun", "--sdk", "iphoneos", "--show-sdk-path", output=PIPE).decode().strip()
+    check("swiftc", "-typecheck", "-sdk", sdk, "-target", "arm64-apple-ios17.0",
+          "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+          *lab, "Tools/SpeechQuality/SpeechQualityApp.swift",
+          "App/SpeechLocale.swift", "App/SpeechVoice.swift")
+
+
 def call_runtime_check():
     sdk_flags = ()
     if sys.platform == "darwin":
@@ -471,6 +483,7 @@ def portable_swift_checks():
     bridge_event_check()
     if sys.platform == "darwin":
         chat_model_check()
+        speech_quality_check()
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/AgentCardSurface.swift", "Tools/AgentCardCheck.swift", "-o", "build/agent-card-check")
     check("build/agent-card-check")
