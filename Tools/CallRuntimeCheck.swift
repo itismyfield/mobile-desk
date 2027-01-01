@@ -445,6 +445,7 @@ private final class ScreenControlVoice: DictationBackend {
     var revoked = false
     var release: CheckedContinuation<Void, Never>?
     var rejectsReasoning = false
+    var script: [String]?
     var efforts = [String?]()
     var cuts = false
     var messages = [String]()
@@ -494,7 +495,7 @@ private final class ScreenControlVoice: DictationBackend {
             }
             return .init(status: 200, data: Data(), body: body)
         }
-        precondition(rejectsReasoning || message.contains("late approved") && !message.contains("unapproved note"))
+        precondition(rejectsReasoning || script != nil || message.contains("late approved") && !message.contains("unapproved note"))
         precondition(content[1]["image_url"] == "data:image/jpeg;base64,AQID")
         let effort = (body["reasoning"] as? [String: String])?["effort"]
         efforts.append(effort)
@@ -504,6 +505,7 @@ private final class ScreenControlVoice: DictationBackend {
         requests += 1
         let commands: String
         switch requests {
+        case _ where script != nil: commands = script!.removeFirst()
         case _ where rejectsReasoning: commands = #"{"type":"answer","text":"Done"}"#
         case 1: commands = #"{"type":"goal","text":"Open home"},{"type":"key","name":"home"}"#
         case 2: commands = #"{"type":"answer","text":"Done"}"#
@@ -534,6 +536,7 @@ private enum CallRuntimeCheck {
         try await taskStatesAndAnnouncements()
         try await chatGPTScreenControl()
         try await screenControlReasoning()
+        try await screenControlMemories()
         try await screenControlReconnectContext()
         try await revocationTimeout()
         try await preview()
@@ -653,6 +656,18 @@ private enum CallRuntimeCheck {
         try await eventually("delayed SSE") { voice.release != nil }
         try check(await runtime.sendText("그래"), "an acknowledgement is accepted during work")
         try check(voice.requests == 3 && runtime.activeBridgeCall?.hasActiveTurn == true, "an acknowledgement keeps the work running")
+        runtime.handleIncomingTaskEvent(BridgeTaskFinishedEvent(
+            eventID: "notifier:other", source: "notifier", kind: "completed", agentID: "beta", agentName: "Beta",
+            summary: "The weekly report is ready now."))
+        let announcement = voice.spoken.last ?? ""
+        try check(announcement.contains("weekly report"), "another task is announced during screen control")
+        let working = runtime.activeBridgeCall?.screenControlTurn
+        voice.emit?(.partial(announcement))
+        voice.emit?(.final(announcement))
+        try await Task.sleep(for: .milliseconds(40))
+        try check(working != nil && runtime.activeBridgeCall?.screenControlTurn == working && voice.requests == 3,
+                  "the announcement heard by the microphone does not interrupt screen control")
+        runtime.bridgeSpeechPlaybackDidFinish()
         voice.emit?(.partial("그만해"))
         try await eventually("voice stop") { runtime.activeBridgeCall?.hasActiveTurn == false }
         voice.emit?(.final("그만해"))
@@ -675,6 +690,55 @@ private enum CallRuntimeCheck {
         try check(capture.stops == 1 && devices.deactivated.count == 2 && !runtime.hasSession, "ScreenControl teardown")
         try check(voice.revoked, "mid-call sign-out attempts ScreenControl revocation despite selector change")
         try check(!runtime.isSignedIn && (try? credentials.load()) == nil, "ScreenControl sign-out clears credentials")
+    }
+
+    private static func screenControlMemories() async throws {
+        let devices = Devices()
+        let voice = ScreenControlVoice()
+        let capture = Capture()
+        let credentials = ScreenControlCredentials(box: Keychain())
+        try credentials.save(.init(clientID: "fixture", subject: "mock", access: "mock",
+                                   refresh: "mock", expiresAt: .distantFuture))
+        let saved = Box<[String]>([])
+        let runtime = CallRuntime(authStore: devices.auth, transport: devices, keychain: devices.keychain,
+                                  screenShareCapture: capture.start, isLiveCallSupported: true,
+                                  tunnel: devices, controlDriver: devices, loadProfile: { CallProfile() },
+                                  loadMemories: { [] },
+                                  saveMemory: { note, origin in
+                                      if note.content == "실패" { throw MementoError.unavailable }
+                                      await MainActor.run { saved.value.append("\(origin) \(note.topic)|\(note.content)") }
+                                  },
+                                  recallQuery: { query in
+                                      MementoQueryResult(notes: [MementoNote(type: .fact, topic: "음식", content: "\(query): 김치찌개")],
+                                                         filteredSensitiveCount: 0, elapsedMilliseconds: 1)
+                                  },
+                                  dictationBackend: voice, bridgeAudioActivator: devices,
+                                  onBridgeSpeak: { voice.spoken.append($0) }, screenControlCredentials: credentials,
+                                  screenControlSend: { try await voice.respond($0) })
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.restoreAccount()
+        runtime.updateCallAISelection(.init(chatGPTMode: .screenControl))
+        try await runtime.startCall()
+        capture.ready(ScreenVideoLayout(screenWidth: 1024, screenHeight: 768)!)
+        try await eventually("ScreenControl memory dictation") { voice.emit != nil }
+        for (text, commands, answer, result) in [
+            ("커피 취향 기억해 줘", #"{"type":"answer","text":"기억했어요"},{"type":"remember","topic":"선호","content":"아메리카노"}"#,
+             "저장했어요", "기억했습니다 · 선호"),
+            ("이것도 기억해 줘", #"{"type":"remember","topic":"메모","content":"실패"}"#, "저장하지 못했어요", "기억을 저장하지 못했습니다."),
+            ("내가 좋아하는 음식은?", #"{"type":"recall","query":"좋아하는 음식"}"#, "김치찌개예요", "- [음식] 좋아하는 음식: 김치찌개")
+        ] {
+            voice.spoken.removeAll()
+            voice.script = [commands, "{\"type\":\"answer\",\"text\":\"\(answer)\"}"]
+            voice.emit?(.final(text))
+            try await eventually("ScreenControl memory answer") { !voice.spoken.isEmpty && runtime.activeBridgeCall?.hasActiveTurn == false }
+            try check(voice.spoken == [answer], "only the answer after the result is spoken: \(voice.spoken)")
+            try check(voice.messages.last?.contains(result) == true, "the model sees what happened: \(result)")
+            runtime.bridgeSpeechPlaybackDidFinish()
+        }
+        try check(saved.value == ["user_stated 선호|아메리카노"] && runtime.memoryNotice == "기억했습니다 · 선호",
+                  "screen control saves through the same code as a voice call")
+        await runtime.stop()
     }
 
     private static func screenControlReasoning() async throws {
@@ -2783,6 +2847,7 @@ private enum CallRuntimeCheck {
             return nil
         }
 
+        let recallHeader = CallAction.resultHeader(label: "기억 조회 결과")
         let slowGate = RecallGate()
         let lock = NSLock()
         let queries = Box<[String]>([])
@@ -2851,7 +2916,7 @@ private enum CallRuntimeCheck {
             !textInputs(in: d.replies).isEmpty
         }
         let firstText = textInputs(in: d.replies)[0]
-        try check(firstText.hasPrefix(CallRuntime.recallResultPrefix) &&
+        try check(firstText.hasPrefix(recallHeader) &&
                   firstText.contains("- [가족] 조카는 박시험") &&
                   !firstText.contains("1234") &&
                   firstText.utf8.count <= 3_800,
@@ -2878,11 +2943,11 @@ private enum CallRuntimeCheck {
         try await eventually("empty and error recall responses") {
             textInputs(in: d.replies).count == 3
         }
-        let textsAfter = textInputs(in: d.replies)
-        try check(textsAfter[1] == CallRuntime.recallEmptyResult &&
-                  textsAfter[2] == CallRuntime.recallEmptyResult &&
+        let textsAfter = Set(textInputs(in: d.replies).dropFirst())
+        try check(textsAfter == [recallHeader + "일치하는 기억이 없습니다.",
+                                 recallHeader + "기억을 조회하지 못했습니다."] &&
                   runtime.hasSession && runtime.canControl,
-                  "empty and failing recall send empty marker without disrupting call or control")
+                  "an empty recall and a failed one are told apart without disrupting call or control")
 
         await runtime.stopControl()
         await peer.receive(try JSONSerialization.data(withJSONObject: [
@@ -2954,7 +3019,7 @@ private enum CallRuntimeCheck {
         }
         let bigChunks = textInputs(in: dAudio.replies).filter { $0.contains("항목") }
         try check(bigChunks.count > 1 && bigChunks.allSatisfy {
-            $0.hasPrefix(CallRuntime.recallResultPrefix) && $0.utf8.count <= 3_800
+            $0.hasPrefix(recallHeader) && $0.utf8.count <= 3_800
         }, "all 8 large recall notes delivered across ordered <=3800B chunks without dropping items")
         await staleGate.waitUntilStarted()
         await audioRuntime.stop()
@@ -2971,11 +3036,13 @@ private enum CallRuntimeCheck {
         let oversized = (1...8).map {
             MementoNote(type: .fact, topic: "주제\($0)", content: "아이템\($0):" + String(repeating: "가나다", count: 80))
         }
-        let recallChunks = CallRuntime.formatRecallChunks(oversized)
+        let recallChunks = CallRuntime.resultMessages(
+            .init(succeeded: true, lines: CallRuntime.recallLines(oversized)), label: "기억 조회 결과"
+        )
         try check(recallChunks.count > 1 &&
-                  recallChunks.allSatisfy { $0.hasPrefix(CallRuntime.recallResultPrefix) && $0.utf8.count <= 3_800 } &&
+                  recallChunks.allSatisfy { $0.hasPrefix(recallHeader) && $0.utf8.count <= 3_800 } &&
                   (1...8).allSatisfy { idx in recallChunks.contains { $0.contains("아이템\(idx):") } },
-                  "formatRecallChunks delivers every note in ordered <=3800B chunks")
+                  "a long result delivers every note in ordered <=3800B chunks")
     }
 
     private actor OptionalMemoryGate {
@@ -3708,7 +3775,7 @@ private enum CallRuntimeCheck {
         try await memRuntime.startCall()
         memRuntime.updateGoal("메시지 찾는 중")
         await memRuntime.showInk("메시지를 읽었어요")
-        _ = memRuntime.rememberMemoryAuto(topic: "일정", content: "오전 9시 회의")
+        _ = memRuntime.rememberMemoryAuto(topic: "일정", content: "오전 9시 회의", callID: memRuntime.connectionID)
         try await eventually("memoryNotice shown") { memRuntime.memoryNotice == "기억했습니다 · 일정" }
         try await eventually("memoryNotice cleared") { memRuntime.memoryNotice == nil }
         try check(memRuntime.liveActivityText == "메시지를 읽었어요",

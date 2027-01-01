@@ -12,7 +12,9 @@ use crate::bridge::notifier::spawn_notifier;
 use crate::bridge::proof::{self, ReplayCache};
 use crate::bridge::reply::{Failure, not_found, respond};
 use crate::bridge::revocation::{CHECK_TIMEOUT, PARTIAL_REVOKE, RevocationState};
-use crate::bridge::runner::{CallManager, CallSession, CallStartOptions, CompletedTaskContext};
+use crate::bridge::runner::{
+    CallActions, CallManager, CallSession, CallStartOptions, CompletedTaskContext,
+};
 use crate::bridge::state::{StateStore, constant_time_eq};
 use crate::bridge::task_events::{TaskEventHub, TurnWatchTarget};
 use axum::body::{Body, Bytes};
@@ -184,6 +186,10 @@ impl BridgeApp {
             .route("/calls/{call_id}", delete(delete_call))
             .route("/calls/{call_id}/turns", post(submit_turn))
             .route("/calls/{call_id}/context", post(append_call_context))
+            .route(
+                "/calls/{call_id}/actions/{action_id}",
+                post(finish_call_action),
+            )
             .route("/calls/{call_id}/events", get(call_events))
             .route("/calls/{call_id}/stop", post(stop_call))
             .route("/events", get(task_events_stream))
@@ -1897,6 +1903,8 @@ struct StartCallRequest {
     #[serde(default)]
     call_instruction_packet: Option<String>,
     #[serde(default)]
+    actions: Option<CallActions>,
+    #[serde(default)]
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
@@ -1928,6 +1936,7 @@ async fn start_call(
             channel_id,
             device_udid: req.device_udid,
             call_instruction_packet: req.call_instruction_packet,
+            actions: req.actions,
             model: req.model,
             effort: req.effort,
         },
@@ -2065,6 +2074,42 @@ async fn append_call_context(
             "ok": true,
             "accepted": accepted,
         }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActionResultRequest {
+    succeeded: bool,
+    text: String,
+}
+
+async fn finish_call_action(
+    State(app): State<BridgeApp>,
+    Extension(DeviceKey(key)): Extension<DeviceKey>,
+    path: Result<Path<(Uuid, String)>, PathRejection>,
+    headers: HeaderMap,
+    body: Result<Json<ActionResultRequest>, JsonRejection>,
+) -> Result<Response, Failure> {
+    let now = app.now();
+    let version = proof::only_header(&headers, "mobile-grant-version");
+    let grant = app
+        .store
+        .lock()
+        .map_err(|_| Failure::INTERNAL)?
+        .versioned_grant(&key, version, now)?;
+    let Path((call_id, action_id)) = path?;
+    let session = app
+        .calls
+        .get_for_grant(call_id, grant.grant_version)
+        .await?;
+    let Json(req) = body?;
+    let accepted = session
+        .finish_action(&action_id, req.succeeded, &req.text)
+        .await;
+    Ok(respond(
+        StatusCode::OK,
+        json!({ "ok": true, "accepted": accepted }),
     ))
 }
 

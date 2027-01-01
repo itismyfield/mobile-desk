@@ -22,6 +22,7 @@ pub struct CatchUpSourceError {
 pub struct CatchUpOption {
     pub ordinal: u32,
     pub label: String,
+    pub detail: Option<String>,
     pub recommended: bool,
     pub recommendation_percent: Option<u32>,
 }
@@ -128,6 +129,7 @@ fn parse_decision_options(val: Option<&Value>) -> Vec<CatchUpOption> {
             Some(CatchUpOption {
                 ordinal,
                 label,
+                detail: non_empty_str(opt.get("detail")),
                 recommended,
                 recommendation_percent,
             })

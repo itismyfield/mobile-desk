@@ -886,6 +886,7 @@ struct BridgeClientCheck {
         try expect(page.nextBefore == "cursor-2" && page.messages.first?.turnID == "turn-101", "messages")
         let feed = try await client("catchup").fetchCatchUp()
         try expect(feed.items.first?.options.first?.recommendationPercent == 85, "catchup options")
+        try expect(feed.items.first?.options.map(\.detail) == ["팀 기기에만 설치하고 언제든 내릴 수 있습니다.", nil], "option details")
         try expect(feed.items.first?.decisionRequestID == "req-alpha-1", "decision ID")
         let decision = "decision:req-alpha-1"
         let selection = try await client("selection").submitCatchUpSelection(id: decision, optionOrdinal: 1)

@@ -1669,6 +1669,11 @@ mod tests {
             assert!(title.ends_with(&format!("Title {id}")), "{title}");
             assert_eq!(sent(id)["body"], "");
             assert!(!kept.contains(&format!("Description {id}")));
+            let sent = sent(id).to_string();
+            assert!(
+                !sent.contains("Label") && !sent.contains("Detail"),
+                "{sent}"
+            );
         }
     }
 

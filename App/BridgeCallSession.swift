@@ -21,6 +21,7 @@ enum BridgeCallEvent: Sendable, Equatable {
     case goal(seq: UInt64?, turnID: String?, originID: String?, text: String)
     case steered(seq: UInt64?, turnID: String?, originID: String?, text: String, ackText: String)
     case answer(seq: UInt64?, turnID: String?, originID: String?, text: String, model: String?, effort: String?)
+    case action(seq: UInt64?, turnID: String?, originID: String?, actionID: String, name: String, value: String)
     case stopped(seq: UInt64?, turnID: String?, originID: String?, reason: String?, idle: Bool?)
     case error(seq: UInt64?, turnID: String?, originID: String?, message: String)
 
@@ -31,6 +32,7 @@ enum BridgeCallEvent: Sendable, Equatable {
              .goal(let seq, _, _, _),
              .steered(let seq, _, _, _, _),
              .answer(let seq, _, _, _, _, _),
+             .action(let seq, _, _, _, _, _),
              .stopped(let seq, _, _, _, _),
              .error(let seq, _, _, _):
             return seq
@@ -265,31 +267,36 @@ struct BridgeSSEParser: Sendable {
         let kind = eventName ?? (json["type"] as? String) ?? ""
         let turnID = json["turn_id"] as? String
         let originID = json["origin_id"] as? String
+        func spoken(_ key: String) -> String? { (json[key] as? String).map(CallMarker.removed) }
 
         switch kind {
         case "ack":
-            guard let text = json["text"] as? String, !text.isEmpty else { return nil }
+            guard let text = spoken("text"), !text.isEmpty else { return nil }
             return .ack(seq: seq, turnID: turnID, originID: originID, text: text)
         case "interim":
             return .interim(seq: seq, turnID: turnID, originID: originID)
         case "goal":
-            guard let text = json["text"] as? String, !text.isEmpty else { return nil }
+            guard let text = spoken("text"), !text.isEmpty else { return nil }
             return .goal(seq: seq, turnID: turnID, originID: originID, text: text)
         case "steered":
-            let text = (json["text"] as? String) ?? ""
-            let ackText = (json["ack_text"] as? String) ?? ""
+            let text = spoken("text") ?? ""
+            let ackText = spoken("ack_text") ?? ""
             return .steered(seq: seq, turnID: turnID, originID: originID, text: text, ackText: ackText)
         case "answer":
-            guard let text = json["text"] as? String else { return nil }
+            guard let text = spoken("text") else { return nil }
             let model = json["model"] as? String
             let effort = json["effort"] as? String
             return .answer(seq: seq, turnID: turnID, originID: originID, text: text, model: model, effort: effort)
+        case "action":
+            guard let actionID = json["action_id"] as? String, let name = json["name"] as? String else { return nil }
+            return .action(seq: seq, turnID: turnID, originID: originID, actionID: actionID, name: name,
+                           value: (json["value"] as? String) ?? "")
         case "stopped":
             let reason = json["reason"] as? String
             let idle = json["idle"] as? Bool
             return .stopped(seq: seq, turnID: turnID, originID: originID, reason: reason, idle: idle)
         case "error":
-            let message = (json["error"] as? String) ?? (json["message"] as? String) ?? "unknown_error"
+            let message = spoken("error") ?? spoken("message") ?? "unknown_error"
             return .error(seq: seq, turnID: turnID, originID: originID, message: message)
         default:
             return nil
@@ -309,6 +316,8 @@ protocol BridgeCallSessionProtocol: Sendable {
     func sendUtterance(_ text: String, originID: String) async throws -> BridgeCallTurnReceipt
     @discardableResult
     func recordCompletedTask(_ event: BridgeTaskFinishedEvent) async -> Bool
+    @discardableResult
+    func finishAction(_ actionID: String, result: CallActionResult) async -> Bool
     func stopCurrentTurn(spoken: String?) async throws
     @discardableResult
     func close() async -> BridgeError?
@@ -319,6 +328,8 @@ extension BridgeCallSessionProtocol {
     func setStreamStateHandler(_ handler: (@Sendable (Bool) -> Void)?) async {}
     @discardableResult
     func recordCompletedTask(_ event: BridgeTaskFinishedEvent) async -> Bool { true }
+    @discardableResult
+    func finishAction(_ actionID: String, result: CallActionResult) async -> Bool { true }
 }
 
 actor BridgeCallSession: BridgeCallSessionProtocol {
@@ -421,12 +432,16 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
             payload["effort"] = effort
         }
 
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        let (data, status) = try await client.sendAuthorized(
-            method: "POST",
-            path: "/api/mobile/v1/calls",
-            jsonBody: body
-        )
+        if let instructions = CallAction.instructions(for: .agentDesk) {
+            payload["actions"] = [
+                "instructions": instructions,
+                "waits": Dictionary(uniqueKeysWithValues: CallAction.all.map { ($0.name, $0.waits) })
+            ] as [String: Any]
+        }
+        var (data, status) = try await postCall(payload)
+        if status == 400, payload.removeValue(forKey: "actions") != nil {
+            (data, status) = try await postCall(payload)
+        }
         struct RawStart: Decodable {
             let call_id: String
             let agent_id: String
@@ -438,6 +453,14 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
         callID = decoded.call_id
         startSSELoop(callID: decoded.call_id)
         return BridgeCallStartResult(callID: decoded.call_id, agentID: decoded.agent_id, status: decoded.status)
+    }
+
+    private func postCall(_ payload: [String: Any]) async throws -> (Data, Int) {
+        try await client.sendAuthorized(
+            method: "POST",
+            path: "/api/mobile/v1/calls",
+            jsonBody: try JSONSerialization.data(withJSONObject: payload)
+        )
     }
 
     func events() async -> AsyncStream<BridgeCallEvent> {
@@ -537,12 +560,25 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
             "title": title,
             "summary": summary
         ]
+        return await postDuringCall(payload, path: "/api/mobile/v1/calls/\(callID)/context", retries: retries)
+    }
+
+    @discardableResult
+    func finishAction(_ actionID: String, result: CallActionResult) async -> Bool {
+        guard !closed, let callID, BridgeClient.validPathSegment(actionID) else { return false }
+        return await postDuringCall(
+            ["succeeded": result.succeeded, "text": result.text],
+            path: "/api/mobile/v1/calls/\(callID)/actions/\(actionID)", retries: 2
+        )
+    }
+
+    private func postDuringCall(_ payload: [String: Any], path: String, retries: Int) async -> Bool {
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return false }
         for attempt in 0..<max(1, retries) {
             if closed { return false }
             if let (_, status) = try? await client.sendAuthorized(
                 method: "POST",
-                path: "/api/mobile/v1/calls/\(callID)/context",
+                path: path,
                 jsonBody: body,
                 retryOnServiceUnavailable: false
             ), status == 200 {
@@ -708,7 +744,7 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
             hasActiveTurn = true
         case .answer, .stopped, .error:
             hasActiveTurn = false
-        case .interim:
+        case .interim, .action:
             break
         }
         if Self.isTerminalStopEvent(event) { callID = nil }
