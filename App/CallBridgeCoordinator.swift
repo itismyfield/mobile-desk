@@ -853,6 +853,9 @@ extension CallRuntime {
     }
 
     private func shouldAcceptBridgeTranscript(_ text: String, active: ActiveBridgeCallState) -> Bool {
+        #if MOBILE_DESK_DEVICE_CHECK
+        return false
+        #else
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let playback = active.cycleSpokenText ?? active.currentPlaybackText
@@ -868,6 +871,7 @@ extension CallRuntime {
         case .bargeIn, .speech:
             return true
         }
+        #endif
     }
 
     private func requestBridgeSpeechPermission() async -> Bool {

@@ -266,6 +266,9 @@ extension SpeechVoice {
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * tuning.rateMultiplier
         utterance.pitchMultiplier = tuning.pitchMultiplier
         utterance.postUtteranceDelay = tuning.trailingPause
+        #if MOBILE_DESK_DEVICE_CHECK
+        utterance.volume = 0
+        #endif
         return utterance
     }
 }

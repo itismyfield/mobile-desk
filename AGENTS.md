@@ -19,6 +19,12 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
+## Device checks
+
+A runner on the owner's Mac plays the steps in `Tests/Device` on a test iPad before a change is merged. `basic.json` runs for every app change.
+
+Add or edit a file there when `basic.json` does not reach what you changed and the simulator cannot prove it, such as a change to calls, screen sharing, screen control, the VPN or what the app does in another app. Text, layout, tools and documents do not need one. See `Tests/Device/README.md` for the steps. Do not play them yourself.
+
 ## Do not
 
 - Commit signing teams, bundle IDs, device names or identifiers, private addresses, pairing files, tokens, account data or personal screenshots. This repository is public.
