@@ -53,6 +53,13 @@ enum ControlLiveActivityFormatting {
     }
 }
 
+enum LateGoalActivity {
+    static func isLate(id: String, showBefore: Double?, seenID: String?, now: Date) -> Bool {
+        guard let showBefore, id != seenID else { return false }
+        return now.timeIntervalSince1970 >= showBefore
+    }
+}
+
 #if DEBUG
 enum GoalDemoMode: Sendable, Equatable {
     case start(String)
@@ -293,6 +300,7 @@ struct ControlActivityAttributes: ActivityAttributes {
     }
 
     let title: String
+    var showBefore: Double?
 }
 
 final class ControlActivityStopBus: @unchecked Sendable {
@@ -445,8 +453,12 @@ final class ControlLiveActivityManager {
     }
 
     static func endAllHomeAgentImmediate() async {
+        await endHomeAgentImmediate { _ in true }
+    }
+
+    static func endHomeAgentImmediate(where matches: (String) -> Bool) async {
         let ids = Activity<ControlActivityAttributes>.activities.compactMap { item -> String? in
-            item.content.state.source == .homeAgent ? item.id : nil
+            item.content.state.source == .homeAgent && matches(item.id) ? item.id : nil
         }
         guard !ids.isEmpty else { return }
         let content = ActivityContent(
@@ -472,6 +484,7 @@ struct ActivityPushTokenSnapshot: Equatable, Sendable, CustomStringConvertible {
 @MainActor
 final class ActivityPushTokenObserver {
     static let shared = ActivityPushTokenObserver()
+    private static let seenActivityKey = "goalActivitySeenID"
     private var startTask: Task<Void, Never>?
     private var activitiesTask: Task<Void, Never>?
     private var tokenTasks = [String: Task<Void, Never>]()
@@ -560,6 +573,16 @@ final class ActivityPushTokenObserver {
     private func observe(activity: Activity<ControlActivityAttributes>) {
         guard activity.content.state.source == .homeAgent else { return }
         let id = activity.id
+        guard !LateGoalActivity.isLate(
+            id: id,
+            showBefore: activity.attributes.showBefore,
+            seenID: UserDefaults.standard.string(forKey: Self.seenActivityKey),
+            now: Date()
+        ) else {
+            Task { await ControlLiveActivityManager.endHomeAgentImmediate { $0 == id } }
+            return
+        }
+        UserDefaults.standard.set(id, forKey: Self.seenActivityKey)
         if let existing = activity.pushToken {
             self.activityID = id
             self.activityPushToken = Self.hex(existing)

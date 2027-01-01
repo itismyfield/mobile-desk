@@ -40,6 +40,8 @@ Every build needs iOS 27 or iPadOS 27 or later.
 
 **Goals without a call:** While your Mac controls the device outside a call, the Lock Screen and Dynamic Island show what it is doing, even when the app is closed. Set this up in the [device build guide](Docs/DeviceBuild.md); it needs an Apple push key. Without the key, or when iOS does not show the Live Activity within 10 seconds, the goal appears as a silent notification. In our test, iOS allowed 10 new Live Activities by push per hour. Changing the goal does not use up that limit.
 
+If your Mac stops controlling the device without clearing the goal, the goal stays for about 10 minutes and then disappears. During that time your Mac does not connect to the device to check it. If iOS never shows a goal, your Mac stops checking after 3 minutes. If iOS shows it more than 2 minutes late, the app removes it.
+
 Tapping Stop ends control at once. On a locked device, iOS asks you to unlock first. Goal text passes through Apple's servers, so a goal that seems to contain a password, code or token is not shown, but control continues.
 
 **Off, unfinished or untested:**
@@ -147,6 +149,8 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 **통화 중 조작:** 화면을 공유하는 통화는 Mobile Desk VPN이 이미 열어 둔 연결로 기기를 조작합니다. 명령을 보내기 전에 이 연결이 실패하면 같은 통화에서 직접 연결로 바꿉니다. 앱과 Mac의 `control-ctl`은 함께 업데이트하세요.
 
 **통화 없이 목표 보기:** 통화하지 않을 때 Mac이 기기를 조작하면, 지금 무엇을 하는지 잠금 화면과 다이나믹 아일랜드에 표시합니다. 앱이 꺼져 있어도 됩니다. Apple 푸시 키가 필요하며 설정 방법은 [기기용 빌드 안내](Docs/DeviceBuild.md)에 있습니다. 키가 없거나 iOS가 10초 안에 실시간 현황을 띄우지 않으면 소리 없는 알림으로 보여 줍니다. 저희 시험에서 iOS는 푸시로 새로 띄우는 것을 한 시간에 10번까지 허용했습니다. 떠 있는 목표를 바꾸는 것은 이 횟수에 들어가지 않습니다.
+
+Mac이 목표를 지우지 않고 조작을 멈추면 목표는 약 10분 동안 남아 있다가 사라집니다. 그동안 Mac은 목표를 확인하려고 기기에 연결하지 않습니다. iOS가 목표를 띄우지 않으면 Mac은 3분 뒤 확인을 멈춥니다. 2분 넘게 늦게 뜬 목표는 앱이 지웁니다.
 
 `멈추기`를 누르면 조작이 바로 멈춥니다. 잠긴 기기에서는 iOS가 먼저 잠금을 풀라고 합니다. 목표 글은 Apple 서버를 거치므로 비밀번호, 인증 번호, 토큰이 든 것으로 보이면 표시하지 않습니다. 그래도 조작은 계속됩니다.
 
