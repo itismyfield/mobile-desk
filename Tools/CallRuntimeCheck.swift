@@ -547,6 +547,78 @@ private final class ScreenControlVoice: DictationBackend {
     }
 }
 
+@MainActor
+private final class TypedModel {
+    enum Reply {
+        case answer(String), remember(String), working, cut, status(Int), offline
+    }
+    var replies = [Reply]()
+    var messages = [String]()
+    var holds = false
+    var held: CheckedContinuation<Void, Never>?
+
+    func release() {
+        held?.resume()
+        held = nil
+    }
+
+    func respond(_ request: URLRequest) async throws -> ScreenControlHTTPResponse {
+        if request.url?.path == "/v1/models" {
+            return .init(status: 200, data: Data(#"{"models":[{"slug":"mock","visibility":"list"}]}"#.utf8))
+        }
+        let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+        let input = body["input"] as! [[String: Any]]
+        messages.append((input[0]["content"] as! [[String: String]])[0]["text"]!)
+        let reply = replies.removeFirst()
+        if holds {
+            holds = false
+            await withCheckedContinuation { held = $0 }
+        }
+        switch reply {
+        case .status(let status): return .init(status: status, data: Data())
+        case .offline: throw URLError(.notConnectedToInternet)
+        case .working, .cut:
+            let (stream, output) = AsyncThrowingStream<UInt8, any Error>.makeStream()
+            if case .cut = reply { output.finish(throwing: ScreenControlError.http(503)) }
+            kept.append(output)
+            return .init(status: 200, data: Data(), body: stream)
+        case .answer(let text), .remember(let text):
+            var command = #"{"type":"answer","text":"\#(text)"}"#
+            if case .remember = reply { command = #"{"type":"remember","topic":"Tea","content":"\#(text)"}"# }
+            let part = ["type": "output_text", "text": #"{"commands":[\#(command)]}"#]
+            let item: [String: Any] = ["type": "message", "content": [part]]
+            let response: [String: Any] = ["status": "completed", "output": [item]]
+            let data = try JSONSerialization.data(withJSONObject: ["type": "response.completed", "response": response])
+            return .init(status: 200, data: Data("data: ".utf8) + data + Data("\n\n".utf8))
+        }
+    }
+
+    private var kept = [AsyncThrowingStream<UInt8, any Error>.Continuation]()
+}
+
+@MainActor
+private final class TypedPCSession: BridgeCallSessionProtocol {
+    var sends: [(text: String, result: CheckedContinuation<Bool, Never>)] = []
+    var stops = 0
+
+    func start(agentID: String, controlAddresses: [String], callInstructionPacket: String?,
+               model: String?, effort: String?) async throws -> BridgeCallStartResult {
+        .init(callID: "typed", agentID: agentID, status: "active")
+    }
+    func events() async -> AsyncStream<BridgeCallEvent> { AsyncStream { kept = $0 } }
+    func sendUtterance(_ text: String, originID: String) async throws -> BridgeCallTurnReceipt {
+        guard await withCheckedContinuation({ sends.append((text, $0)) }) else { throw BridgeError.sendFailed }
+        return .init(turnID: nil, callID: "typed", originID: originID, steered: false, stopped: false, ackText: nil)
+    }
+    func stopCurrentTurn(spoken: String?) async throws { stops += 1 }
+    func close() async -> BridgeError? {
+        kept?.finish()
+        return nil
+    }
+
+    private var kept: AsyncStream<BridgeCallEvent>.Continuation?
+}
+
 @main
 @MainActor
 private enum CallRuntimeCheck {
@@ -560,6 +632,9 @@ private enum CallRuntimeCheck {
     static func main() async throws {
         try await taskStatesAndAnnouncements()
         try await chatGPTScreenControl()
+        try await typedScreenControl()
+        try await typedPCAgent()
+        try await typedSkydive()
         try await screenControlReasoning()
         try await screenControlMemories()
         try await screenControlReconnectContext()
@@ -578,6 +653,7 @@ private enum CallRuntimeCheck {
         try await nonBlockingMemento()
         try await proactiveAutoRemember()
         try await onDemandRecall()
+        try await agentActionsInACall()
         try await injectedMemoriesTracking()
         try await liveControlDriverDDI()
         try await developerImageInSkydive()
@@ -891,6 +967,259 @@ private enum CallRuntimeCheck {
         }
         try check(saved.value == ["user_stated 선호|아메리카노"] && runtime.memoryNotice == "기억했습니다 · 선호",
                   "screen control saves through the same code as a voice call")
+        guard case .live(let alone) = runtime.state else { throw Failure(scenario: "ScreenControl call", line: #line) }
+        try check(alone.request.packet.instructions.contains("recall(query)") && !alone.request.packet.instructions.contains("send_message"),
+                  "screen control does not offer agents without a Mac")
+        await runtime.stop()
+
+        let actions = StandInAgentActions()
+        runtime.agentActions = actions
+        voice.emit = nil
+        try await runtime.startCall()
+        capture.ready(ScreenVideoLayout(screenWidth: 1024, screenHeight: 768)!)
+        try await eventually("ScreenControl agent dictation") { voice.emit != nil }
+        guard case .live(let live) = runtime.state else { throw Failure(scenario: "ScreenControl agent call", line: #line) }
+        try check(live.request.packet.instructions.contains("send_message(to,text)"), "screen control offers agents with a Mac")
+        for call in StandInAgentActions.everyCall {
+            voice.spoken.removeAll()
+            let names = CallAction.named(call.name)?.fields.map(\.name) ?? []
+            let values = call.value.split(separator: "|", maxSplits: 1).map(String.init)
+            let fields = [#""type":"\#(call.name)""#] + zip(names, values).map { #""\#($0)":"\#($1)""# }
+            voice.script = ["{\(fields.joined(separator: ","))}", #"{"type":"answer","text":"네"}"#]
+            voice.emit?(.final("\(call.name) \(call.value)"))
+            try await eventually("ScreenControl \(call.name)") { !voice.spoken.isEmpty && runtime.activeBridgeCall?.hasActiveTurn == false }
+            try check(actions.ran.last == call.ran && voice.spoken == ["네"], "\(call.name) runs in screen control: \(actions.ran)")
+            try check(voice.messages.last?.contains("done: \(call.ran)") == true, "the model sees the result of \(call.name)")
+            runtime.bridgeSpeechPlaybackDidFinish()
+        }
+        await runtime.stop()
+    }
+
+    private static func typedScreenControl() async throws {
+        let devices = Devices()
+        let voice = ScreenControlVoice()
+        let model = TypedModel()
+        let capture = Capture()
+        let haptics = AppHaptics()
+        let draft = CallTextDraft()
+        let credentials = ScreenControlCredentials(box: Keychain())
+        let saving = Box<[CheckedContinuation<Void, Never>]>([])
+        let unsent = "Couldn’t send. Your message is back in the text field."
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("en", forKey: "language")
+        try credentials.save(.init(clientID: "fixture", subject: "mock", access: "mock",
+                                   refresh: "mock", expiresAt: .distantFuture))
+        let runtime = CallRuntime(authStore: devices.auth, transport: devices, keychain: devices.keychain,
+                                  screenShareCapture: capture.start, defaults: defaults, isLiveCallSupported: true,
+                                  tunnel: devices, controlDriver: devices, loadProfile: { CallProfile() },
+                                  loadMemories: { [] },
+                                  saveMemory: { _, _ in
+                                      await withCheckedContinuation { held in
+                                          Task { @MainActor in saving.value.append(held) }
+                                      }
+                                  },
+                                  screenShareReconnectDelays: [.milliseconds(10)], dictationBackend: voice, bridgeAudioActivator: devices,
+                                  onBridgeSpeak: { voice.spoken.append($0) }, screenControlCredentials: credentials,
+                                  screenControlSend: { try await model.respond($0) })
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.restoreAccount()
+        runtime.updateCallAISelection(.init(chatGPTMode: .screenControl))
+        try await runtime.startCall()
+        capture.ready(ScreenVideoLayout(screenWidth: 1024, screenHeight: 768)!)
+        try await eventually("typed call") { voice.emit != nil }
+
+        func send(_ text: String) {
+            draft.text = text
+            Task { await draft.send(with: runtime, haptics: haptics) }
+        }
+        func sendHeld(_ text: String, _ reply: TypedModel.Reply) async throws {
+            haptics.resetRecordedEvents()
+            voice.spoken = []
+            runtime.setupNotice = nil
+            model.replies = [reply]
+            model.holds = true
+            send(text)
+            try await eventually("request for \(text)") { model.held != nil }
+            try check(draft.text.isEmpty && haptics.recordedEvents.isEmpty, "the field is empty while the message is on its way")
+        }
+
+        model.replies = [.working]
+        send("open settings")
+        try await eventually("a message is sent while the AI still works") { haptics.recordedEvents == [.replySent] }
+        try check(draft.text.isEmpty && runtime.activeBridgeCall?.hasActiveTurn == true, "the field is empty during the work")
+
+        model.replies = [.answer("Bluetooth is open")]
+        send("no, bluetooth")
+        try await eventually("a second message changes the work") { voice.spoken == ["Bluetooth is open"] }
+        try await eventually("the changed work ends") { runtime.activeBridgeCall?.hasActiveTurn == false }
+        try check(model.messages.last!.contains("User: open settings") && model.messages.last!.contains("User now: no, bluetooth"),
+                  "the AI gets the second message with the first")
+        try check(haptics.recordedEvents == [.replySent, .replySent] && draft.text.isEmpty && runtime.setupNotice == nil,
+                  "a replaced message is not a failure")
+
+        model.replies = [.working]
+        send("open mail")
+        try await eventually("work to stop") { haptics.recordedEvents.count == 3 }
+        let requests = model.messages.count
+        send("stop")
+        try await eventually("a typed stop ends the work") { runtime.activeBridgeCall?.hasActiveTurn == false }
+        try await eventually("a typed stop is accepted") { haptics.recordedEvents.count == 4 }
+        try check(model.messages.count == requests && runtime.goalText == "Stopped" && draft.text.isEmpty &&
+                  haptics.recordedEvents.allSatisfy { $0 == .replySent }, "a typed stop is not a request")
+
+        haptics.resetRecordedEvents()
+        voice.spoken = []
+        model.replies = [.remember("green")]
+        send("remember my tea")
+        try await eventually("a memory is being saved") { !saving.value.isEmpty && haptics.recordedEvents == [.replySent] }
+        model.replies = [.answer("Mail is open")]
+        send("open mail too")
+        try await eventually("a message goes out while a memory is being saved") { voice.spoken == ["Mail is open"] }
+        try check(model.messages.last!.contains("User: remember my tea") && model.messages.last!.contains(#""state":"running""#),
+                  "the AI knows the memory is still being saved")
+        saving.value[0].resume()
+        try await eventually("the work ends after the save") { runtime.activeBridgeCall?.hasActiveTurn == false }
+        try await Task.sleep(for: .milliseconds(20))
+        try check(saving.value.count == 1 && haptics.recordedEvents == [.replySent, .replySent] && voice.spoken == ["Mail is open"] &&
+                  draft.text.isEmpty && runtime.setupNotice == nil, "the save finishes once and nothing is reported twice")
+        runtime.bridgeSpeechPlaybackDidFinish()
+
+        try await sendHeld("open maps", .working)
+        model.replies = [.answer("Photos is open")]
+        runtime.bridgeSpeechPlaybackDidFinish()
+        voice.emit?(.final("open photos"))
+        try await eventually("speech replaces a typed message") { voice.spoken == ["Photos is open"] }
+        model.release()
+        try await eventually("the replaced message reports once") { !haptics.recordedEvents.isEmpty }
+        try check(haptics.recordedEvents == [.replySent] && draft.text.isEmpty && runtime.setupNotice == nil,
+                  "a message replaced by speech before the AI answers is not a failure")
+        runtime.bridgeSpeechPlaybackDidFinish()
+
+        try await sendHeld("open clock", .working)
+        send("stop")
+        try await eventually("stop before the AI answers") { runtime.activeBridgeCall?.hasActiveTurn == false }
+        model.release()
+        try await eventually("the stopped message reports") { haptics.recordedEvents.count == 2 }
+        try check(haptics.recordedEvents == [.replySent, .replySent] && draft.text.isEmpty && runtime.setupNotice == nil &&
+                  runtime.activeBridgeCall?.hasActiveTurn == false, "a message stopped on its way does not come back")
+
+        try await sendHeld("open notes", .status(503))
+        draft.text = "and write"
+        model.release()
+        try await eventually("a failed message reports") { !haptics.recordedEvents.isEmpty }
+        let busy = "ChatGPT is unavailable. Try again later."
+        try check(haptics.recordedEvents == [.replyFailed] && draft.text == "open notes and write",
+                  "a failed message comes back in front of newer text")
+        try check(runtime.setupNotice == busy && voice.spoken == [busy], "the failure is shown and spoken once")
+        runtime.bridgeSpeechPlaybackDidFinish()
+
+        haptics.resetRecordedEvents()
+        voice.spoken = []
+        model.replies = [.cut]
+        send("open notes")
+        try await eventually("work that fails later") { voice.spoken == [busy] }
+        try await eventually("the later failure ends the turn") { runtime.activeBridgeCall?.hasActiveTurn == false }
+        try check(haptics.recordedEvents == [.replySent] && draft.text.isEmpty, "work that fails after sending does not undo the send")
+        runtime.bridgeSpeechPlaybackDidFinish()
+
+        try await sendHeld("open music", .offline)
+        let firstID = runtime.connectionID
+        voice.emit = nil
+        model.release()
+        try await eventually("a message sent offline comes back") { draft.text == "open music" }
+        try check(haptics.recordedEvents == [.replyFailed] && runtime.setupNotice == unsent, "the app says the message was not sent")
+        try await eventually("the call reconnects") {
+            runtime.connectionID != nil && runtime.connectionID != firstID && voice.emit != nil
+        }
+        try check(draft.text == "open music" && runtime.setupNotice == unsent, "the message waits for the new connection")
+        model.replies = [.answer("Music is open")]
+        send(draft.text)
+        try await eventually("the message is sent again") { voice.spoken == ["Music is open"] }
+        try await eventually("the notice goes away") { runtime.setupNotice == nil }
+        try check(haptics.recordedEvents == [.replyFailed, .replySent] && draft.text.isEmpty, "the second try succeeds")
+
+        try await sendHeld("open books", .working)
+        draft.discard()
+        await runtime.stop()
+        model.release()
+        try await Task.sleep(for: .milliseconds(20))
+        try check(haptics.recordedEvents.isEmpty && draft.text.isEmpty && runtime.setupNotice == nil,
+                  "hanging up drops a message on its way without a failure")
+    }
+
+    private static func typedPCAgent() async throws {
+        let devices = Devices()
+        let session = TypedPCSession()
+        let haptics = AppHaptics()
+        let draft = CallTextDraft()
+        let runtime = devices.runtime(bridgeSession: { session })
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        runtime.setPCBridgeStatus(.reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha")]))
+        runtime.updateCallAISelection(.init(backend: .pcAgent, pcAgentID: "alpha"))
+        try await runtime.startCall()
+        func send(_ text: String) async throws {
+            let count = session.sends.count
+            draft.text = text
+            Task { await draft.send(with: runtime, haptics: haptics) }
+            try await eventually("sending \(text)") { session.sends.count == count + 1 }
+        }
+
+        try await send("first")
+        try await send("second")
+        try check(draft.text.isEmpty, "the field is free while the Mac receives a message")
+        draft.text = "third"
+        session.sends[0].result.resume(returning: false)
+        try await eventually("the first failure") { draft.text == "first third" }
+        session.sends[1].result.resume(returning: false)
+        try await eventually("the second failure") { haptics.recordedEvents.count == 2 }
+        try check(draft.text == "first second third" && haptics.recordedEvents == [.replyFailed, .replyFailed],
+                  "failed messages come back in order")
+        try check(runtime.activeBridgeCall?.hasActiveTurn == false && runtime.activeBridgeCall?.awaitingAnswer == false,
+                  "two failed messages leave no work running")
+
+        Task { await draft.retry(with: runtime, haptics: haptics) }
+        try await eventually("retry") { session.sends.count == 3 }
+        try check(session.sends[2].text == "second" && draft.text == "first third", "a retried message leaves the field")
+        session.sends[2].result.resume(returning: true)
+        try await eventually("retry accepted") { haptics.recordedEvents.count == 3 }
+        try check(draft.text == "first third" && haptics.recordedEvents.last == .replySent, "the rest stays")
+
+        try await send("fourth")
+        try await send("fifth")
+        session.sends[4].result.resume(returning: true)
+        try await eventually("the later message arrives first") { haptics.recordedEvents.count == 4 }
+        session.sends[3].result.resume(returning: false)
+        try await eventually("the earlier message fails") { draft.text == "fourth" }
+        try check(runtime.activeBridgeCall?.hasActiveTurn == true, "a failure keeps the work of another message")
+        draft.text = "stop"
+        await draft.send(with: runtime, haptics: haptics)
+        try check(session.stops == 1 && session.sends.count == 5 && draft.text.isEmpty, "a typed stop ends the work on the Mac")
+        draft.discard()
+        await runtime.stop()
+    }
+
+    private static func typedSkydive() async throws {
+        let devices = Devices()
+        let haptics = AppHaptics()
+        let draft = CallTextDraft()
+        let runtime = devices.runtime()
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.signIn()
+        try await runtime.startCall()
+        devices.failDataChannelSend = true
+        draft.text = "hello"
+        await draft.send(with: runtime, haptics: haptics)
+        try check(draft.text == "hello" && runtime.setupNotice != nil && haptics.recordedEvents == [.replyFailed],
+                  "a message that ChatGPT did not get comes back with a notice")
+        devices.failDataChannelSend = false
+        await draft.send(with: runtime, haptics: haptics)
+        try check(draft.text.isEmpty && runtime.setupNotice == nil && haptics.recordedEvents == [.replyFailed, .replySent],
+                  "sending again clears the field and the notice")
         await runtime.stop()
     }
 
@@ -3214,6 +3543,104 @@ private enum CallRuntimeCheck {
                   recallChunks.allSatisfy { $0.hasPrefix(recallHeader) && $0.utf8.count <= 3_800 } &&
                   (1...8).allSatisfy { idx in recallChunks.contains { $0.contains("아이템\(idx):") } },
                   "a long result delivers every note in ordered <=3800B chunks")
+    }
+
+    private static func agentActionsInACall() async throws {
+        func instructions(_ runtime: CallRuntime) -> String {
+            guard case .live(let live) = runtime.state else { return "" }
+            return live.request.packet.instructions
+        }
+        func results(_ d: Devices) -> [String] {
+            d.replies.compactMap { data in
+                let sent = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                return sent?["type"] as? String == "input.text.append" ? sent?["text"] as? String : nil
+            }
+        }
+        func ask(_ d: Devices, _ name: String, _ value: String) async throws {
+            guard let peer = d.peers.last else { throw Failure(scenario: "agent action peer", line: #line) }
+            await peer.receive(try JSONSerialization.data(withJSONObject: ["type": "computer.commands", "updates": [
+                ["op": "ready", "command_id": UUID().uuidString, "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:\(name):\(value)]]"
+                ]]
+            ]]))
+        }
+        for (connected, size) in [(false, nil), (true, nil), (true, (400, 800))] as [(Bool, (width: Int, height: Int)?)] {
+            let d = Devices(), actions = StandInAgentActions()
+            let runtime = d.runtime()
+            actions.isConnected = connected
+            runtime.agentActions = actions
+            runtime.enteredForeground()
+            runtime.screenUnlocked()
+            try await runtime.signIn()
+            try await runtime.startCall(computerVideoSize: size)
+            try check(instructions(runtime).contains("[[mobiledesk:recall:") &&
+                      instructions(runtime).contains("[[mobiledesk:send_message:") == connected,
+                      "a ChatGPT call offers agents only with a Mac")
+            await runtime.stop()
+        }
+
+        let header = CallAction.resultHeader(label: "에이전트 결과")
+        let d = Devices(), actions = StandInAgentActions()
+        let runtime = d.runtime()
+        runtime.agentActions = actions
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.signIn()
+        try await runtime.startCall()
+        for (index, call) in StandInAgentActions.everyCall.enumerated() {
+            try await ask(d, call.name, call.value)
+            try await eventually("\(call.name) reaches ChatGPT") { results(d).count == index + 1 }
+            try check(actions.ran.last == call.ran && results(d).last == header + "done: \(call.ran)\nid 41", "\(call.name) runs once and its result is told")
+        }
+        actions.isConnected = false
+        let before = actions.ran.count
+        try await ask(d, "send_message", "alpha|안녕")
+        try await eventually("a lost Mac is told") { results(d).last == header + "Mac 연결이 필요합니다." }
+        try check(actions.ran.count == before, "nothing runs without a Mac")
+        actions.isConnected = true
+
+        for (name, value, succeeds, notice) in [
+            ("send_message", "alpha|늦은 말", false, "failed: send 늦은 말 to alpha"), ("stop_agent", "alpha", true, nil),
+            ("last_answer", "alpha", false, nil), ("choose_option", "d-1|1", false, "failed: choose 1 for d-1")
+        ] as [(String, String, Bool, String?)] {
+            if !runtime.hasSession { try await runtime.startCall() }
+            runtime.clearSetupNotice()
+            let gate = AsyncStream<Void>.makeStream()
+            actions.gate = gate.stream
+            actions.succeeds = succeeds
+            let ran = actions.ran.count, told = results(d).count
+            try await ask(d, name, value)
+            try await eventually("\(name) begins") { actions.ran.count == ran + 1 }
+            await runtime.stop()
+            await runtime.enteredBackground()
+            gate.continuation.finish()
+            if let notice {
+                try await eventually("a failure after the call is shown") { runtime.setupNotice == notice }
+                try check(runtime.lastBackgroundNotice == notice, "it is also shown outside the app")
+            } else {
+                try await Task.sleep(for: .milliseconds(30))
+                try check(runtime.setupNotice == nil, "\(name) needs no notice")
+            }
+            try check(results(d).count == told, "a call that is over gets no result")
+            runtime.enteredForeground()
+        }
+
+        let gate = AsyncStream<Void>.makeStream()
+        actions.gate = gate.stream
+        actions.succeeds = true
+        runtime.clearSetupNotice()
+        if !runtime.hasSession { try await runtime.startCall() }
+        let ran = actions.ran.count, told = results(d).count
+        try await ask(d, "send_message", "alpha|다시 연결")
+        try await eventually("a message begins before the next connection") { actions.ran.count == ran + 1 }
+        await runtime.stop()
+        try await runtime.startCall()
+        gate.continuation.finish()
+        try await eventually("a message that the next connection was not told about is shown") {
+            runtime.setupNotice == "done: send 다시 연결 to alpha"
+        }
+        try check(results(d).count == told, "a result never goes to another connection")
+        await runtime.stop()
     }
 
     private actor OptionalMemoryGate {

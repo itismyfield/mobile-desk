@@ -25,6 +25,7 @@ struct CrateDeviceControls: View {
                     session.begin(name: name)
                 }
                 .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
+                .tint(.accentFill)
                 .disabled(name.isEmpty || session.setupBlocked)
             case .pending(let pairing, _):
                 Text(verbatim: pairing.display_code)

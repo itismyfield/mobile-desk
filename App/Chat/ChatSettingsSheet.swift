@@ -39,13 +39,13 @@ struct ChatSettingsSheet: View {
                             model.offlineCache ? "bridgeOfflineCache" : "bridgeConnected",
                             systemImage: model.offlineCache ? "wifi.slash" : "checkmark.circle.fill"
                         )
-                        .foregroundStyle(model.offlineCache ? .orange : .green)
+                        .foregroundStyle(model.offlineCache ? .warningText : .successText)
                         Spacer()
                     }
                     if !model.bridgeAddress.isEmpty {
                         Text(verbatim: model.bridgeAddress)
                             .font(.footnote.monospaced())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                     }
                     if crate == nil || crate?.state == .unpaired {
                         Button("bridgeDisconnect", role: .destructive) {
@@ -68,7 +68,7 @@ struct ChatSettingsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("done") { dismiss() }
+                    Button("done") { dismiss() }.tint(.primary)
                 }
             }
         }

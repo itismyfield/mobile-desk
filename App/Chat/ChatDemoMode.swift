@@ -22,6 +22,38 @@ enum ChatDemoMode {
         isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-new-conversation")
     }
 
+    static var showsOrigins: Bool {
+        isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-origins")
+    }
+
+    static func makeOriginTurns(from start: Date, channelID: String?) -> [BridgeMessage] {
+        let report = BridgeMessageAttachment(
+            id: "demo-origin-file", filename: "overnight-report.txt", mimeType: "text/plain",
+            sizeBytes: 2048, url: nil, thumbnailBase64: nil
+        )
+        let turns: [(BridgeMessageOrigin?, String, [BridgeMessageAttachment], String)] = [
+            (.routine(name: "아침 점검"), "밤사이 쌓인 로그를 읽고 실패한 작업을 정리해 줘. 다시 돌려도 되는 일은 바로 돌리고, 결과는 세 줄로 남겨 줘.", [report], "실패한 작업은 없습니다."),
+            (.routine(name: nil), "저장 공간을 확인해 줘.", [], "저장 공간은 넉넉합니다."),
+            (.agent, "화면 검토를 마쳤습니다. 고칠 곳은 두 곳입니다.", [], "두 곳을 고치겠습니다."),
+            (.decision, "[사용자 결정 ref=demo] 배포 시각 → 선택: 오늘 저녁" + String(repeating: "\n배포 전에 확인할 일을 차례대로 살펴봐 줘.", count: 40), [], "오늘 저녁에 배포하겠습니다."),
+            (nil, "배포가 끝나면 알려 줘.", [], "끝나면 바로 알려 드리겠습니다.")
+        ]
+        return turns.enumerated().flatMap { index, turn in
+            let at = start.addingTimeInterval(Double(index) * 60).ISO8601Format()
+            let id = "demo-origin-\(index)"
+            return [
+                BridgeMessage(
+                    id: "\(id):user", turnID: id, role: "user", text: turn.1, createdAt: at,
+                    channelID: channelID, model: nil, attachments: turn.2, origin: turn.0
+                ),
+                BridgeMessage(
+                    id: "\(id):assistant", turnID: id, role: "assistant", text: turn.3, createdAt: at,
+                    channelID: channelID, model: nil
+                )
+            ]
+        }
+    }
+
     static func makeCard() -> AgentCard? {
         let source = #"""
         {"version":"1.0","createSurface":{"surfaceId":"demo-card","catalogId":"https://openui.com/catalogs/channels","dataModel":{"next":["photo"]},"components":[
@@ -98,13 +130,13 @@ enum ChatDemoMode {
             let convKey = BridgeClient.conversationKey(agentID: id, channelID: channels.first?.id)
             if idx == 0 {
                 var thread: [BridgeMessage] = []
-                let yesterdayBase = now.addingTimeInterval(-26 * 3600)
+                let earlierBase = now.addingTimeInterval(-50 * 3600)
                 let todayBase = now.addingTimeInterval(-3 * 3600)
                 let pairs: [(Date, String, String)] = [
-                    (yesterdayBase, "user", "어제 밤 빌드 로그에 남은 경고 두 건을 정리해 줄래?"),
-                    (yesterdayBase.addingTimeInterval(180), "assistant", "두 건 모두 Swift 6 동시성 경고였습니다. Actor 격리를 맞춰 0건으로 정리했습니다."),
-                    (yesterdayBase.addingTimeInterval(420), "user", "테스트 결과도 함께 남겨 줘."),
-                    (yesterdayBase.addingTimeInterval(600), "assistant", "오프라인 테스트 88건과 비밀값 검사까지 통과했습니다."),
+                    (earlierBase, "user", "빌드 로그에 남은 경고 두 건을 정리해 줄래?"),
+                    (earlierBase.addingTimeInterval(180), "assistant", "두 건 모두 Swift 6 동시성 경고였습니다. Actor 격리를 맞춰 0건으로 정리했습니다."),
+                    (earlierBase.addingTimeInterval(420), "user", "테스트 결과도 함께 남겨 줘."),
+                    (earlierBase.addingTimeInterval(600), "assistant", "오프라인 테스트 88건과 비밀값 검사까지 통과했습니다."),
                     (todayBase, "user", "오늘 오전 화면 다듬기 항목 어디까지 진행됐어?"),
                     (todayBase.addingTimeInterval(240), "assistant", "머리 부분 배경 가림, 말풍선 시각, 날짜 구분선, 24명 에이전트 목록을 반영했습니다."),
                     (todayBase.addingTimeInterval(480), "user", "위로 스크롤했을 때 파란 말풍선이 제목 뒤로 비치지 않는지도 봐 줘."),
@@ -128,6 +160,9 @@ enum ChatDemoMode {
                             model: nil
                         )
                     )
+                }
+                if showsOrigins {
+                    thread += makeOriginTurns(from: todayBase.addingTimeInterval(2400), channelID: channels.first?.id)
                 }
                 messagesByAgent[convKey] = thread
                 if let last = thread.last {

@@ -7,7 +7,7 @@ struct ChatOfflineBanner: View {
         AdaptiveAccessibilityStack(horizontalSpacing: 12) {
             Image(systemName: "wifi.slash")
                 .font(.body.weight(.semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.warningText)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -15,14 +15,14 @@ struct ChatOfflineBanner: View {
                     .font(.subheadline.weight(.semibold))
                 Text("chatOfflineReadOnlyBody")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button("chatReconnectBridge") {
                 model.refreshAll()
             }
-            .buttonStyle(TouchTargetButtonStyle(.bordered))
+            .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
             .controlSize(.small)
             .frame(minHeight: 44)
             .disabled(model.busy)
@@ -49,17 +49,18 @@ struct ChatMissingSelectionBanner: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.warningText)
                     Text("bridgeSelectedAgentUnavailable")
                         .font(.subheadline.weight(.semibold))
                 }
                 Text(verbatim: agentID)
                     .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                 Button("chatChooseAnotherAgent") {
                     showingAgentPicker = true
                 }
                 .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
+                .tint(.accentFill)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("chooseAnotherAgent")
             }
@@ -72,17 +73,18 @@ struct ChatMissingSelectionBanner: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.warningText)
                     Text("chatSelectedChannelUnavailable")
                         .font(.subheadline.weight(.semibold))
                 }
                 Text(verbatim: channelID)
                     .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                 Button("chatChooseAnotherChannel") {
                     showingAgentPicker = true
                 }
                 .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
+                .tint(.accentFill)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("chooseAnotherChannel")
             }
@@ -105,14 +107,14 @@ struct ChatNoticeBanner: View {
         HStack(spacing: 2) {
             Text(key)
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 model.notice = nil
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                     .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
             }
@@ -130,13 +132,13 @@ struct ChatNoSearchMatches: View {
         VStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .font(.title2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondaryText)
                 .accessibilityHidden(true)
             Text("chatSearchNoMatchesTitle")
                 .font(.headline)
             Text("chatSearchNoMatchesBody")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondaryText)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
@@ -158,12 +160,12 @@ struct ChatEmptyConversation: View {
             if let title = model.selectedAgent?.title(locale) {
                 Text(String(format: String(localized: "chatEmptyConversationPrompt %@", locale: locale), title))
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                     .multilineTextAlignment(.center)
             } else {
                 Text("bridgeNoMessages")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
             }
         }
         .frame(maxWidth: .infinity)
@@ -189,7 +191,7 @@ struct ChatWorkingStatus: View {
                 }
                 Text("waiting")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
@@ -199,7 +201,7 @@ struct ChatWorkingStatus: View {
                 Text(model.stoppingReply ? "chatStoppingReply" : "chatStopReply")
                     .font(.footnote.weight(.medium))
             }
-            .buttonStyle(TouchTargetButtonStyle(.bordered))
+            .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
             .controlSize(.small)
             .frame(minHeight: 44)
             .disabled(model.stoppingReply || model.offlineCache)
@@ -219,8 +221,10 @@ struct ChatDateSeparator: View {
             VStack { Divider() }
             Text(verbatim: label)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .fixedSize()
+                .foregroundStyle(.secondaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
             VStack { Divider() }
         }
         .padding(.vertical, 4)

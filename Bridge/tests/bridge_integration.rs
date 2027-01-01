@@ -3495,6 +3495,7 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
                                         "channel_id": "ch-alpha",
                                         "model": "claude-sonnet-5-6",
                                         "created_at": "2026-12-31T04:12:00Z",
+                                        "origin": "decision",
                                         "user_message": "[사용자 결정 ref=dec-alpha-1] 1번 내부 테스트로 진행해",
                                         "assistant_message": "내부 테스트 채널로 배포 준비를 마쳤습니다."
                                     },

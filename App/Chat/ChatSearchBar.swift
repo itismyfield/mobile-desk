@@ -24,7 +24,7 @@ struct ChatSearchBar: View {
                         if search.isActive {
                             Text(verbatim: AppStrings.format("chatSearchMatchCountFormat", defaultValue: "%lld found", matchCount))
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.secondaryText)
                                 .monospacedDigit()
                                 .accessibilityIdentifier("chatSearchCount")
                         }
@@ -46,7 +46,7 @@ struct ChatSearchBar: View {
                     if search.isActive {
                         Text(verbatim: AppStrings.format("chatSearchMatchCountFormat", defaultValue: "%lld found", matchCount))
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                             .monospacedDigit()
                             .lineLimit(1)
                             .accessibilityIdentifier("chatSearchCount")
@@ -77,7 +77,7 @@ struct ChatSearchBar: View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondaryText)
                 .accessibilityHidden(true)
             TextField("chatSearchPlaceholder", text: $search.query)
                 .textFieldStyle(.plain)
@@ -91,7 +91,7 @@ struct ChatSearchBar: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }

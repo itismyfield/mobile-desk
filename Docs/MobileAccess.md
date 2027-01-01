@@ -8,7 +8,7 @@ Each device request carries a fresh ES256 P-256 `DPoP` proof for the method and 
 | --- | --- |
 | Pair | `POST /pairings`, approve the display code on the Mac, poll `GET /pairings/{id}`, then `POST /pairings/{id}/redeem`. Cancel with `DELETE /pairings/{id}`. |
 | Access | `GET /agents` lists granted agents and channel metadata. `DELETE /grant` revokes the current grant. |
-| Chat | `GET /latest-messages` returns the last message of every granted agent. `GET` or `POST /agents/{id}/messages`. Keep the same origin ID across retries of one submission. |
+| Chat | `GET /latest-messages` returns the last message of every granted agent. `GET` or `POST /agents/{id}/messages`. A user message carries `origin` when AgentDesk knows what started the turn: `kind` is `human`, `routine`, `agent` or `decision`, and `name` is the name of the routine or null. Treat a missing or unknown `kind` as `human`. Keep the same origin ID across retries of one submission. |
 | Catch-Up | `GET /catchup`, then `POST /catchup/{id}/selection` or `POST /catchup/{id}/opinion`. Check the feed's `partial_errors` even on success. |
 | Automations | `GET` or `POST /automations`, `POST /automations/{id}/pause` or `/resume`, and `DELETE /automations/{id}`. |
 | Calls | `POST /calls`, then under `/calls/{call_id}` submit `POST /turns`, stream `GET /events` (SSE), or interrupt with `POST /stop`. Delete the call to end it. `channel_id` in `POST /calls` chooses which conversation of the agent the call belongs to; without it the first channel is used. `control_addresses` lists the addresses where the calling device accepts control, and the agent's `control-ctl` reaches only that device. Without it, control is refused when more than one device is paired. The call is answered by a separate model that speaks briefly and hands longer work to that conversation. Handed over work goes on after the call ends, and its full answer is in the chat. Optional `actions` in `POST /calls` lets the AI use things that only the app can do; see [Call actions](#call-actions). `POST /stop` also stops that work, unless its optional `text`, the words that were heard, only asks for a pause. An `answer` or `goal` without a turn ID belongs to handed over work, not to a question. Work continues while no device is streaming events. Once idle, a call that nobody streams ends after one hour, or after `--call-idle-timeout-secs`. |
@@ -18,6 +18,8 @@ The [shared fixture](../Bridge/tests/fixtures/mobile_v1_contract.json) covers ag
 ## Call actions
 
 The app sends `actions` with `instructions`, a text for the AI, and `waits`, which maps each action name to whether its result is awaited. Both come from the list in [CallAction.swift](../App/CallAction.swift). To add an action, add it to that list with the function that runs it.
+
+Actions for agents take an agent, conversation or decision ID exactly as `GET /agents` and `GET /catchup` give it. The AI matches what the owner said to an ID and asks when it is not clear. The app sends nothing for an ID that it does not know. These actions use the same endpoints as the chat and Catch-Up screens.
 
 1. The AI writes `[[mobiledesk:<name>:<value>]]`. The bridge removes it from the text and sends an `action` event with `action_id`, `name` and `value`. A marker that is not closed is removed to the end of the text and sent with an empty `value`, so the app reports it as failed.
 2. The app runs the action and, if the result is awaited, sends `POST /calls/{call_id}/actions/{action_id}` with `succeeded` and `text`. `accepted` is false when the bridge no longer waits for that action.
@@ -35,6 +37,14 @@ The fixture holds answers we wrote, so it cannot show that an AgentDesk server c
 python3 -B Tools/agentdesk_check.py --agentdesk /path/to/agentdesk
 ```
 
-It starts a temporary PostgreSQL, AgentDesk server and bridge on loopback, then uses the app's own code to connect the device, pair, list agents, chat, answer a Catch-Up decision, answer agent cards, manage automations and revoke the grant. The card steps drop the server's response on purpose and delete a card's original message, then check that the agent received each answer once. It deletes everything it started, except the build in `Bridge/target`. Discord and the agent's answers are synthetic. The command refuses to start if a path, database or port points outside the temporary ones. AgentDesk, `herdr-core`, the bridge and the device side also run in a sandbox that blocks `/Users` and every network address except the temporary ports.
+It starts a temporary PostgreSQL, AgentDesk server and bridge on loopback, then uses the app's own code to connect the device, pair, list agents, chat, answer a Catch-Up decision, answer agent cards, manage automations and revoke access. The card steps drop the server's response on purpose and delete a card's original message, then check that the agent received each answer once.
+
+The check reports how many seconds it takes to deny access. It tests three ways to revoke a device.
+
+1. The owner removes the first device from the dashboard. Both the direct API and the bridge must refuse the device within 60 seconds.
+2. The first device links and pairs again, then revokes its grant through the bridge. The same deadline applies. Neither set of revoked credentials can read or answer a new card or use the bridge, even after both services restart. A second device must still be able to answer that card and exchange messages through the bridge.
+3. The second device disconnects itself through the direct API. The bridge must close its open event stream within 60 seconds without another request.
+
+The check deletes everything it started, except the build in `Bridge/target`. Discord and the agent's answers are synthetic. The command refuses to start if a path, database or port points outside the temporary ones. AgentDesk, `herdr-core`, the bridge and the device side also run in a sandbox that blocks `/Users` and every network address except the temporary ports.
 
 You need Xcode, Rust, PostgreSQL (`initdb` on `PATH`), `herdr-core` (on `PATH` or given with `--herdr-core`), and an AgentDesk build that serves `/api/mobile/v2/bridge`. AgentDesk 0.1.4 does not, so CI does not run this check.

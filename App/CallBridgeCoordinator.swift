@@ -55,6 +55,8 @@ final class ActiveBridgeCallState {
     var unreadResults: [String] = []
     var heldResults: [String] = []
     var awaitingAnswer = false
+    var utterancesInFlight = 0
+    var turnBeforeUtterances: (active: Bool, awaitingAnswer: Bool)?
     var agentWorking = false
 
     init(
@@ -581,46 +583,13 @@ extension CallRuntime {
             let id = UUID()
             active.screenControlTurn = id
             active.hasActiveTurn = true
-            let token = idleMonitor.markAwaitingResponse(connectionID: active.connectionID)
-            defer {
-                if active.screenControlTurn == id { active.hasActiveTurn = false }
-                idleMonitor.turnCompleted(connectionID: active.connectionID, token: token)
+            let (delivery, outcome) = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingOldest(1))
+            Task {
+                outcome.yield(await runScreenControlTurn(trimmed, id: id, loop: loop, active: active) { outcome.yield(true) })
+                outcome.finish()
             }
-            do {
-                try await loop.receive(.final(trimmed))
-                if activeBridgeCall === active && active.screenControlTurn == id && taskStatus.card?.state == .inProgress {
-                    taskStatus.markDone()
-                    syncLiveActivityOnPublish()
-                }
-                return activeBridgeCall === active && active.screenControlTurn == id
-            } catch {
-                #if MOBILE_DESK_LOCAL_TUNNEL_TEST
-                diagnostics.screenControlError = "\(error)"
-                #endif
-                guard activeBridgeCall === active, active.screenControlTurn == id, !(error is CancellationError) else { return false }
-                if error is URLError {
-                    await connectionFailed(connectionID: active.connectionID)
-                    return false
-                }
-                let message: (String, String)
-                switch error {
-                case ScreenControlError.rateLimited(_, true):
-                    message = ("ChatGPT 사용 한도에 도달했어요. 나중에 다시 시도해 주세요.", "ChatGPT usage limit reached. Try again later.")
-                case ScreenControlError.rateLimited(_, false), ScreenControlError.http(429):
-                    message = ("요청이 너무 많아요. 잠시 후 다시 시도해 주세요.", "Too many requests. Try again shortly.")
-                case ScreenControlError.usageUnavailable, ScreenControlError.http(503):
-                    message = ("지금은 ChatGPT를 사용할 수 없어요. 잠시 후 다시 시도해 주세요.", "ChatGPT is unavailable. Try again later.")
-                case ScreenControlError.unauthorized:
-                    screenControlSignedIn = false
-                    message = ("통화를 끝내고 ChatGPT에 다시 로그인해 주세요.", "End the call and sign in to ChatGPT again.")
-                default:
-                    message = ("요청을 처리하지 못했어요. 다시 말씀해 주세요.", "I couldn't complete the request. Please try again.")
-                }
-                let localized = CallLocalization.text(ko: message.0, en: message.1, defaults: defaults)
-                failCurrentTask(reason: localized, speak: false)
-                surfaceBridgeErrorNotice(localized, speak: true)
-                return false
-            }
+            for await sent in delivery { return sent }
+            return false
         }
         guard let session = active.session else { return false }
         if active.canInterceptStop && BridgeCallStopDetector.isStopUtterance(trimmed) {
@@ -634,13 +603,17 @@ extension CallRuntime {
 
         if active.audioPause == nil { active.unreadResults.removeAll() }
         let originID = explicitOriginID ?? UUID().uuidString
-        let previousActiveTurn = active.hasActiveTurn
-        let previousAwaitingAnswer = active.awaitingAnswer
+        if active.utterancesInFlight == 0 {
+            active.turnBeforeUtterances = (active.hasActiveTurn, active.awaitingAnswer)
+        }
+        active.utterancesInFlight += 1
+        defer { active.utterancesInFlight -= 1 }
         active.hasActiveTurn = true
         active.awaitingAnswer = true
         do {
             let receipt = try await session.sendUtterance(trimmed, originID: originID)
             guard activeBridgeCall === active else { return false }
+            active.turnBeforeUtterances = nil
             failedBridgeUtterance = nil
             failedBridgeUtteranceOriginID = nil
             if receipt.stopped { return true }
@@ -656,8 +629,10 @@ extension CallRuntime {
             return true
         } catch {
             guard activeBridgeCall === active else { return false }
-            active.hasActiveTurn = previousActiveTurn
-            active.awaitingAnswer = previousAwaitingAnswer
+            if active.utterancesInFlight == 1, let previous = active.turnBeforeUtterances {
+                active.hasActiveTurn = previous.active
+                active.awaitingAnswer = previous.awaitingAnswer
+            }
             failedBridgeUtterance = trimmed
             failedBridgeUtteranceOriginID = originID
             let notice = CallLocalization.text(
@@ -668,6 +643,54 @@ extension CallRuntime {
             surfaceBridgeErrorNotice(notice, speak: false)
             announceBridgeResult(notice, active: active)
             announceHeldResults(active)
+            return false
+        }
+    }
+
+    private func runScreenControlTurn(
+        _ text: String, id: UUID, loop: ScreenControlCallLoop, active: ActiveBridgeCallState,
+        onSent: @escaping @Sendable () -> Void
+    ) async -> Bool {
+        let token = idleMonitor.markAwaitingResponse(connectionID: active.connectionID)
+        defer {
+            if active.screenControlTurn == id { active.hasActiveTurn = false }
+            idleMonitor.turnCompleted(connectionID: active.connectionID, token: token)
+        }
+        do {
+            try await loop.receive(.final(text), onSent: onSent)
+            if activeBridgeCall === active && active.screenControlTurn == id && taskStatus.card?.state == .inProgress {
+                taskStatus.markDone()
+                syncLiveActivityOnPublish()
+            }
+            return activeBridgeCall === active
+        } catch {
+            #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+            diagnostics.screenControlError = "\(error)"
+            #endif
+            guard activeBridgeCall === active else { return false }
+            guard active.screenControlTurn == id else { return true }
+            if error is CancellationError { return false }
+            if error is URLError {
+                await connectionFailed(connectionID: active.connectionID)
+                return false
+            }
+            let message: (String, String)
+            switch error {
+            case ScreenControlError.rateLimited(_, true):
+                message = ("ChatGPT 사용 한도에 도달했어요. 나중에 다시 시도해 주세요.", "ChatGPT usage limit reached. Try again later.")
+            case ScreenControlError.rateLimited(_, false), ScreenControlError.http(429):
+                message = ("요청이 너무 많아요. 잠시 후 다시 시도해 주세요.", "Too many requests. Try again shortly.")
+            case ScreenControlError.usageUnavailable, ScreenControlError.http(503):
+                message = ("지금은 ChatGPT를 사용할 수 없어요. 잠시 후 다시 시도해 주세요.", "ChatGPT is unavailable. Try again later.")
+            case ScreenControlError.unauthorized:
+                screenControlSignedIn = false
+                message = ("통화를 끝내고 ChatGPT에 다시 로그인해 주세요.", "End the call and sign in to ChatGPT again.")
+            default:
+                message = ("요청을 처리하지 못했어요. 다시 말씀해 주세요.", "I couldn't complete the request. Please try again.")
+            }
+            let localized = CallLocalization.text(ko: message.0, en: message.1, defaults: defaults)
+            failCurrentTask(reason: localized, speak: false)
+            surfaceBridgeErrorNotice(localized, speak: true)
             return false
         }
     }

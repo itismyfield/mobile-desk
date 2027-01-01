@@ -71,7 +71,7 @@ struct AgentCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if session.card.channelID != session.card.parentChannelID {
-                Label("card.thread", systemImage: "number").font(CardFont.note).foregroundStyle(.secondary)
+                Label("card.thread", systemImage: "number").font(CardFont.note).foregroundStyle(.secondaryText)
             }
             if let question { markdown(question) }
             component("root")
@@ -112,9 +112,9 @@ struct AgentCardView: View {
         case .live:
             if let refused = session.card.refused { Text(verbatim: refused) }
             switch session.notice {
-            case .invalid: Text("card.invalid").foregroundStyle(.secondary)
+            case .invalid: Text("card.invalid").foregroundStyle(.secondaryText)
             case .changed: Label("card.changed", systemImage: "arrow.triangle.2.circlepath")
-            case .off: Text("card.off").foregroundStyle(.secondary)
+            case .off: Text("card.off").foregroundStyle(.secondaryText)
             case nil: ending
             }
         case .sending: HStack { ProgressView(); Text("card.sending") }
@@ -158,7 +158,7 @@ struct AgentCardView: View {
         session.permission ? AnyView(CardProseText(source: text)) : markdown(text)
     }
 
-    private var fallback: some View { Text("card.unsupported").foregroundStyle(.secondary) }
+    private var fallback: some View { Text("card.unsupported").foregroundStyle(.secondaryText) }
 
     private func component(_ id: String, _ ancestors: Set<String> = []) -> AnyView {
         guard let node = card.components[id], !ancestors.contains(id) else { return AnyView(fallback) }
@@ -191,7 +191,7 @@ struct AgentCardView: View {
             Text(verbatim: text).font(node["size"].text == "1" ? .title3.weight(.semibold) : node["size"].text == "3" ? CardFont.label : CardFont.title).accessibilityAddTraits(.isHeader)
             if node["separator"] == .bool(true) { Divider() }
         case "Text": prose(text).textSelection(.enabled)
-        case "Context": Text(verbatim: text).font(CardFont.note).foregroundStyle(.secondary)
+        case "Context": Text(verbatim: text).font(CardFont.note).foregroundStyle(.secondaryText)
         case "Section":
             layout {
                 prose(text).frame(maxWidth: .infinity, alignment: .leading)
@@ -202,7 +202,7 @@ struct AgentCardView: View {
             ForEach(node["fields"].items.indices, id: \.self) { i in
                 let field = node["fields"].items[i]
                 layout {
-                    Text(verbatim: card.resolve(field["label"]).text).foregroundStyle(.secondary)
+                    Text(verbatim: card.resolve(field["label"]).text).foregroundStyle(.secondaryText)
                     if !size.isAccessibilitySize { Spacer(minLength: 4) }
                     prose(card.resolve(field["value"]).text)
                 }.accessibilityElement(children: .combine)
@@ -219,7 +219,7 @@ struct AgentCardView: View {
                     HStack(alignment: .firstTextBaseline) {
                         Text(verbatim: ordered ? number : "•").hidden()
                             .overlay(alignment: .trailing) { Text(verbatim: ordered ? "\(i + 1)." : "•") }
-                            .monospacedDigit().foregroundStyle(.secondary).accessibilityHidden(true)
+                            .monospacedDigit().foregroundStyle(.secondaryText).accessibilityHidden(true)
                         prose(card.resolve(item.fields["text"] ?? item).text)
                     }
                     if let action = item.fields["action"] { component(action.text, path) }
@@ -242,8 +242,8 @@ struct AgentCardView: View {
             }.disabled(locked)
             Group {
                 if ["primary", "success", "danger"].contains(style) {
-                    button.buttonStyle(.borderedProminent).tint(style == "danger" ? .red : style == "success" ? .green : .accentColor)
-                } else { button.buttonStyle(.bordered) }
+                    button.buttonStyle(.borderedProminent).tint(style == "danger" ? .dangerFill : style == "success" ? .successFill : .accentFill)
+                } else { button.buttonStyle(TintedButtonStyle()) }
             }.padding(.vertical, session.permission ? 8 : 0)
         case "LinkButton":
             if let url = card.resolve(node["url"]).https {
@@ -256,7 +256,7 @@ struct AgentCardView: View {
         case "ChoicePicker", "Select": AgentCardPicker(session: session, node: node).disabled(locked)
         case "Modal":
             Button { modal = node } label: { Text(verbatim: card.label(node)).font(CardFont.label).frame(minWidth: 24, minHeight: 30) }
-                .buttonStyle(.borderedProminent).disabled(locked)
+                .buttonStyle(.borderedProminent).tint(.accentFill).disabled(locked)
         case "Chart": AgentCardChart(node: node)
         default: fallback
         }
@@ -285,7 +285,7 @@ struct AgentCardTable: View {
         ScrollView(.horizontal) {
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
                 GridRow {
-                    ForEach(headers.indices, id: \.self) { Text(verbatim: headers[$0]).font(CardFont.note).foregroundStyle(.secondary).fixedSize().frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader) }
+                    ForEach(headers.indices, id: \.self) { Text(verbatim: headers[$0]).font(CardFont.note).foregroundStyle(.secondaryText).fixedSize().frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader) }
                 }
                 ForEach(rows.indices, id: \.self) { i in
                     Divider().gridCellUnsizedAxes(.horizontal)
