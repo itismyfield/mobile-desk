@@ -1,12 +1,16 @@
 use crate::bridge::adk::AdkClient;
 use crate::bridge::reply::Failure;
+use futures::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+use std::sync::Mutex;
 
 const KST_OFFSET_SECS: i64 = 9 * 3600;
 const SECONDS_PER_DAY: i64 = 86_400;
 const ROUTINE_ARCHIVE_MAX_LIMIT: usize = 2000;
+const ROUTINE_ANSWER_LOOKUPS: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CatchUpSourceError {
@@ -131,8 +135,108 @@ fn parse_decision_options(val: Option<&Value>) -> Vec<CatchUpOption> {
         .collect()
 }
 
+#[derive(Clone)]
+struct RoutineAnswer {
+    kind: &'static str,
+    text: String,
+}
+
+#[derive(Default)]
+pub struct RoutineAnswers(Mutex<HashMap<String, RoutineAnswer>>);
+
+impl RoutineAnswers {
+    async fn resolve(
+        &self,
+        adk: &AdkClient,
+        runs: &[Value],
+        allowed_agents: &[String],
+    ) -> Result<(HashMap<String, RoutineAnswer>, Option<Failure>), Failure> {
+        let mut answers = self.0.lock().map_err(|_| Failure::INTERNAL)?.clone();
+        let waiting: Vec<_> = runs
+            .iter()
+            .filter(|run| only_delivered_input(run))
+            .filter_map(|run| {
+                let run_id = non_empty_str(run.get("id"))?;
+                let agent_id = non_empty_str(run.get("agent_id"))?;
+                let routine_id = non_empty_str(run.get("routine_id"))?;
+                (allowed_agents.contains(&agent_id) && !answers.contains_key(&run_id))
+                    .then_some((run_id, agent_id, routine_id))
+            })
+            .collect();
+        let found: Vec<_> = stream::iter(waiting)
+            .map(|(run_id, agent_id, routine_id)| async move {
+                let answer = fetch_routine_answer(adk, &agent_id, &routine_id, &run_id).await;
+                (run_id, answer)
+            })
+            .buffer_unordered(ROUTINE_ANSWER_LOOKUPS)
+            .collect()
+            .await;
+        let mut failure = None;
+        let mut known = self.0.lock().map_err(|_| Failure::INTERNAL)?;
+        for (run_id, answer) in found {
+            match answer {
+                Ok(Some(answer)) => {
+                    known.insert(run_id.clone(), answer.clone());
+                    answers.insert(run_id, answer);
+                }
+                Ok(None) => {}
+                Err(error) => failure = Some(error),
+            }
+        }
+        known.retain(|id, _| runs.iter().any(|run| run["id"] == id.as_str()));
+        Ok((answers, failure))
+    }
+}
+
+fn only_delivered_input(run: &Value) -> bool {
+    run["status"] == "succeeded" && run["result_json"]["reason"] == "input_enqueued"
+}
+
+async fn fetch_routine_answer(
+    adk: &AdkClient,
+    agent_id: &str,
+    routine_id: &str,
+    run_id: &str,
+) -> Result<Option<RoutineAnswer>, Failure> {
+    for origin in [
+        format!("routine:{routine_id}:run:{run_id}"),
+        format!("routine:{routine_id}:once"),
+    ] {
+        match adk.fetch_input_result(agent_id, &origin).await {
+            Ok((_, body)) => return Ok(routine_answer(&body["terminal"])),
+            Err(Failure::NOT_FOUND) => {}
+            Err(failure) => return Err(failure),
+        }
+    }
+    Ok(None)
+}
+
+fn routine_answer(terminal: &Value) -> Option<RoutineAnswer> {
+    let text = non_empty_str(terminal.get("summary"))
+        .or_else(|| non_empty_str(terminal.get("final_answer_text")));
+    let kind = match terminal["status"].as_str()? {
+        "failed" => "failed",
+        "cancelled" => "stalled",
+        _ if text.is_some() => "completed",
+        _ => return None,
+    };
+    Some(RoutineAnswer {
+        kind,
+        text: text.unwrap_or_default(),
+    })
+}
+
+fn routine_title(run: &Value) -> String {
+    let script = run["script_ref"].as_str().unwrap_or_default();
+    let stem = Path::new(script).file_stem().and_then(|stem| stem.to_str());
+    non_empty_str(run.get("name"))
+        .filter(|name| name != script && Some(name.as_str()) != stem)
+        .unwrap_or_default()
+}
+
 pub async fn project_catchup(
     adk: &AdkClient,
+    answers: &RoutineAnswers,
     allowed_agents: &[String],
     now: i64,
 ) -> Result<CatchUpResponse, Failure> {
@@ -244,6 +348,11 @@ pub async fn project_catchup(
         }
     }
 
+    let (answers, failure) = answers.resolve(adk, &raw_runs, allowed_agents).await?;
+    if let Some(failure) = failure {
+        record_failure("routine_results", failure, false);
+    }
+
     let mut items = Vec::new();
 
     for dec in raw_decisions {
@@ -332,50 +441,40 @@ pub async fn project_catchup(
         if !allowed_agents.contains(&agent_id) {
             continue;
         }
-        let status = run
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("completed");
-        if status == "running" {
-            continue;
-        }
-        let kind = match status {
-            "failed" | "error" => "failed",
-            "stalled" | "interrupted" => "stalled",
-            "skipped" | "paused" => "skipped",
-            _ => "completed",
+        let (kind, summary) = if only_delivered_input(&run) {
+            let Some(answer) = answers.get(&run_id) else {
+                continue;
+            };
+            (answer.kind, answer.text.clone())
+        } else {
+            let kind = match run["status"].as_str() {
+                Some("succeeded") => "completed",
+                Some("failed" | "error") => "failed",
+                Some("stalled" | "interrupted") => "stalled",
+                Some("skipped" | "paused") => "skipped",
+                _ => continue,
+            };
+            let summary = non_empty_str(run.get("error"))
+                .or_else(|| non_empty_str(run["result_json"].get("summary")))
+                .unwrap_or_default();
+            (kind, summary)
         };
-        let title = non_empty_str(run.get("name"))
-            .or_else(|| non_empty_str(run.get("routine_id")))
-            .unwrap_or_else(|| run_id.clone());
-        let summary = non_empty_str(run.get("error"))
-            .or_else(|| non_empty_str(run.get("summary")))
-            .or_else(|| non_empty_str(run.get("script_ref")))
-            .unwrap_or_else(|| status.to_owned());
         let created_at = non_empty_str(run.get("started_at"))
             .or_else(|| non_empty_str(run.get("created_at")))
             .unwrap_or_default();
-        let mut evidence = Vec::new();
-        if let Some(script_ref) = non_empty_str(run.get("script_ref")) {
-            evidence.push(script_ref);
-        }
-        if let Some(err_text) = non_empty_str(run.get("error")) {
-            evidence.push(err_text);
-        }
         items.push(CatchUpItem {
             id: format!("routine:{run_id}"),
             kind: kind.to_owned(),
             agent_id,
-            title,
+            title: routine_title(&run),
             summary,
             created_at,
-            evidence,
+            evidence: non_empty_str(run.get("error")).into_iter().collect(),
             options: Vec::new(),
             multiple: false,
             decision_request_id: None,
             latest_agent_reply: None,
-            thread_id: non_empty_str(run.get("channel_id"))
-                .or_else(|| non_empty_str(run.get("thread_id"))),
+            thread_id: non_empty_str(run["result_json"].get("input_thread_id")),
         });
     }
 

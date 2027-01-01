@@ -4,7 +4,9 @@ use crate::bridge::automations::{
     extract_routine_from_response, map_upstream_error, normalize_routine_id, project_routine,
     project_routines, verify_routine_access,
 };
-use crate::bridge::catchup::{project_agent_messages, project_catchup, project_latest_messages};
+use crate::bridge::catchup::{
+    RoutineAnswers, project_agent_messages, project_catchup, project_latest_messages,
+};
 use crate::bridge::config::{AgentCatalog, BridgeConfig};
 use crate::bridge::notifier::spawn_notifier;
 use crate::bridge::proof::{self, ReplayCache};
@@ -64,6 +66,7 @@ pub struct BridgeApp {
     pub automation_origins: Arc<Mutex<AutomationOriginCache>>,
     pub calls: Arc<CallManager>,
     pub(crate) task_events: Arc<TaskEventHub>,
+    pub(crate) routine_answers: Arc<RoutineAnswers>,
     pub(crate) revocations: Arc<RevocationState>,
     pub owner_token: Arc<str>,
     pub clock: Clock,
@@ -94,6 +97,7 @@ impl BridgeApp {
             automation_origins: Arc::new(Mutex::new(AutomationOriginCache::default())),
             calls: Arc::new(CallManager::default()),
             task_events: Arc::new(TaskEventHub::default()),
+            routine_answers: Arc::new(RoutineAnswers::default()),
             revocations: Arc::new(revocations),
             owner_token: owner_token.into(),
             clock,
@@ -478,7 +482,7 @@ async fn get_catchup(
         .map_err(|_| Failure::INTERNAL)?
         .versioned_grant(&key, version, now)?;
     let adk = AdkClient::from_config(&app.config);
-    let projected = project_catchup(&adk, &grant.agents, now).await?;
+    let projected = project_catchup(&adk, &app.routine_answers, &grant.agents, now).await?;
     let body = serde_json::to_value(projected).map_err(|_| Failure::INTERNAL)?;
     Ok(respond(StatusCode::OK, body))
 }
@@ -2617,6 +2621,7 @@ pub async fn serve(app: BridgeApp) -> Result<(), String> {
         Arc::clone(&app.clock),
         app.revocations.list.subscribe(),
         Arc::clone(&app.task_events),
+        Arc::clone(&app.routine_answers),
         stop_tx.subscribe(),
     );
 

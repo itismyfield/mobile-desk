@@ -23,11 +23,12 @@ enum CatchUpCardCheck {
         try check(AgentTaskStatus.failed.localizedLabel == "실패", "failed label")
         try check(AgentTaskStatus.skipped.localizedLabel == "건너뜀", "skipped label")
         let stalled = CatchUpItem(
-            id: "routine:stalled", kind: .stalled, agentID: "alpha", title: "Sync", summary: "",
+            id: "routine:stalled", kind: .stalled, agentID: "alpha", title: "", summary: "",
             createdAt: "", evidence: [], options: [], multiple: false, decisionRequestID: nil,
             latestAgentReply: nil, threadID: nil
         )
         try check(CatchUpCard.fromBridgeItem(stalled).status == .stalled, "mapped stalled status")
+        try check(CatchUpCard.fromBridgeItem(stalled).title == "자동 작업", "unnamed automation title")
 
         let encoded = try JSONEncoder().encode(CatchUpSampleData.defaultDeck())
         let decoded = try JSONDecoder().decode([CatchUpCard].self, from: encoded)
@@ -513,7 +514,7 @@ enum CatchUpCardCheck {
                       "title": "아침 브리핑",
                       "summary": "요약 완료",
                       "created_at": "2026-12-31T03:00:00Z",
-                      "evidence": ["morning.js"],
+                      "evidence": [],
                       "options": [],
                       "multiple": false,
                       "decision_request_id": null,
@@ -527,7 +528,7 @@ enum CatchUpCardCheck {
                       "title": "센서 점검",
                       "summary": "느린 응답",
                       "created_at": "2026-12-31T02:00:00Z",
-                      "evidence": ["sensor.js", "느린 응답"],
+                      "evidence": ["느린 응답"],
                       "options": [],
                       "multiple": false,
                       "decision_request_id": null,
@@ -541,7 +542,7 @@ enum CatchUpCardCheck {
                       "title": "캐시 정리",
                       "summary": "빌드 중이라 건너뜀",
                       "created_at": "2026-12-31T01:00:00Z",
-                      "evidence": ["cache.js"],
+                      "evidence": [],
                       "options": [],
                       "multiple": false,
                       "decision_request_id": null,

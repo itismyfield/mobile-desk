@@ -94,15 +94,13 @@
           "agent_id": "alpha",
           "created_at": "2026-12-31T03:00:00Z",
           "decision_request_id": null,
-          "evidence": [
-            "morning-brief.js"
-          ],
+          "evidence": [],
           "id": "routine:run-ok-1",
           "kind": "completed",
           "latest_agent_reply": null,
           "multiple": false,
           "options": [],
-          "summary": "morning-brief.js",
+          "summary": "오늘 일정은 2건이고 비 소식은 없습니다.",
           "thread_id": null,
           "title": "아침 브리핑"
         },
@@ -110,31 +108,41 @@
           "agent_id": "alpha",
           "created_at": "2026-12-31T02:00:00Z",
           "decision_request_id": null,
-          "evidence": [
-            "night-sync.js"
-          ],
+          "evidence": [],
           "id": "routine:run-skip-3",
           "kind": "skipped",
           "latest_agent_reply": null,
           "multiple": false,
           "options": [],
-          "summary": "night-sync.js",
+          "summary": "",
           "thread_id": null,
           "title": "야간 동기화"
         },
         {
           "agent_id": "alpha",
+          "created_at": "2026-12-31T01:00:00Z",
+          "decision_request_id": null,
+          "evidence": [],
+          "id": "routine:run-once-5",
+          "kind": "completed",
+          "latest_agent_reply": null,
+          "multiple": false,
+          "options": [],
+          "summary": "빨래를 꺼낼 시간입니다.",
+          "thread_id": "2002",
+          "title": ""
+        },
+        {
+          "agent_id": "alpha",
           "created_at": "2026-12-30T14:00:00Z",
           "decision_request_id": null,
-          "evidence": [
-            "yesterday-check.js"
-          ],
+          "evidence": [],
           "id": "routine:run-yesterday-1",
           "kind": "completed",
           "latest_agent_reply": null,
           "multiple": false,
           "options": [],
-          "summary": "yesterday-check.js",
+          "summary": "점검 항목 3개 모두 정상",
           "thread_id": null,
           "title": "어제 야간 점검"
         },

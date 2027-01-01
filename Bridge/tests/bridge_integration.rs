@@ -2799,6 +2799,8 @@ struct MockAdkLog {
     recorded: std::sync::Mutex<Vec<MockAdkEntry>>,
     fail_routines_yesterday: std::sync::atomic::AtomicBool,
     fail_alpha_transcripts: std::sync::atomic::AtomicBool,
+    fail_input_results: std::sync::atomic::AtomicBool,
+    routine_turns_running: std::sync::atomic::AtomicBool,
     delivery: std::sync::Mutex<Option<(StatusCode, Value)>>,
     deny_read: std::sync::atomic::AtomicBool,
     delivered_origins: std::sync::Mutex<std::collections::HashMap<String, String>>,
@@ -3016,8 +3018,17 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
                                         "agent_id": "alpha",
                                         "name": "어제 야간 점검",
                                         "script_ref": "yesterday-check.js",
+                                        "status": "succeeded",
+                                        "action": "complete",
+                                        "result_json": {
+                                            "output": { "checked": 3 },
+                                            "summary": "점검 항목 3개 모두 정상"
+                                        },
+                                        "error": null,
                                         "started_at": "2026-12-30T14:00:00Z",
-                                        "status": "succeeded"
+                                        "finished_at": "2026-12-30T14:00:02Z",
+                                        "created_at": "2026-12-30T14:00:00Z",
+                                        "updated_at": "2026-12-30T14:00:02Z"
                                     }
                                 ]
                             })),
@@ -3033,38 +3044,106 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
                                     "id": "run-ok-1",
                                     "routine_id": "rt-1",
                                     "agent_id": "alpha",
+                                    "script_ref": "builtin/prompt",
                                     "name": "아침 브리핑",
-                                    "script_ref": "morning-brief.js",
+                                    "status": "succeeded",
+                                    "action": "agent",
+                                    "result_json": {
+                                        "agent_id": "alpha",
+                                        "provider": "claude",
+                                        "delivery": "turn_start",
+                                        "prompt_post": {
+                                            "mode": "card",
+                                            "status": "ok",
+                                            "chunk_count": 1,
+                                            "posted_chunks": 1,
+                                            "message_ids": ["3001"]
+                                        },
+                                        "turn_id": "discord:1001:9001",
+                                        "start_status": "accepted",
+                                        "reason": "input_enqueued",
+                                        "completion_evidence": "input_enqueued"
+                                    },
+                                    "error": null,
                                     "started_at": "2026-12-31T03:00:00Z",
-                                    "status": "succeeded"
+                                    "finished_at": "2026-12-31T03:00:01Z",
+                                    "created_at": "2026-12-31T03:00:00Z",
+                                    "updated_at": "2026-12-31T03:00:01Z"
+                                },
+                                {
+                                    "id": "run-once-5",
+                                    "routine_id": "rt-5",
+                                    "agent_id": "alpha",
+                                    "script_ref": "builtin/prompt",
+                                    "name": "prompt",
+                                    "status": "succeeded",
+                                    "action": "agent",
+                                    "result_json": {
+                                        "agent_id": "alpha",
+                                        "provider": "claude",
+                                        "delivery": "turn_start",
+                                        "input_thread_id": "2002",
+                                        "turn_id": "discord:2002:9002",
+                                        "start_status": "accepted",
+                                        "reason": "input_enqueued",
+                                        "completion_evidence": "input_enqueued"
+                                    },
+                                    "error": null,
+                                    "started_at": "2026-12-31T01:00:00Z",
+                                    "finished_at": "2026-12-31T01:00:01Z",
+                                    "created_at": "2026-12-31T01:00:00Z",
+                                    "updated_at": "2026-12-31T01:00:01Z"
                                 },
                                 {
                                     "id": "run-fail-2",
                                     "routine_id": "rt-2",
                                     "agent_id": "beta",
-                                    "channel_id": "2001",
-                                    "name": "센서 점검",
                                     "script_ref": "sensor-check.js",
-                                    "started_at": "2026-12-31T03:30:00Z",
+                                    "name": "센서 점검",
                                     "status": "failed",
-                                    "error": "sensor timeout"
+                                    "action": "agent",
+                                    "result_json": {
+                                        "agent_id": "beta",
+                                        "provider": "codex",
+                                        "delivery": "turn_start",
+                                        "input_thread_id": "2001",
+                                        "error": "sensor timeout"
+                                    },
+                                    "error": "sensor timeout",
+                                    "started_at": "2026-12-31T03:30:00Z",
+                                    "finished_at": "2026-12-31T03:30:10Z",
+                                    "created_at": "2026-12-31T03:30:00Z",
+                                    "updated_at": "2026-12-31T03:30:10Z"
                                 },
                                 {
                                     "id": "run-skip-3",
                                     "routine_id": "rt-3",
                                     "agent_id": "alpha",
-                                    "name": "야간 동기화",
                                     "script_ref": "night-sync.js",
+                                    "name": "야간 동기화",
+                                    "status": "skipped",
+                                    "action": "skip",
+                                    "result_json": { "reason": "check_not_met" },
+                                    "error": null,
                                     "started_at": "2026-12-31T02:00:00Z",
-                                    "status": "paused"
+                                    "finished_at": "2026-12-31T02:00:01Z",
+                                    "created_at": "2026-12-31T02:00:00Z",
+                                    "updated_at": "2026-12-31T02:00:01Z"
                                 },
                                 {
                                     "id": "run-hidden-4",
                                     "routine_id": "rt-4",
                                     "agent_id": "gamma",
+                                    "script_ref": "hidden.js",
                                     "name": "숨겨진 루틴",
+                                    "status": "failed",
+                                    "action": null,
+                                    "result_json": null,
+                                    "error": "hidden failure",
                                     "started_at": "2026-12-31T04:00:00Z",
-                                    "status": "failed"
+                                    "finished_at": "2026-12-31T04:00:01Z",
+                                    "created_at": "2026-12-31T04:00:00Z",
+                                    "updated_at": "2026-12-31T04:00:01Z"
                                 }
                             ]
                         })),
@@ -3099,6 +3178,79 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
                         } },
                         { "id": "quiet", "last_talk": null }
                     ] }))
+                },
+            ),
+        )
+        .route(
+            "/api/agents/{id}/input-result",
+            get(
+                |AxState(log): AxState<Arc<MockAdkLog>>,
+                 AxPath(agent_id): AxPath<String>,
+                 AxQuery(params): AxQuery<HashMap<String, String>>| async move {
+                    let origin = params.get("origin_id").cloned().unwrap_or_default();
+                    log.recorded.lock().unwrap().push(MockAdkEntry {
+                        path: format!("/api/agents/{agent_id}/input-result"),
+                        meta: Some(origin.clone()),
+                        origin: None,
+                        body: Value::Null,
+                    });
+                    if log.fail_input_results.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({
+                                "ok": false,
+                                "contract": "input-result-v1",
+                                "error": "input_result_unavailable"
+                            })),
+                        );
+                    }
+                    let (turn, answer) = match origin.as_str() {
+                        "routine:rt-1:run:run-ok-1" => {
+                            ("discord:1001:9001", "오늘 일정은 2건이고 비 소식은 없습니다.")
+                        }
+                        "routine:rt-5:once" => ("discord:2002:9002", "빨래를 꺼낼 시간입니다."),
+                        _ => {
+                            return (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({
+                                    "ok": false,
+                                    "contract": "input-result-v1",
+                                    "error": "origin_not_found"
+                                })),
+                            );
+                        }
+                    };
+                    let terminal = (!log.routine_turns_running.load(Ordering::SeqCst)).then(|| {
+                        json!({
+                            "outcome": "completed",
+                            "confirmed_at": "2026-12-31T03:04:00+00:00",
+                            "final_answer_text": answer,
+                            "final_answer_boundary": { "turn_id": turn },
+                            "final_answer_source": "claude_terminal_result",
+                            "answer_absence_reason": null,
+                            "status": "success",
+                            "summary": answer,
+                            "artifacts": [],
+                            "unresolved_items": [],
+                            "blocked": null,
+                            "next_human_action": null,
+                            "attempted_methods": []
+                        })
+                    });
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "ok": true,
+                            "contract": "input-result-v1",
+                            "origin_id": origin,
+                            "agent_id": agent_id,
+                            "channel_id": turn.split(':').nth(1),
+                            "consumption": "consumed",
+                            "execution_id": turn,
+                            "turn_id": turn,
+                            "terminal": terminal
+                        })),
+                    )
                 },
             ),
         )
@@ -3450,7 +3602,7 @@ async fn catchup_projects_decision_inbox_routines_and_transcript_replies() {
     assert_eq!(body["partial_errors"].as_array().unwrap().len(), 0);
 
     let items = body["items"].as_array().unwrap();
-    assert_eq!(items.len(), 8);
+    assert_eq!(items.len(), 9);
     assert!(items.iter().all(|it| it["agent_id"] != "gamma"));
 
     let alpha_dec = items
@@ -3500,12 +3652,14 @@ async fn catchup_projects_decision_inbox_routines_and_transcript_replies() {
         .find(|it| it["id"] == "routine:run-yesterday-1")
         .unwrap();
     assert_eq!(yesterday_run["kind"], "completed");
+    assert_eq!(yesterday_run["summary"], "점검 항목 3개 모두 정상");
 
     let ok_run = items
         .iter()
         .find(|it| it["id"] == "routine:run-ok-1")
         .unwrap();
     assert_eq!(ok_run["kind"], "completed");
+    assert_eq!(ok_run["summary"], "오늘 일정은 2건이고 비 소식은 없습니다.");
 
     let fail_run = items
         .iter()
@@ -3547,6 +3701,84 @@ async fn catchup_projects_decision_inbox_routines_and_transcript_replies() {
     let partial = body2["partial_errors"].as_array().unwrap();
     assert!(partial.iter().any(|e| e["source"] == "routines_yesterday"));
     assert!(partial.iter().any(|e| e["source"] == "transcripts:alpha"));
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn catchup_waits_for_the_answer_of_a_run_that_only_delivered_its_input() {
+    let (adk_url, log, server_handle) = start_mock_adk_server().await;
+    let h = TestHarness::with_adk(adk_url, Some("adk-secret".to_owned()), None, false);
+    let signer = DeviceSigner::generate();
+    let grant = h.pair_and_grant(&signer, &["alpha"]).await;
+    let catchup = || async {
+        let (status, _, body) = h
+            .device_req(
+                &signer,
+                Method::GET,
+                "/api/mobile/v1/catchup",
+                Some(&grant),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        for name in [
+            "builtin/prompt",
+            "yesterday-check",
+            "night-sync",
+            "\"prompt\"",
+            "input_enqueued",
+        ] {
+            assert!(!body.to_string().contains(name), "{name} in {body}");
+        }
+        body
+    };
+    let find = |body: &Value, id: &str| {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .cloned()
+    };
+    let lookups = || {
+        log.recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.path.ends_with("/input-result"))
+            .count()
+    };
+
+    log.routine_turns_running.store(true, Ordering::SeqCst);
+    let running = catchup().await;
+    assert_eq!(find(&running, "routine:run-ok-1"), None);
+    assert_eq!(find(&running, "routine:run-once-5"), None);
+    assert!(running["partial_errors"].as_array().unwrap().is_empty());
+
+    log.fail_input_results.store(true, Ordering::SeqCst);
+    let unavailable = catchup().await;
+    assert_eq!(find(&unavailable, "routine:run-ok-1"), None);
+    assert_eq!(
+        unavailable["partial_errors"],
+        json!([{ "source": "routine_results", "reason": "upstream_unavailable" }])
+    );
+
+    log.fail_input_results.store(false, Ordering::SeqCst);
+    log.routine_turns_running.store(false, Ordering::SeqCst);
+    let answered = catchup().await;
+    let daily = find(&answered, "routine:run-ok-1").unwrap();
+    assert_eq!(daily["kind"], "completed");
+    assert_eq!(daily["title"], "아침 브리핑");
+    assert_eq!(daily["summary"], "오늘 일정은 2건이고 비 소식은 없습니다.");
+    let once = find(&answered, "routine:run-once-5").unwrap();
+    assert_eq!(once["title"], "");
+    assert_eq!(once["summary"], "빨래를 꺼낼 시간입니다.");
+    assert_eq!(once["thread_id"], "2002");
+
+    let before = lookups();
+    assert_eq!(catchup().await, answered);
+    assert_eq!(lookups(), before);
 
     server_handle.abort();
 }

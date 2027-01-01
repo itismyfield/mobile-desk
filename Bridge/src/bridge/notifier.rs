@@ -1,5 +1,5 @@
 use crate::bridge::adk::AdkClient;
-use crate::bridge::catchup::{CatchUpItem, project_catchup};
+use crate::bridge::catchup::{CatchUpItem, RoutineAnswers, project_catchup};
 use crate::bridge::config::{AgentCatalog, BridgeConfig};
 use crate::bridge::revocation::Revocations;
 use crate::bridge::server::Clock;
@@ -17,6 +17,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
 const DEFAULT_MAX_SEEN_IDS: usize = 8192;
+const MAX_BODY_CHARS: usize = 1000;
 
 pub fn catchup_item_to_notify_payload(
     item: &CatchUpItem,
@@ -47,10 +48,13 @@ pub fn catchup_item_to_notify_payload(
         NotifyKind::Completed => "Routine completed",
         NotifyKind::Failed => "Routine failed",
     };
-    let body = if item.summary.trim().is_empty() {
+    let summary = item.summary.trim();
+    let body = if summary.is_empty() {
         fallback_body.to_owned()
+    } else if let Some((end, _)) = summary.char_indices().nth(MAX_BODY_CHARS) {
+        format!("{}…", &summary[..end])
     } else {
-        item.summary.trim().to_owned()
+        summary.to_owned()
     };
 
     Some(ProxyNotifyPayload {
@@ -323,12 +327,13 @@ async fn poll_and_push_once(
     now: i64,
     tracker: &mut NotifyTracker,
     hub: &TaskEventHub,
+    answers: &RoutineAnswers,
     permission: impl Fn() -> Delivery,
 ) -> usize {
     let bound_key = tracker.bound_key.clone();
     tracker.remove_acked(hub, bound_key.as_deref());
     let allowed = catalog.known_ids();
-    let catchup = match project_catchup(adk, &allowed, now).await {
+    let catchup = match project_catchup(adk, answers, &allowed, now).await {
         Ok(catchup) => catchup,
         Err(failure) => {
             tracker.note_failure("catchup_failed", failure.1);
@@ -476,6 +481,7 @@ pub(crate) fn spawn_notifier(
     clock: Clock,
     mut lists: watch::Receiver<Revocations>,
     hub: Arc<TaskEventHub>,
+    answers: Arc<RoutineAnswers>,
     mut stop: broadcast::Receiver<()>,
 ) -> Option<JoinHandle<()>> {
     let phone_addr = config
@@ -536,6 +542,7 @@ pub(crate) fn spawn_notifier(
                         (clock)(),
                         &mut tracker,
                         &hub,
+                        &answers,
                         permission,
                     )
                     .await;
@@ -841,13 +848,13 @@ mod tests {
                     } else if req_line.contains(&today_param) {
                         match round {
                             0 => {
-                                r#"{"runs":[{"id":"run-old","agent_id":"alpha","name":"Old job","status":"completed","started_at":"2026-12-31T01:00:00Z"},{"id":"run-start","agent_id":"alpha","name":"Long job","status":"running","started_at":"2026-12-31T02:00:00Z"}]}"#
+                                r#"{"runs":[{"id":"run-old","agent_id":"alpha","name":"Old job","status":"succeeded","started_at":"2026-12-31T01:00:00Z"},{"id":"run-start","agent_id":"alpha","name":"Long job","status":"running","started_at":"2026-12-31T02:00:00Z"}]}"#
                             }
                             1 => {
-                                r#"{"runs":[{"id":"run-old","agent_id":"alpha","name":"Old job","status":"completed","started_at":"2026-12-31T01:00:00Z"},{"id":"run-start","agent_id":"alpha","name":"Long job","status":"running","started_at":"2026-12-31T02:00:00Z"},{"id":"run-mid","agent_id":"alpha","name":"Mid job","status":"running","started_at":"2026-12-31T02:05:00Z"}]}"#
+                                r#"{"runs":[{"id":"run-old","agent_id":"alpha","name":"Old job","status":"succeeded","started_at":"2026-12-31T01:00:00Z"},{"id":"run-start","agent_id":"alpha","name":"Long job","status":"running","started_at":"2026-12-31T02:00:00Z"},{"id":"run-mid","agent_id":"alpha","name":"Mid job","status":"running","started_at":"2026-12-31T02:05:00Z"}]}"#
                             }
                             _ => {
-                                r#"{"runs":[{"id":"run-old","agent_id":"alpha","name":"Old job","status":"completed","started_at":"2026-12-31T01:00:00Z"},{"id":"run-start","agent_id":"alpha","name":"Long job","status":"failed","error":"exit 1","started_at":"2026-12-31T02:00:00Z"},{"id":"run-mid","agent_id":"alpha","name":"Mid job","status":"failed","error":"timeout","started_at":"2026-12-31T02:05:00Z"}]}"#
+                                r#"{"runs":[{"id":"run-old","agent_id":"alpha","name":"Old job","status":"succeeded","started_at":"2026-12-31T01:00:00Z"},{"id":"run-start","agent_id":"alpha","name":"Long job","status":"failed","error":"exit 1","started_at":"2026-12-31T02:00:00Z"},{"id":"run-mid","agent_id":"alpha","name":"Mid job","status":"failed","error":"timeout","started_at":"2026-12-31T02:05:00Z"}]}"#
                             }
                         }
                     } else {
@@ -911,6 +918,7 @@ mod tests {
             1_767_160_000,
             &mut tracker,
             &hub,
+            &RoutineAnswers::default(),
             || Delivery::Send,
         )
         .await;
@@ -926,6 +934,7 @@ mod tests {
             1_767_160_030,
             &mut tracker,
             &hub,
+            &RoutineAnswers::default(),
             || Delivery::Send,
         )
         .await;
@@ -941,6 +950,7 @@ mod tests {
             1_767_160_060,
             &mut tracker,
             &hub,
+            &RoutineAnswers::default(),
             || Delivery::Send,
         )
         .await;
@@ -953,6 +963,138 @@ mod tests {
         assert_eq!(received.len(), 2);
         assert!(received.contains(&("routine:run-start".to_owned(), NotifyKind::Failed)));
         assert!(received.contains(&("routine:run-mid".to_owned(), NotifyKind::Failed)));
+    }
+
+    #[tokio::test]
+    async fn delivered_input_is_announced_once_when_the_answer_arrives() {
+        use axum::extract::{Query, State};
+        use axum::http::StatusCode;
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+        use serde_json::{Value, json};
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+
+        let today = crate::bridge::catchup::kst_date_string(1_767_160_000);
+        let terminal = Arc::new(Mutex::new(Value::Null));
+        let received = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let app = Router::new()
+            .route(
+                "/api/decision-inbox",
+                get(|| async { Json(json!({"decisions": [], "next_cursor": null})) }),
+            )
+            .route(
+                "/api/routines/runs/archive",
+                get(move |Query(query): Query<HashMap<String, String>>| async move {
+                    let run = json!({
+                        "id": "run-1", "routine_id": "rt-1", "agent_id": "alpha",
+                        "script_ref": "builtin/prompt", "name": "Morning briefing",
+                        "status": "succeeded", "action": "agent",
+                        "result_json": {
+                            "agent_id": "alpha", "provider": "claude", "delivery": "turn_start",
+                            "turn_id": "discord:1001:9001", "start_status": "accepted",
+                            "reason": "input_enqueued", "completion_evidence": "input_enqueued"
+                        },
+                        "error": null,
+                        "started_at": "2025-12-31T05:46:00Z", "finished_at": "2025-12-31T05:46:01Z",
+                        "created_at": "2025-12-31T05:46:00Z", "updated_at": "2025-12-31T05:46:01Z"
+                    });
+                    let runs = if query["date"] == today { vec![run] } else { vec![] };
+                    Json(json!({ "runs": runs }))
+                }),
+            )
+            .route(
+                "/api/agents/{id}/input-result",
+                get({
+                    let terminal = Arc::clone(&terminal);
+                    move |Query(query): Query<HashMap<String, String>>| async move {
+                        if query["origin_id"] != "routine:rt-1:run:run-1" {
+                            return (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({"ok": false, "error": "origin_not_found"})),
+                            );
+                        }
+                        let terminal = terminal.lock().unwrap().clone();
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "ok": true, "contract": "input-result-v1", "agent_id": "alpha",
+                                "origin_id": query["origin_id"], "channel_id": "1001",
+                                "consumption": "consumed", "execution_id": "discord:1001:9001",
+                                "turn_id": "discord:1001:9001", "terminal": terminal
+                            })),
+                        )
+                    }
+                }),
+            )
+            .fallback(
+                post(
+                    |State(received): State<Arc<Mutex<Vec<Value>>>>, body: String| async move {
+                        received
+                            .lock()
+                            .unwrap()
+                            .push(serde_json::from_str(&body).unwrap());
+                        Json(json!({
+                            "ok": true, "delivered": true,
+                            "footprint": 100, "peak_footprint": 200
+                        }))
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&received));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let config = test_config(&tmp, format!("http://{address}"), address.clone());
+        let adk = AdkClient::from_config(&config);
+        let catalog = test_catalog();
+        let hub = Arc::new(TaskEventHub::default());
+        let (_, mut events, _guard) = hub.subscribe("device", None, false);
+        let mut tracker = NotifyTracker {
+            decisions_seeded: true,
+            routines_seeded: true,
+            ..NotifyTracker::default()
+        };
+        let answers = RoutineAnswers::default();
+        let answer = format!("Two meetings today. {}", "가".repeat(5000));
+        let missing = json!({
+            "outcome": "completed", "status": "partial", "summary": null,
+            "final_answer_text": null, "answer_absence_reason": "record_missing"
+        });
+        let done = json!({
+            "outcome": "completed", "status": "success", "summary": answer,
+            "final_answer_text": answer, "answer_absence_reason": null
+        });
+        for (state, expected) in [(Value::Null, 0), (missing, 0), (done.clone(), 1), (done, 0)] {
+            *terminal.lock().unwrap() = state;
+            let pushed = poll_and_push_once(
+                &adk,
+                &catalog,
+                &address,
+                Some("test-token"),
+                1_767_160_000,
+                &mut tracker,
+                &hub,
+                &answers,
+                || Delivery::Send,
+            )
+            .await;
+            assert_eq!(pushed, expected);
+        }
+        server.abort();
+
+        let received = received.lock().unwrap();
+        assert_eq!(received.len(), 1);
+        let body = received[0]["body"].as_str().unwrap();
+        assert!(body.starts_with("Two meetings today. 가"), "{body}");
+        assert!(body.ends_with('…'));
+        assert!(!received[0].to_string().contains("builtin/prompt"));
+        let spoken = events.try_recv().unwrap();
+        assert_eq!(spoken.event_id, "routine:run-1");
+        assert_eq!(spoken.summary, body);
+        assert!(events.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -979,7 +1121,7 @@ mod tests {
                     let body = if req_line.contains("/decisions") {
                         r#"{"decisions":[]}"#
                     } else if req_line.contains(&today_param) && round >= 1 {
-                        r#"{"runs":[{"id":"run-1","agent_id":"alpha","name":"Job 1","status":"completed","started_at":"2026-12-31T02:00:00Z"},{"id":"run-2","agent_id":"alpha","name":"Job 2","status":"completed","started_at":"2026-12-31T02:01:00Z"}]}"#
+                        r#"{"runs":[{"id":"run-1","agent_id":"alpha","name":"Job 1","status":"succeeded","started_at":"2026-12-31T02:00:00Z"},{"id":"run-2","agent_id":"alpha","name":"Job 2","status":"succeeded","started_at":"2026-12-31T02:01:00Z"}]}"#
                     } else {
                         r#"{"runs":[]}"#
                     };
@@ -1050,6 +1192,7 @@ mod tests {
                 1_767_160_000,
                 &mut tracker,
                 &hub,
+                &RoutineAnswers::default(),
                 || Delivery::Send,
             )
             .await,
@@ -1066,6 +1209,7 @@ mod tests {
                 1_767_160_030,
                 &mut tracker,
                 &hub,
+                &RoutineAnswers::default(),
                 || Delivery::Send,
             )
             .await,
@@ -1082,6 +1226,7 @@ mod tests {
                 1_767_160_060,
                 &mut tracker,
                 &hub,
+                &RoutineAnswers::default(),
                 || Delivery::Send,
             )
             .await,
@@ -1098,6 +1243,7 @@ mod tests {
                 1_767_160_090,
                 &mut tracker,
                 &hub,
+                &RoutineAnswers::default(),
                 || Delivery::Send,
             )
             .await,
@@ -1299,6 +1445,7 @@ mod tests {
             1_767_160_000,
             &mut tracker,
             &hub,
+            &RoutineAnswers::default(),
             || Delivery::Send,
         )
         .await;
@@ -1321,6 +1468,7 @@ mod tests {
             1_767_160_030,
             &mut tracker,
             &hub,
+            &RoutineAnswers::default(),
             || delivery(&list, Some(&key), now),
         )
         .await;
@@ -1350,6 +1498,7 @@ mod tests {
             1_767_160_060,
             &mut tracker,
             &hub,
+            &RoutineAnswers::default(),
             || delivery(&list, Some(&key), now + 30),
         )
         .await;
