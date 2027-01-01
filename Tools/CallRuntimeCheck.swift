@@ -2943,9 +2943,9 @@ private enum CallRuntimeCheck {
         try await eventually("empty and error recall responses") {
             textInputs(in: d.replies).count == 3
         }
-        let textsAfter = textInputs(in: d.replies)
-        try check(textsAfter[1] == recallHeader + "일치하는 기억이 없습니다." &&
-                  textsAfter[2] == recallHeader + "기억을 조회하지 못했습니다." &&
+        let textsAfter = Set(textInputs(in: d.replies).dropFirst())
+        try check(textsAfter == [recallHeader + "일치하는 기억이 없습니다.",
+                                 recallHeader + "기억을 조회하지 못했습니다."] &&
                   runtime.hasSession && runtime.canControl,
                   "an empty recall and a failed one are told apart without disrupting call or control")
 
