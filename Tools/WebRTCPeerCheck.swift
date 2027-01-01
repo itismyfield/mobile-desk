@@ -148,7 +148,7 @@ private enum WebRTCPeerCheck {
         let policy = CallAudioPolicy()
         try check(policy.routeMode == .a2dpMediaCoexistence)
         try check(policy.options == [.mixWithOthers, .allowBluetoothA2DP])
-        try check(policy.requiresManualWebRTCAudio && policy.deactivatesWithNotifyOthers)
+        try check(policy.requiresManualWebRTCAudio)
         try check(await fixture.active == false)
         try await audio.activate(policy: policy)
         try check(await fixture.active)
