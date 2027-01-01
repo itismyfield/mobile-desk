@@ -171,7 +171,7 @@ final class SpeechVoiceTests: XCTestCase {
     }
 
     #if canImport(AVFAudio)
-    @available(iOS 17.0, macOS 14.0, *)
+    @available(macOS 14.0, *)
     @MainActor
     func testInstalledVoiceRoundTripWithoutPlayback() async throws {
         let catalog = SpeechVoiceCatalog.installed()

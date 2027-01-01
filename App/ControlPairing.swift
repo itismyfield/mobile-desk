@@ -331,11 +331,8 @@ extension ControlEngineWireTransport.Panel {
 
     @MainActor
     static func current(in scene: UIWindowScene) -> Self? {
-        let orientation: UIInterfaceOrientation
-        if #available(iOS 26.0, *) { orientation = scene.effectiveGeometry.interfaceOrientation }
-        else { orientation = scene.interfaceOrientation }
         let rotation: Int
-        switch orientation {
+        switch scene.effectiveGeometry.interfaceOrientation {
         case .portrait: rotation = 0
         case .landscapeLeft: rotation = 90
         case .portraitUpsideDown: rotation = 180

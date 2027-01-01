@@ -20,7 +20,7 @@ python3 -B Tools/prepare_device_deps.py --route-only
 python3 -B Tools/prepare_device_deps.py --webrtc-path "$WEBRTC_PATH"
 ```
 
-기기 조작과 등록은 기본으로 꺼져 있다. 본인이 관리하는 iOS 27 이상 기기에서 쓰려면 위 명령에 `--control-features verified-device`를 더한다. 이 옵션 없이 빌드한 앱은 화면을 공유해도 조작과 등록을 거절한다.
+기기 조작과 등록은 기본으로 꺼져 있다. 본인이 관리하는 기기에서 쓰려면 위 명령에 `--control-features verified-device`를 더한다. 이 옵션 없이 빌드한 앱은 화면을 공유해도 조작과 등록을 거절한다.
 
 ```sh
 python3 -B Tools/prepare_device_deps.py --webrtc-path "$WEBRTC_PATH" --control-features verified-device

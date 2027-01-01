@@ -158,7 +158,6 @@ actor WebRTCPeerAdapter: SkydivePeerConnection {
         let factory: RTCPeerConnectionFactory
         #if os(iOS)
         if config.allowScreenTrack {
-            guard #available(iOS 27.0, *) else { throw WebRTCPeerError.setupFailed }
             factory = RTCPeerConnectionFactory(
                 encoderFactory: RTCDefaultVideoEncoderFactory(),
                 decoderFactory: RTCDefaultVideoDecoderFactory(),

@@ -213,7 +213,7 @@ struct SpeechVoice: Equatable, Sendable {
 }
 
 #if canImport(AVFAudio)
-@available(iOS 17.0, macOS 14.0, *)
+@available(macOS 14.0, *)
 extension SpeechVoiceCatalog {
     @MainActor
     static func installed() -> SpeechVoiceCatalog {
@@ -232,7 +232,7 @@ extension SpeechVoiceCatalog {
 }
 
 extension SpeechVoice {
-    @available(iOS 17.0, macOS 14.0, *)
+    @available(macOS 14.0, *)
     @MainActor
     static func utterance(for rawText: String, language: String? = nil,
                           settings: Settings = Settings()) -> AVSpeechUtterance? {
@@ -245,7 +245,7 @@ extension SpeechVoice {
                              tuning: SpeechTuning(language: target, speed: settings.speed))
     }
 
-    @available(iOS 17.0, macOS 14.0, *)
+    @available(macOS 14.0, *)
     @MainActor
     static func chatUtterance(for text: String, settings: Settings = Settings()) -> AVSpeechUtterance? {
         let spoken = SpokenTextFormatter.format(text)

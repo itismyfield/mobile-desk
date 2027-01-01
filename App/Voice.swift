@@ -49,8 +49,9 @@ final class AudioSink: @unchecked Sendable {
         if paused { onPause() }
     }
 
-    func tap(onPause: @escaping @Sendable () -> Void) -> AVAudioNodeTapBlock {
-        { [self] buffer, _ in
+    func tap(onPause: @escaping @Sendable () -> Void) -> @Sendable (AVReadOnlyAudioPCMBuffer, AVAudioTime) -> Void {
+        { [self] input, _ in
+            let buffer = AVAudioPCMBuffer(copying: input)
             request.append(buffer)
             observe(buffer, onPause: onPause)
         }
@@ -101,9 +102,7 @@ final class AudioEvents: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     @objc private func interrupted(_ note: Notification) {
-        if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
-            stop()
-        }
+        if note.beganAudioInterruption { stop() }
     }
 
     @objc private func routeChanged(_ note: Notification) {
@@ -376,7 +375,7 @@ final class Voice {
                 self.finish()
             }
         }
-        node.installTap(onBus: 0, bufferSize: 1024, format: format, block: tap)
+        try node.installAudioTap(onBus: 0, bufferSize: 1024, format: format, tapProvider: tap)
         self.sink = sink
         self.engine = engine
         events.observe(engine)

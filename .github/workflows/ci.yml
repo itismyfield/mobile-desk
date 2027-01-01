@@ -66,6 +66,25 @@ jobs:
       - run: xcodegen generate
       - run: xcodebuild build -scheme MobileDesk -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
 
+  ios-simulator-tests:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DESTINATION: platform=iOS Simulator,name=iPhone 17,OS=27.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: command -v xcodegen || brew install xcodegen
+      - run: xcodegen generate
+      - run: |
+          xcrun simctl list devices -j > "$RUNNER_TEMP/devices.json"
+          xcrun simctl boot "$(jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-2"][] | select(.name == "iPhone 17").udid' "$RUNNER_TEMP/devices.json")"
+      - run: xcodebuild build-for-testing -scheme MobileDesk -destination "$DESTINATION" CODE_SIGNING_ALLOWED=NO
+      - run: xcrun simctl bootstatus booted
+      - run: xcodebuild test-without-building -scheme MobileDesk -only-testing:MobileDeskVoiceTests -destination "$DESTINATION" -parallel-testing-enabled NO -collect-test-diagnostics never
+
   release-contents:
     runs-on: xcode-27
     timeout-minutes: 15
@@ -90,10 +109,10 @@ jobs:
   required:
     name: CI required
     if: always()
-    needs: [rust, go, swift-offline, ios-simulator, release-contents, secret-scan]
+    needs: [rust, go, swift-offline, ios-simulator, ios-simulator-tests, release-contents, secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "$RESULTS" = "success success success success success success"
+      - run: test "$RESULTS" = "success success success success success success success"
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}

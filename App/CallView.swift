@@ -422,52 +422,50 @@ struct CallView: View {
                 }
                 VStack(spacing: 10) {
                     #if os(iOS)
-                    if #available(iOS 27.0, *) {
-                        if runtime.isScreenSharing || runtime.screenSharePending {
-                            Button {
-                                Task { await runtime.stopScreenShare() }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "rectangle.on.rectangle.slash").accessibilityHidden(true)
-                                    Text(verbatim: profileText("화면 공유 중지", "Stop screen share", locale: locale))
-                                        .lineLimit(nil)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                .frame(maxWidth: .infinity)
+                    if runtime.isScreenSharing || runtime.screenSharePending {
+                        Button {
+                            Task { await runtime.stopScreenShare() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "rectangle.on.rectangle.slash").accessibilityHidden(true)
+                                Text(verbatim: profileText("화면 공유 중지", "Stop screen share", locale: locale))
+                                    .lineLimit(nil)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            .tint(.orange)
-                            .accessibilityIdentifier("screenShareStopButton")
-                        } else if !runtime.callAISelection.usesScreenControl && !runtime.isPCAgentCallActive &&
-                                    !(!runtime.hasSession && runtime.callAISelection.backend == .pcAgent) {
-                            Button {
-                                errorMessage = nil
-                                errorCode = nil
-                                Task { await runtime.startScreenShare(audioMode: audioMode, canInteract: { interactive }) }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "rectangle.inset.filled.and.person.filled").accessibilityHidden(true)
-                                    Text(verbatim: profileText("화면 공유 시작", "Start screen share", locale: locale))
-                                        .lineLimit(nil)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity)
+                        }
+                        .tint(.orange)
+                        .accessibilityIdentifier("screenShareStopButton")
+                    } else if !runtime.callAISelection.usesScreenControl && !runtime.isPCAgentCallActive &&
+                                !(!runtime.hasSession && runtime.callAISelection.backend == .pcAgent) {
+                        Button {
+                            errorMessage = nil
+                            errorCode = nil
+                            Task { await runtime.startScreenShare(audioMode: audioMode, canInteract: { interactive }) }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "rectangle.inset.filled.and.person.filled").accessibilityHidden(true)
+                                Text(verbatim: profileText("화면 공유 시작", "Start screen share", locale: locale))
+                                    .lineLimit(nil)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            .tint(.blue)
-                            .disabled(!runtime.canStartScreenShare || !interactive)
-                            .accessibilityIdentifier("screenShareStartButton")
+                            .frame(maxWidth: .infinity)
                         }
-                        if let error = runtime.screenShareError {
-                            switch error {
-                            case .cancelled, .stopped: EmptyView()
-                            case .microphoneDenied: Text("microphoneBlocked").foregroundStyle(.red)
-                            case .microphoneRequired, .fullScreenRequired:
-                                Text(verbatim: profileText("전체 화면을 선택하고 마이크를 켜세요.", "Select full screen and turn on the microphone.", locale: locale)).foregroundStyle(.red)
-                            default: Text(verbatim: profileText("화면 공유 연결에 실패했습니다.", "Screen share connection failed.", locale: locale)).foregroundStyle(.red)
-                            }
+                        .tint(.blue)
+                        .disabled(!runtime.canStartScreenShare || !interactive)
+                        .accessibilityIdentifier("screenShareStartButton")
+                    }
+                    if let error = runtime.screenShareError {
+                        switch error {
+                        case .cancelled, .stopped: EmptyView()
+                        case .microphoneDenied: Text("microphoneBlocked").foregroundStyle(.red)
+                        case .microphoneRequired, .fullScreenRequired:
+                            Text(verbatim: profileText("전체 화면을 선택하고 마이크를 켜세요.", "Select full screen and turn on the microphone.", locale: locale)).foregroundStyle(.red)
+                        default: Text(verbatim: profileText("화면 공유 연결에 실패했습니다.", "Screen share connection failed.", locale: locale)).foregroundStyle(.red)
                         }
-                        if let detail = runtime.screenShareDetail {
-                            Text(detail).font(.caption.monospaced()).foregroundStyle(.red)
-                        }
+                    }
+                    if let detail = runtime.screenShareDetail {
+                        Text(detail).font(.caption.monospaced()).foregroundStyle(.red)
                     }
                     #endif
                     if runtime.hasSession || runtime.connecting {

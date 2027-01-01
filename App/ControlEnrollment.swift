@@ -157,7 +157,6 @@ private struct DeviceEnrollmentRunner: EnrollmentRunner {
              interrupt: @escaping @MainActor @Sendable (ControlEnrollmentIssue) -> Void,
              save: (Data) throws -> Void) async throws {
         #if MOBILE_DESK_CONTROL_ENGINE && os(iOS)
-        guard #available(iOS 27.0, *) else { throw ControlEnrollmentIssue.unsupported }
         do {
             try await enroll(until: deadline, ready: ready, interrupt: interrupt, save: save)
         } catch let status as ControlEngineBridge.Status {
@@ -210,7 +209,6 @@ private struct EnrollmentOffer {
     }
 }
 
-@available(iOS 27.0, *)
 private final class EnrollmentBackgroundTask: @unchecked Sendable {
     private let lock = NSLock()
     private var bgTask: BGContinuedProcessingTask?
@@ -528,7 +526,6 @@ private final class EnrollmentRegistration {
     }
 }
 
-@available(iOS 27.0, *)
 private extension DeviceEnrollmentRunner {
     func enroll(until deadline: ContinuousClock.Instant,
                 ready: @escaping @MainActor @Sendable () -> Void,

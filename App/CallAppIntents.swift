@@ -56,7 +56,6 @@ enum CallIntentDialog {
     }
 
     #if os(iOS) && canImport(AppIntents)
-    @available(iOS 17.0, *)
     static func resource(for outcome: CallIntentOutcome) -> LocalizedStringResource {
         LocalizedStringResource(
             localizationKey(for: outcome),
@@ -255,7 +254,6 @@ final class CallIntentBus: @unchecked Sendable {
 }
 
 #if os(iOS) && canImport(AppIntents)
-@available(iOS 17.0, *)
 extension CallIntentError: CustomLocalizedStringResourceConvertible {
     var localizedStringResource: LocalizedStringResource {
         LocalizedStringResource(
@@ -265,7 +263,6 @@ extension CallIntentError: CustomLocalizedStringResourceConvertible {
     }
 }
 
-@available(iOS 17.0, *)
 private extension AppIntent {
     func performCallAction(
         _ action: () async throws -> CallIntentOutcome
@@ -276,8 +273,7 @@ private extension AppIntent {
             return .result(dialog: dialog)
         } catch let intentError as CallIntentError {
             if intentError.requiresForegroundSetup {
-                if #available(iOS 26.0, *),
-                   systemContext.currentMode != .foreground,
+                if systemContext.currentMode != .foreground,
                    systemContext.currentMode.canContinueInForeground {
                     let dialog = IntentDialog(intentError.localizedStringResource)
                     do {
@@ -296,7 +292,6 @@ private extension AppIntent {
     }
 }
 
-@available(iOS 17.0, *)
 struct CheckWiFiIntent: AppIntent {
     static let title: LocalizedStringResource = "intentCheckWiFiTitle"
     static let description = IntentDescription("intentCheckWiFiDescription")
@@ -315,7 +310,6 @@ struct CheckWiFiIntent: AppIntent {
     }
 }
 
-@available(iOS 17.0, *)
 struct PrepareControlLinkIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "intentPrepareControlLinkTitle"
     static let description = IntentDescription("intentPrepareControlLinkDescription")
@@ -338,7 +332,6 @@ struct PrepareControlLinkIntent: AudioPlaybackIntent {
     }
 }
 
-@available(iOS 17.0, *)
 struct WaitForControlLinkIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "intentWaitForControlLinkTitle"
     static let description = IntentDescription("intentWaitForControlLinkDescription")
@@ -361,14 +354,12 @@ struct WaitForControlLinkIntent: AudioPlaybackIntent {
     }
 }
 
-@available(iOS 17.0, *)
 struct StartCallIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "intentStartCallTitle"
     static let description = IntentDescription("intentStartCallDescription")
     static let openAppWhenRun = false
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
-    @available(iOS 26.0, *)
     static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
 
     init() {}
@@ -380,14 +371,12 @@ struct StartCallIntent: AudioRecordingIntent, LiveActivityIntent {
     }
 }
 
-@available(iOS 17.0, *)
 struct StartScreenShareCallIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "intentStartScreenShareCallTitle"
     static let description = IntentDescription("intentStartCallDescription")
     static let openAppWhenRun = false
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
-    @available(iOS 26.0, *)
     static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
 
     init() {}
@@ -399,7 +388,6 @@ struct StartScreenShareCallIntent: AudioRecordingIntent, LiveActivityIntent {
     }
 }
 
-@available(iOS 17.0, *)
 struct EndCallIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "intentEndCallTitle"
     static let description = IntentDescription("intentEndCallDescription")
@@ -413,14 +401,12 @@ struct EndCallIntent: AudioPlaybackIntent {
     }
 }
 
-@available(iOS 17.0, *)
 struct ToggleCallIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "intentToggleCallTitle"
     static let description = IntentDescription("intentToggleCallDescription")
     static let openAppWhenRun = false
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
-    @available(iOS 26.0, *)
     static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
 
     init() {}

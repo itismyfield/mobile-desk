@@ -18,7 +18,7 @@ struct SpeechPlaybackQueue {
     }
 }
 
-@available(iOS 17.0, macOS 14.0, *)
+@available(macOS 14.0, *)
 @MainActor
 final class CallVoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
     enum PlaybackEvent: Sendable, Equatable {

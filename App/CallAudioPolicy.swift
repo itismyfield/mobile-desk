@@ -43,12 +43,7 @@ extension CallAudioPolicy {
             switch option {
             case .mixWithOthers: flags.insert(.mixWithOthers)
             case .allowBluetoothA2DP: flags.insert(.allowBluetoothA2DP)
-            case .allowBluetoothHFP:
-                #if compiler(>=6.2)
-                flags.insert(.allowBluetoothHFP)
-                #else
-                flags.insert(.allowBluetooth)
-                #endif
+            case .allowBluetoothHFP: flags.insert(.allowBluetoothHFP)
             }
         }
         try session.setCategory(.playAndRecord, mode: .default, options: flags)

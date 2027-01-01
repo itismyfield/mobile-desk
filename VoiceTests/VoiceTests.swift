@@ -101,6 +101,7 @@ final class VoiceTests: XCTestCase {
         }
     }
 
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "The app still listens for this notification")
     private static let stopEvents = [
         (AVAudioSession.interruptionNotification, AVAudioSessionInterruptionTypeKey, AVAudioSession.InterruptionType.began.rawValue),
         (AVAudioSession.routeChangeNotification, AVAudioSessionRouteChangeReasonKey, AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue)
@@ -181,7 +182,7 @@ final class VoiceTests: XCTestCase {
         let frames: AVAudioFrameCount = 4096
         try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: frames)
         try Self.supplyInput(to: engine.inputNode, format: format, frames: frames)
-        engine.connect(engine.inputNode, to: engine.outputNode, format: format)
+        try engine.connectNode(engine.inputNode, to: engine.outputNode, format: format)
         let receive = try await startDictation(voice, update: update)
         let request = try voice.startCapture(engine, autoFinishLanguage: autoFinish ? "ko-KR" : nil)
         XCTAssertTrue(request.requiresOnDeviceRecognition)
@@ -427,6 +428,7 @@ final class VoiceTests: XCTestCase {
         }
     }
 
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "The app still listens for this notification")
     func testInterruptedDictationKeepsPartialAndIgnoresLateFinal() async throws {
         for (name, key, value) in Self.stopEvents {
             let voice = Voice()

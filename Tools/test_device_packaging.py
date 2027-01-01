@@ -226,7 +226,7 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(plan["CARGO_NET_OFFLINE"], "true")
         self.assertEqual(plan["ControlEngine"]["command"],
                          ["cargo", "build", "--target", "aarch64-apple-ios", "--release", "--locked"])
-        self.assertEqual(plan["ControlEngine"]["IPHONEOS_DEPLOYMENT_TARGET"], "17.0")
+        self.assertEqual(plan["ControlEngine"]["IPHONEOS_DEPLOYMENT_TARGET"], "27.0")
         self.assertEqual(Path(plan["ControlEngine"]["header"]), deps.ROOT / "ControlEngine/include/mobile_desk_control.h")
         self.assertIn("libmobile_desk_control.a", plan["products"])
         self.assertIn("mobile_desk_control.h", plan["products"])
@@ -326,7 +326,7 @@ class PreparationTests(unittest.TestCase):
         self.executable("cargo", """
             test -z "${MOBILE_DESK_SIGNING_TEAM:-}"
             test "$CARGO_NET_OFFLINE" = true
-            test "$IPHONEOS_DEPLOYMENT_TARGET" = 17.0
+            test "$IPHONEOS_DEPLOYMENT_TARGET" = 27.0
             test "$(basename "$PWD")" = ControlEngine
             test "$1 $2 $3 $4 $5" = "build --target aarch64-apple-ios --release --locked"
             target="$3"

@@ -62,7 +62,6 @@ enum DictationBackendSelector {
 }
 
 #if os(iOS)
-@available(iOS 26.0, *)
 private final class SpeechTranscriberSession: DictationBackendSession, @unchecked Sendable {
     private let lock = NSLock()
     private var engine: AVAudioEngine?
@@ -93,8 +92,9 @@ private final class SpeechTranscriberSession: DictationBackendSession, @unchecke
         endpoint: AudioSink?,
         continuation: AsyncStream<AnalyzerInput>.Continuation,
         onAutoFinish: @escaping @MainActor () -> Void
-    ) -> AVAudioNodeTapBlock {
-        { buffer, _ in
+    ) -> @Sendable (AVReadOnlyAudioPCMBuffer, AVAudioTime) -> Void {
+        { input, _ in
+            let buffer = AVAudioPCMBuffer(copying: input)
             if let endpoint {
                 endpoint.observe(buffer) {
                     Task { @MainActor in
@@ -121,18 +121,7 @@ private final class SpeechTranscriberSession: DictationBackendSession, @unchecke
                 guard status != .error, error == nil, converted.frameLength > 0 else { return }
                 outBuffer = converted
             } else {
-                guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return }
-                copy.frameLength = buffer.frameLength
-                if let src = buffer.floatChannelData, let dst = copy.floatChannelData {
-                    for ch in 0..<Int(buffer.format.channelCount) {
-                        dst[ch].update(from: src[ch], count: Int(buffer.frameLength))
-                    }
-                } else if let src = buffer.int16ChannelData, let dst = copy.int16ChannelData {
-                    for ch in 0..<Int(buffer.format.channelCount) {
-                        dst[ch].update(from: src[ch], count: Int(buffer.frameLength))
-                    }
-                }
-                outBuffer = copy
+                outBuffer = buffer
             }
             continuation.yield(AnalyzerInput(buffer: outBuffer))
         }
@@ -232,7 +221,7 @@ private final class SpeechTranscriberSession: DictationBackendSession, @unchecke
                 converter: converter, inputFormat: inputFormat, targetFormat: targetFormat,
                 endpoint: endpoint, continuation: sinkContinuation, onAutoFinish: onAutoFinish
             )
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat, block: tap)
+            try inputNode.installAudioTap(onBus: 0, bufferSize: 1024, format: inputFormat, tapProvider: tap)
             try audioEngine.start()
             try await speechAnalyzer.start(inputSequence: stream)
 
@@ -387,7 +376,7 @@ private final class LegacySFSpeechSession: DictationBackendSession, @unchecked S
                     Task { @MainActor in onEvent(.failure) }
                 }
             }
-            node.installTap(onBus: 0, bufferSize: 1024, format: format, block: tap)
+            try node.installAudioTap(onBus: 0, bufferSize: 1024, format: format, tapProvider: tap)
             try audioEngine.start()
             let recognition = service.recognitionTask(with: audioSink.request) { @Sendable result, error in
                 guard let event = DictationEvent(text: result?.bestTranscription.formattedString,
@@ -462,7 +451,7 @@ struct LegacySFSpeechBackend: DictationBackend {
 
 struct AppleDictationBackend: DictationBackend {
     var kind: DictationBackendKind {
-        if #available(iOS 26.0, *), SpeechTranscriber.isAvailable {
+        if SpeechTranscriber.isAvailable {
             return .appleSpeechTranscriber
         }
         return .appleLegacySpeech
@@ -474,7 +463,7 @@ struct AppleDictationBackend: DictationBackend {
         onEvent: @escaping @MainActor (DictationEvent) -> Void,
         onAutoFinish: @escaping @MainActor () -> Void
     ) -> any DictationBackendSession {
-        if #available(iOS 26.0, *), SpeechTranscriber.isAvailable {
+        if SpeechTranscriber.isAvailable {
             return SpeechTranscriberSession(
                 configuration: configuration,
                 onEvent: onEvent,
