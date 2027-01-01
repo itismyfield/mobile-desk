@@ -76,6 +76,7 @@ final class BridgeClient: Sendable {
     let usesCustomTransport: Bool
     private let now: NowProvider
     let retryDelay: Duration
+    private let reads = BridgeReads()
 
     init(
         store: BridgeLocalStore = BridgeLocalStore(),
@@ -213,6 +214,43 @@ final class BridgeClient: Sendable {
         verifyStoreGrant: Bool = true
     ) async throws -> (Data, Int) {
         let retries = retryOnServiceUnavailable ? 3 : 0
+        let load: @Sendable () async throws -> (Data, Int) = {
+            try await self.load(
+                base: base,
+                method: method,
+                path: path,
+                queryItems: queryItems,
+                grantVersion: grantVersion,
+                jsonBody: jsonBody,
+                timeoutInterval: timeoutInterval,
+                retries: retries,
+                verifyStoreGrant: verifyStoreGrant
+            )
+        }
+        guard method == "GET" else {
+            let result: Result<(Data, Int), Error>
+            do { result = .success(try await load()) } catch { result = .failure(error) }
+            await reads.startOver()
+            return try result.get()
+        }
+        let key = BridgeReads.Key(
+            base: base, path: path, queryItems: queryItems, grantVersion: grantVersion,
+            timeoutInterval: timeoutInterval, retries: retries
+        )
+        return try await reads.response(for: key, load: load)
+    }
+
+    private func load(
+        base: URL,
+        method: String,
+        path: String,
+        queryItems: [URLQueryItem],
+        grantVersion: String?,
+        jsonBody: Data?,
+        timeoutInterval: TimeInterval,
+        retries: Int,
+        verifyStoreGrant: Bool
+    ) async throws -> (Data, Int) {
         for attempt in 0...retries {
             let request = try buildRequest(
                 base: base,

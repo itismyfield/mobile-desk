@@ -184,7 +184,7 @@ private enum ChatModelCheck {
         try await Task.sleep(for: .milliseconds(30))
         try expect(f.model.messages.map(\.text) == ["from beta"], "a late answer never enters another conversation")
         let requests = await f.server.requests
-        try expect(requests["GET messages"] == 1, "switching makes one message request")
+        try expect(requests == ["GET messages": 1], "switching makes one request")
         await f.model.switchConversation(toAgentID: "alpha", channelID: nil)
         try expect(f.model.draft == "for alpha" && f.model.messages.map(\.text) == ["from alpha"], "going back restores the draft")
     }
@@ -192,6 +192,7 @@ private enum ChatModelCheck {
     private static func sending(_ folder: URL) async throws {
         let f = try await Fixture(folder)
         try await f.open()
+        await f.server.resetCounts()
         f.model.draft = "  question "
         await f.server.hold("alpha")
         f.model.sendDraft()
@@ -204,6 +205,8 @@ private enum ChatModelCheck {
         try await eventually("the reply arrives") { !f.model.waitingForReply }
         try expect(f.model.messages.map(\.text) == ["question", "answer"] && f.model.pendingTurns.isEmpty, "the reply replaces the waiting state without a duplicate question")
         try expect(f.events.contains("reply:answer"), "the reply is announced once")
+        let requests = await f.server.requests
+        try expect(requests == ["POST messages": 1, "GET messages": 1], "a reply that is ready takes one send and one read")
     }
 
     private static func failedSends(_ folder: URL) async throws {

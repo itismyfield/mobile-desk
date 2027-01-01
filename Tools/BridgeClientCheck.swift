@@ -481,6 +481,92 @@ private func message(_ id: String, _ role: String, _ text: String, _ createdAt: 
     BridgeMessage(id: id, turnID: id, role: role, text: text, createdAt: createdAt, channelID: nil, model: nil)
 }
 
+private actor HeldServer {
+    private(set) var started = 0
+    private(set) var cancelled = 0
+    private var open = false
+
+    func release() { open = true }
+
+    func respond(to request: URLRequest) async throws -> (Data, URLResponse) {
+        guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+            throw CheckFailure(message: "missing url")
+        }
+        started += 1
+        let number = started
+        while !open, request.httpMethod == "GET" {
+            do {
+                try await Task.sleep(for: .milliseconds(2))
+            } catch {
+                cancelled += 1
+                throw error
+            }
+        }
+        return (Data("\(number)".utf8), response)
+    }
+}
+
+private func checkSharedReads(in directory: URL) async throws {
+    func fixture() -> (HeldServer, @Sendable (String, String) -> Task<String, Error>) {
+        let server = HeldServer()
+        let client = BridgeClient(
+            store: BridgeLocalStore(directory: directory.appendingPathComponent("shared-reads")),
+            keyStore: InMemoryBridgeKeyStore(), now: { 1_798_691_200 },
+            transport: { try await server.respond(to: $0) }
+        )
+        let base = URL(string: "https://bridge.example")!
+        return (server, { method, path in
+            Task {
+                let (data, _) = try await client.send(base: base, method: method, path: path, grantVersion: "grant-1", jsonBody: nil)
+                return String(decoding: data, as: UTF8.self)
+            }
+        })
+    }
+    func wait(_ message: String, _ done: () async -> Bool) async throws {
+        let limit = ContinuousClock.now + .seconds(5)
+        while await !done() {
+            guard ContinuousClock.now < limit else { throw CheckFailure(message: "timed out: \(message)") }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+    let settle = Duration.milliseconds(40)
+
+    let (server, send) = fixture()
+    let first = send("GET", "/agents"), second = send("GET", "/agents"), other = send("GET", "/catchup")
+    try await wait("both addresses are requested") { await server.started == 2 }
+    try await Task.sleep(for: settle)
+    let shared = await server.started
+    try expect(shared == 2, "the same value asked twice at once takes one request")
+    _ = try await send("POST", "/messages").value
+    let fresh = send("GET", "/agents")
+    try await wait("a read after a write is requested again") { await server.started == 4 }
+    await server.release()
+    let answers = try await (first.value, second.value, fresh.value)
+    try expect(answers.0 == answers.1 && answers.2 != answers.0, "a read after a write never gets the older answer")
+    _ = try await other.value
+    _ = try await send("GET", "/agents").value
+    let later = await server.started
+    try expect(later == 5, "a finished answer is not reused")
+
+    let (busy, ask) = fixture()
+    let leaving = ask("GET", "/agents")
+    try await wait("the first read starts") { await busy.started == 1 }
+    let staying = ask("GET", "/agents")
+    try await Task.sleep(for: settle)
+    leaving.cancel()
+    try await Task.sleep(for: settle)
+    let interrupted = await busy.cancelled
+    try expect(interrupted == 0, "a request goes on while another screen waits for it")
+    staying.cancel()
+    try await wait("the request stops when nobody waits") { await busy.cancelled == 1 }
+    for task in [leaving, staying] {
+        if case .success = await task.result { throw CheckFailure(message: "a cancelled read must not return an answer") }
+    }
+    await busy.release()
+    let again = try await ask("GET", "/agents").value
+    try expect(again == "2", "a new read starts after a cancelled one")
+}
+
 private func checkSharedState(in directory: URL) async throws {
     let folder = directory.appendingPathComponent("shared-state")
     let file = folder.appendingPathComponent("bridge-cache.json")
@@ -1046,6 +1132,7 @@ struct BridgeClientCheck {
         try checkUnread()
         try checkTimeline()
         try await checkSharedState(in: tempDir)
+        try await checkSharedReads(in: tempDir)
         let requestsBefore = await mock.recordedRequests.count
         try await client.refreshLatestMessages()
         let requestsAfter = await mock.recordedRequests.count

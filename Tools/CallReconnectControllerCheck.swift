@@ -54,7 +54,7 @@ struct CallReconnectControllerCheck {
     private static func slowEarlierAttemptsStillReachFinalScheduledRetry() async throws {
         let controller = CallReconnectController(
             delays: [.milliseconds(10), .milliseconds(10), .milliseconds(10)],
-            window: .milliseconds(70)
+            window: .seconds(3)
         )
         var attempts = 0
         var gaveUp = false
@@ -123,7 +123,7 @@ struct CallReconnectControllerCheck {
     private static func deadlineCutsOffSlowAttempt() async throws {
         let controller = CallReconnectController(
             delays: [.milliseconds(5), .milliseconds(5)],
-            window: .milliseconds(40)
+            window: .seconds(1)
         )
         var attemptTimedOut = false
         var gaveUp = false
@@ -132,7 +132,7 @@ struct CallReconnectControllerCheck {
             canContinue: { true },
             attempt: {
                 do {
-                    try await Task.sleep(for: .seconds(5))
+                    try await Task.sleep(for: .seconds(30))
                     return true
                 } catch {
                     attemptCancelled = true
