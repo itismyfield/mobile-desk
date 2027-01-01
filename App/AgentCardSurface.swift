@@ -414,12 +414,15 @@ struct AgentCardDraft: Equatable {
     private(set) var notice: Notice?
     private(set) var busy = false
     private(set) var pressed = false
+    private(set) var results = 0
+    private(set) var succeeded = false
     private var accepted: Bool?
     var drafts = [String: AgentCardDraft]()
     var writing = false
     private var served: AgentCardSurface
     private var picks = [String: [String]]()
     private var pending: Pending?
+    private var awaitingResult = false
     private weak var transport: (any AgentCardTransport)?
 
     init(_ card: AgentCard, transport: any AgentCardTransport) throws {
@@ -479,6 +482,7 @@ struct AgentCardDraft: Equatable {
     @discardableResult func update(_ fresh: AgentCard) -> Bool {
         guard !busy, fresh.revision >= card.revision else { return false }
         settle(fresh)
+        finish()
         return true
     }
 
@@ -487,6 +491,15 @@ struct AgentCardDraft: Equatable {
         pending = nil
         notice = nil
         phase = .withdrawn
+        finish()
+    }
+
+    private func finish() {
+        guard awaitingResult, phase != .sending else { return }
+        awaitingResult = false
+        succeeded = (phase == .answered && card.answeredBy != "discord" && accepted != false)
+            || (phase == .live && notice == nil && card.refused == nil)
+        results += 1
     }
 
     func press(_ node: CardValue, selection: [String]? = nil, inputs: [String: String]? = nil, choices: [String: [String]] = [:]) async {
@@ -516,20 +529,30 @@ struct AgentCardDraft: Equatable {
             }
             pending = try prepare(steps)
             pressed = true
+            accepted = nil
+            awaitingResult = true
             await deliver()
-        } catch { notice = .invalid }
+        } catch {
+            notice = .invalid
+            awaitingResult = true
+        }
+        finish()
     }
 
     func retry() async {
         guard phase == .failed, !busy else { return }
+        awaitingResult = true
         await deliver()
+        finish()
     }
 
     func recheck() async {
         guard phase == .unknown, !busy else { return }
         busy = true
+        awaitingResult = true
         await check()
         busy = false
+        finish()
     }
 
     private func prepare(_ steps: [Step]) throws -> Pending {

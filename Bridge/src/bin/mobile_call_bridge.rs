@@ -70,13 +70,6 @@ struct Cli {
 
     #[arg(
         long,
-        env = "MOBILE_CALL_BRIDGE_AGENTDESK_BIN",
-        default_value = "agentdesk"
-    )]
-    agentdesk_bin: String,
-
-    #[arg(
-        long,
         global = true,
         visible_alias = "adk-base-url",
         env = "MOBILE_CALL_BRIDGE_ADK_URL",
@@ -274,7 +267,6 @@ async fn run(cli: Cli) -> Result<(), String> {
         screenshot_cmd: cli.screenshot_cmd,
         claude_bin: cli.claude_bin,
         mcp_config: cli.mcp_config,
-        agentdesk_bin: cli.agentdesk_bin,
         adk_base_url: cli.adk_url,
         device_status_base_url: cli.device_status_base_url,
         adk_token: cli.adk_token,

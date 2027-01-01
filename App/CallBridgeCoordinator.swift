@@ -39,7 +39,7 @@ final class ActiveBridgeCallState {
     var dictationRestartTask: Task<Void, Never>?
     var pendingStopTask: Task<Bool, Never>?
     var dictationCycleID: UUID?
-    var sentPartialStopInCycle = false
+    var partialStopInCycle: String?
     var hasActiveTurn = false
     var isSpeaking = false
     var isAnnouncingTask = false
@@ -53,6 +53,9 @@ final class ActiveBridgeCallState {
     var heardSpeechInCycle = false
     var audioPause: UUID?
     var unreadResults: [String] = []
+    var heldResults: [String] = []
+    var awaitingAnswer = false
+    var agentWorking = false
 
     init(
         connectionID: Int,
@@ -306,6 +309,7 @@ extension CallRuntime {
         stopBridgeDictation(active)
         active.heardSpeechInCycle = false
         stopInkSpeech()
+        announceHeldResults(active)
     }
 
     @discardableResult
@@ -612,7 +616,7 @@ extension CallRuntime {
         }
         guard let session = active.session else { return false }
         if active.canInterceptStop && BridgeCallStopDetector.isStopUtterance(trimmed) {
-            return await stopPCAgentCurrentTurn()
+            return await stopPCAgentCurrentTurn(spoken: trimmed)
         }
 
         if let pendingStop = active.pendingStopTask {
@@ -623,18 +627,15 @@ extension CallRuntime {
         if active.audioPause == nil { active.unreadResults.removeAll() }
         let originID = explicitOriginID ?? UUID().uuidString
         let previousActiveTurn = active.hasActiveTurn
+        let previousAwaitingAnswer = active.awaitingAnswer
         active.hasActiveTurn = true
+        active.awaitingAnswer = true
         do {
             let receipt = try await session.sendUtterance(trimmed, originID: originID)
             guard activeBridgeCall === active else { return false }
             failedBridgeUtterance = nil
             failedBridgeUtteranceOriginID = nil
-            if receipt.stopped {
-                active.hasActiveTurn = false
-                stopInkSpeech()
-                updateBridgeGoal(CallLocalization.text(ko: "중지됨", en: "Stopped", defaults: defaults))
-                return true
-            }
+            if receipt.stopped { return true }
             if let ackText = receipt.ackText?.trimmingCharacters(in: .whitespacesAndNewlines), !ackText.isEmpty {
                 let keys = turnDedupKeys(turnID: receipt.turnID, originID: receipt.originID)
                 if !keys.contains(where: { active.spokenSteerTurns.contains($0) }) {
@@ -648,6 +649,7 @@ extension CallRuntime {
         } catch {
             guard activeBridgeCall === active else { return false }
             active.hasActiveTurn = previousActiveTurn
+            active.awaitingAnswer = previousAwaitingAnswer
             failedBridgeUtterance = trimmed
             failedBridgeUtteranceOriginID = originID
             let notice = CallLocalization.text(
@@ -655,7 +657,9 @@ extension CallRuntime {
                 en: "Could not send your request. Say it again or tap Retry.",
                 defaults: defaults
             )
-            surfaceBridgeErrorNotice(notice, speak: true)
+            surfaceBridgeErrorNotice(notice, speak: false)
+            announceBridgeResult(notice, active: active)
+            announceHeldResults(active)
             return false
         }
     }
@@ -668,7 +672,7 @@ extension CallRuntime {
     }
 
     @discardableResult
-    func stopPCAgentCurrentTurn() async -> Bool {
+    func stopPCAgentCurrentTurn(spoken: String? = nil) async -> Bool {
         guard let active = activeBridgeCall else { return false }
         stopInkSpeech()
         if let loop = active.screenControl {
@@ -686,10 +690,11 @@ extension CallRuntime {
             return true
         }
         guard let session = active.session else { return false }
+        defer { announceHeldResults(active) }
         for attempt in 0..<2 {
             do {
-                try await session.stopCurrentTurn()
-                guard activeBridgeCall === active else { return true }
+                try await session.stopCurrentTurn(spoken: spoken)
+                guard activeBridgeCall === active, !active.agentWorking else { return true }
                 active.hasActiveTurn = false
                 taskStatus.markStopped()
                 updateBridgeGoal(CallLocalization.text(ko: "중지됨", en: "Stopped", defaults: defaults))
@@ -706,7 +711,8 @@ extension CallRuntime {
             en: "Could not send the stop request. Please try again.",
             defaults: defaults
         )
-        surfaceBridgeErrorNotice(notice, speak: true)
+        surfaceBridgeErrorNotice(notice, speak: false)
+        announceBridgeResult(notice, active: active)
         return false
     }
 
@@ -771,8 +777,9 @@ extension CallRuntime {
                 en: "One moment, I’m working on it.",
                 defaults: defaults
             ), replace: false)
-        case .goal(_, _, _, let text):
+        case .goal(_, let turnID, let originID, let text):
             active.hasActiveTurn = true
+            if turnID == nil && originID == nil { active.agentWorking = true }
             taskStatus.beginTask(goal: text)
             updateBridgeGoal(text)
         case .steered(_, let turnID, let originID, _, let ackText):
@@ -786,16 +793,29 @@ extension CallRuntime {
                 inkText = trimmed
                 speakBridgeText(trimmed, replace: true)
             }
-        case .answer(_, _, _, let text, _, _):
-            active.hasActiveTurn = false
-            taskStatus.markDone()
-            syncLiveActivityOnPublish()
+        case .answer(_, let turnID, let originID, let text, _, _):
+            let unprompted = turnID == nil && originID == nil
+            active.agentWorking = false
+            if !unprompted { active.awaitingAnswer = false }
+            if !active.awaitingAnswer {
+                active.hasActiveTurn = false
+                taskStatus.markDone()
+                syncLiveActivityOnPublish()
+            }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
-            inkText = trimmed
-            announceBridgeResult(trimmed, active: active)
+            if !trimmed.isEmpty {
+                inkText = trimmed
+                if unprompted && active.heardSpeechInCycle {
+                    active.heldResults.append(trimmed)
+                } else {
+                    announceBridgeResult(trimmed, active: active)
+                }
+            }
+            announceHeldResults(active)
         case .stopped(_, _, _, let reason, _):
             active.hasActiveTurn = false
+            active.awaitingAnswer = false
+            active.agentWorking = false
             stopInkSpeech()
             if let reason, BridgeCallSession.terminalStopReasons.contains(reason) {
                 markCurrentTaskUnknownIfInProgress()
@@ -803,9 +823,12 @@ extension CallRuntime {
             } else {
                 taskStatus.markStopped()
                 updateBridgeGoal(CallLocalization.text(ko: "중지됨", en: "Stopped", defaults: defaults))
+                announceHeldResults(active)
             }
         case .error(_, _, _, let message):
             active.hasActiveTurn = false
+            active.awaitingAnswer = false
+            active.agentWorking = false
             let display = message.trimmingCharacters(in: .whitespacesAndNewlines)
             let notice: String
             if display.isEmpty {
@@ -824,6 +847,7 @@ extension CallRuntime {
             failCurrentTask(reason: display.isEmpty ? notice : display, speak: false)
             surfaceBridgeErrorNotice(notice, speak: false)
             announceBridgeResult(notice, active: active)
+            announceHeldResults(active)
         }
     }
 
@@ -854,6 +878,13 @@ extension CallRuntime {
     private func announceBridgeResult(_ text: String, active: ActiveBridgeCallState) {
         active.unreadResults.append(text)
         if active.unreadResults.count == 1 || !active.isSpeaking { speakNextBridgeResult(active) }
+    }
+
+    private func announceHeldResults(_ active: ActiveBridgeCallState) {
+        guard activeBridgeCall === active, !active.heardSpeechInCycle, !active.awaitingAnswer else { return }
+        let held = active.heldResults
+        active.heldResults.removeAll()
+        held.forEach { announceBridgeResult($0, active: active) }
     }
 
     private func speakNextBridgeResult(_ active: ActiveBridgeCallState) {
@@ -941,7 +972,7 @@ extension CallRuntime {
 
         let cycleID = UUID()
         active.dictationCycleID = cycleID
-        active.sentPartialStopInCycle = false
+        active.partialStopInCycle = nil
         active.heardSpeechInCycle = false
         active.prepareCycleEchoFilter()
 
@@ -985,14 +1016,14 @@ extension CallRuntime {
             guard shouldAcceptBridgeTranscript(trimmed, active: active) else { return }
             active.heardSpeechInCycle = true
             guard active.canInterceptStop,
-                  !active.sentPartialStopInCycle,
+                  active.partialStopInCycle == nil,
                   BridgeCallStopDetector.isStopUtterance(trimmed) else { return }
-            active.sentPartialStopInCycle = true
+            active.partialStopInCycle = trimmed
             stopInkSpeech()
             active.pendingStopTask?.cancel()
             active.pendingStopTask = Task { @MainActor [weak self, weak active] in
                 guard let self, let active, self.activeBridgeCall === active else { return false }
-                return await self.stopPCAgentCurrentTurn()
+                return await self.stopPCAgentCurrentTurn(spoken: trimmed)
             }
         case .final(let text):
             active.dictationSession = nil
@@ -1000,18 +1031,29 @@ extension CallRuntime {
             let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !trimmed.isEmpty {
                 active.consecutiveDictationFailures = 0
-                if shouldAcceptBridgeTranscript(trimmed, active: active) {
-                    let alreadyStopped = active.sentPartialStopInCycle && BridgeCallStopDetector.isStopUtterance(trimmed)
-                    if !alreadyStopped {
-                        if active.isReplying {
-                            stopInkSpeech()
-                        }
-                        Task { @MainActor [weak self, weak active] in
-                            guard let self, let active, self.activeBridgeCall === active else { return }
-                            _ = await self.sendPCAgentUtterance(trimmed)
-                        }
+            }
+            if !trimmed.isEmpty, shouldAcceptBridgeTranscript(trimmed, active: active) {
+                if let partial = active.partialStopInCycle, BridgeCallStopDetector.isStopUtterance(trimmed) {
+                    let sameWords = trimmed.filter(\.isLetter) == partial.filter(\.isLetter)
+                    let pending = active.pendingStopTask
+                    active.pendingStopTask = Task { @MainActor [weak self, weak active] in
+                        let stopped = await pending?.value ?? false
+                        guard let self, let active, self.activeBridgeCall === active else { return false }
+                        guard sameWords else { return await self.stopPCAgentCurrentTurn(spoken: trimmed) }
+                        self.announceHeldResults(active)
+                        return stopped
+                    }
+                } else {
+                    if active.isReplying {
+                        stopInkSpeech()
+                    }
+                    Task { @MainActor [weak self, weak active] in
+                        guard let self, let active, self.activeBridgeCall === active else { return }
+                        _ = await self.sendPCAgentUtterance(trimmed)
                     }
                 }
+            } else {
+                announceHeldResults(active)
             }
             flushTaskAnnouncementsIfReady()
             if activeBridgeCall === active, active.dictationCycleID == cycleID, !active.dictationStoppedByError {
@@ -1019,6 +1061,8 @@ extension CallRuntime {
             }
         case .failure:
             active.dictationSession = nil
+            active.heardSpeechInCycle = false
+            announceHeldResults(active)
             active.dictationRestartTask?.cancel()
             active.dictationRestartTask = nil
             active.consecutiveDictationFailures += 1

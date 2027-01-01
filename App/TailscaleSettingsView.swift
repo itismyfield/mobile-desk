@@ -115,7 +115,7 @@ struct TailscaleSettingsView: View {
             Section {
                 let signInDisabled = busy || status?.state == "Running"
                 Button {
-                    Task { await signIn() }
+                    Task { await press(signIn) }
                 } label: {
                     actionLabel(t("Sign in to Tailscale", "Tailscale 로그인"), systemImage: "person.badge.key", disabled: signInDisabled)
                 }
@@ -124,7 +124,7 @@ struct TailscaleSettingsView: View {
 
                 let signOutDisabled = busy || !isConnected
                 Button(role: .destructive) {
-                    Task { await signOut() }
+                    Task { await press(signOut) }
                 } label: {
                     actionLabel(t("Sign out of Tailscale", "Tailscale 로그아웃"), systemImage: "rectangle.portrait.and.arrow.right", destructive: true, disabled: signOutDisabled)
                 }
@@ -141,7 +141,7 @@ struct TailscaleSettingsView: View {
             Section(t("VPN Control", "VPN 제어")) {
                 let startDisabled = busy || isConnected
                 Button {
-                    Task { await startVPN() }
+                    Task { await press(startVPN) }
                 } label: {
                     actionLabel(t("Start VPN", "VPN 시작"), systemImage: "play.fill", disabled: startDisabled)
                 }
@@ -150,7 +150,7 @@ struct TailscaleSettingsView: View {
 
                 let stopDisabled = busy || !canStopVPN
                 Button(role: .destructive) {
-                    Task { await stopVPN() }
+                    Task { await press(stopVPN) }
                 } label: {
                     actionLabel(t("Stop VPN", "VPN 중지"), systemImage: "stop.fill", destructive: true, disabled: stopDisabled)
                 }
@@ -158,7 +158,7 @@ struct TailscaleSettingsView: View {
                 .accessibilityIdentifier("tailscaleStopVPNButton")
 
                 Button {
-                    Task { await refresh() }
+                    Task { await press(refresh) }
                 } label: {
                     actionLabel(t("Refresh", "새로고침"), systemImage: "arrow.clockwise", disabled: busy)
                 }
@@ -191,13 +191,17 @@ struct TailscaleSettingsView: View {
                             } catch {
                                 proxyError = t("Couldn’t resume Mac control.", "Mac 조작을 재개하지 못했습니다.")
                             }
+                            AppHaptics.shared.finished(proxyError == nil)
                         }
                     }
                     .disabled(busy)
                 }
                 if isConnected && isEnrolled && proxyStatus?.innerConnected != true {
                     Button {
-                        Task { await openProxyInner() }
+                        Task {
+                            await openProxyInner()
+                            AppHaptics.shared.finished(proxyError == nil)
+                        }
                     } label: {
                         actionLabel(t("Open Inner Link", "안쪽 연결 열기"), systemImage: "bolt.horizontal.fill", disabled: busy)
                     }
@@ -764,6 +768,11 @@ struct TailscaleSettingsView: View {
         }
         #endif
         return error.localizedDescription
+    }
+
+    private func press(_ action: () async -> Void) async {
+        await action()
+        AppHaptics.shared.finished(errorMessage == nil)
     }
 
     private func refresh() async {

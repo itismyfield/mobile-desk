@@ -7,8 +7,8 @@ use mobile_call_bridge::control::goal::{
     GoalError, ProxyGoalPayload, send_proxy_goal, validate_goal,
 };
 use mobile_call_bridge::control::goal_daemon::{
-    GoalDaemon, GoalDaemonRequest, default_min_update_interval, format_daemon_reply_json,
-    run_on_daemon, send_goal_daemon_request,
+    GoalDaemon, GoalDaemonRequest, GoalTimings, format_daemon_reply_json, run_on_daemon,
+    send_goal_daemon_request,
 };
 use mobile_call_bridge::control::hold_client::HoldSession;
 use mobile_call_bridge::control::keychain::{
@@ -467,12 +467,8 @@ async fn run(cli: Cli) -> Result<String, CliError> {
                 token: token.clone(),
             };
             let device = DeviceHandle::spawn(line, IDLE_CLOSE);
-            let daemon = GoalDaemon::new(
-                addr.to_owned(),
-                token,
-                apns_client,
-                default_min_update_interval(),
-            );
+            let daemon =
+                GoalDaemon::new(addr.to_owned(), token, apns_client, GoalTimings::default());
             daemon
                 .serve(sock, Some(device))
                 .await

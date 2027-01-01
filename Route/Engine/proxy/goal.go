@@ -564,6 +564,14 @@ type activityTokensResponse struct {
 	Owner            string `json:"owner,omitempty"`
 }
 
+type activityEndTokensResponse struct {
+	Error         string `json:"error"`
+	Environment   string `json:"environment,omitempty"`
+	BundleID      string `json:"bundle_id,omitempty"`
+	ActivityToken string `json:"activity_push_token,omitempty"`
+	ActivityID    string `json:"activity_id,omitempty"`
+}
+
 func isValidHexPushToken(tok string) bool {
 	if tok == "" {
 		return true
@@ -665,12 +673,18 @@ func (r *Relay) handleHTTPActivityTokens(conn net.Conn, br *bufio.Reader) {
 	tokens := r.activityTokens
 	r.mu.Unlock()
 
-	if paused {
-		writeHTTPJSON(conn, "409 Conflict", map[string]string{"error": "control_paused"})
-		return
-	}
-	if attached == nil {
-		writeHTTPJSON(conn, "409 Conflict", map[string]string{"error": "not_owner"})
+	if paused || attached == nil {
+		reason := "not_owner"
+		if paused {
+			reason = "control_paused"
+		}
+		writeHTTPJSON(conn, "409 Conflict", activityEndTokensResponse{
+			Error:         reason,
+			Environment:   tokens.Environment,
+			BundleID:      tokens.BundleID,
+			ActivityToken: tokens.ActivityToken,
+			ActivityID:    tokens.ActivityID,
+		})
 		return
 	}
 	if attached.owner != OwnerMac || !hasIP || attached.remoteIP != remoteIP {

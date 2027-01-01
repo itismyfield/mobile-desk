@@ -168,6 +168,21 @@ public final class AppHaptics {
         playSystemNotification(.error)
     }
 
+    public func finished(_ accepted: Bool) {
+        accepted ? replySent() : replyFailed()
+    }
+
+    public func reporting<Value>(_ action: @MainActor () async throws -> Value) async rethrows -> Value {
+        do {
+            let value = try await action()
+            if !Task.isCancelled { replySent() }
+            return value
+        } catch {
+            if !Task.isCancelled, !(error is CancellationError) { replyFailed() }
+            throw error
+        }
+    }
+
     public func beginHold(expectedDuration: TimeInterval = 0.70) {
         holdActive = true
         lastHoldBucket = 0

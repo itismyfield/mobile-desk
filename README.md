@@ -40,6 +40,8 @@ Every build needs iOS 27 or iPadOS 27 or later.
 
 **Goals without a call:** While your Mac controls the device outside a call, the Lock Screen and Dynamic Island show what it is doing, even when the app is closed. Set this up in the [device build guide](Docs/DeviceBuild.md); it needs an Apple push key. Without the key, or when iOS does not show the Live Activity within 10 seconds, the goal appears as a silent notification. In our test, iOS allowed 10 new Live Activities by push per hour. Changing the goal does not use up that limit.
 
+If your Mac stops controlling the device without clearing the goal, the goal stays for about 10 minutes and then disappears. During that time your Mac does not connect to the device to check it. If iOS never shows a goal, your Mac stops checking after 3 minutes. If iOS shows it more than 2 minutes late, the app removes it.
+
 Tapping Stop ends control at once. On a locked device, iOS asks you to unlock first. Goal text passes through Apple's servers, so a goal that seems to contain a password, code or token is not shown, but control continues.
 
 **Off, unfinished or untested:**
@@ -64,7 +66,7 @@ To check how well the iOS system voices read Korean, use the separate `SpeechQua
 
 ### Connect a Mac agent
 
-You need a Mac running `mobile-call-bridge`, stable Rust, AgentDesk or a compatible local bridge, and an agent catalog in AgentDesk YAML format. The local call runner uses the Claude CLI by default. Sign in separately with the provider you choose. Set `ADK_CONFIG` to the catalog path and `BRIDGE_HOST` to your Mac's full tailnet DNS name. Use a tailnet with HTTPS enabled.
+You need a Mac running `mobile-call-bridge`, stable Rust, AgentDesk or a compatible local bridge, and an agent catalog in AgentDesk YAML format. The local call runner uses the Claude CLI by default. It answers the call in short sentences, knows the recent chat, and hands longer work to the agent's own conversation, so an agent on Codex or Antigravity does that work itself. Sign in separately with the provider you choose. Set `ADK_CONFIG` to the catalog path and `BRIDGE_HOST` to your Mac's full tailnet DNS name. Use a tailnet with HTTPS enabled.
 
 ```sh
 cd Bridge
@@ -148,6 +150,8 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 
 **통화 없이 목표 보기:** 통화하지 않을 때 Mac이 기기를 조작하면, 지금 무엇을 하는지 잠금 화면과 다이나믹 아일랜드에 표시합니다. 앱이 꺼져 있어도 됩니다. Apple 푸시 키가 필요하며 설정 방법은 [기기용 빌드 안내](Docs/DeviceBuild.md)에 있습니다. 키가 없거나 iOS가 10초 안에 실시간 현황을 띄우지 않으면 소리 없는 알림으로 보여 줍니다. 저희 시험에서 iOS는 푸시로 새로 띄우는 것을 한 시간에 10번까지 허용했습니다. 떠 있는 목표를 바꾸는 것은 이 횟수에 들어가지 않습니다.
 
+Mac이 목표를 지우지 않고 조작을 멈추면 목표는 약 10분 동안 남아 있다가 사라집니다. 그동안 Mac은 목표를 확인하려고 기기에 연결하지 않습니다. iOS가 목표를 띄우지 않으면 Mac은 3분 뒤 확인을 멈춥니다. 2분 넘게 늦게 뜬 목표는 앱이 지웁니다.
+
 `멈추기`를 누르면 조작이 바로 멈춥니다. 잠긴 기기에서는 iOS가 먼저 잠금을 풀라고 합니다. 목표 글은 Apple 서버를 거치므로 비밀번호, 인증 번호, 토큰이 든 것으로 보이면 표시하지 않습니다. 그래도 조작은 계속됩니다.
 
 **꺼져 있거나, 완성되지 않았거나, 시험하지 않은 기능:**
@@ -172,7 +176,7 @@ iOS 시스템 음성이 한국어를 얼마나 잘 읽는지 확인하려면 별
 
 ### Mac 에이전트 연결하기
 
-Mac에서 `mobile-call-bridge`를 실행하려면 Rust 안정판, AgentDesk 또는 호환되는 로컬 브리지, AgentDesk 형식의 에이전트 YAML 파일이 필요합니다. Mac 통화에는 기본으로 Claude CLI를 씁니다. 사용할 서비스에 먼저 로그인하세요. `ADK_CONFIG`에는 YAML 파일 경로를, `BRIDGE_HOST`에는 HTTPS를 켠 Tailscale 네트워크에서 쓰는 Mac의 전체 DNS 이름을 지정합니다.
+Mac에서 `mobile-call-bridge`를 실행하려면 Rust 안정판, AgentDesk 또는 호환되는 로컬 브리지, AgentDesk 형식의 에이전트 YAML 파일이 필요합니다. Mac 통화에는 기본으로 Claude CLI를 씁니다. 통화 상대는 최근 대화를 알고 짧게 답하며, 오래 걸리는 일은 에이전트의 원래 대화로 넘깁니다. 그래서 Codex나 Antigravity 에이전트에게 맡긴 일은 그 에이전트가 직접 합니다. 사용할 서비스에 먼저 로그인하세요. `ADK_CONFIG`에는 YAML 파일 경로를, `BRIDGE_HOST`에는 HTTPS를 켠 Tailscale 네트워크에서 쓰는 Mac의 전체 DNS 이름을 지정합니다.
 
 ```sh
 cd Bridge

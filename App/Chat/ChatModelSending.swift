@@ -229,16 +229,9 @@ extension ChatModel {
                         return
                     }
                     offlineCache = false
-                    nextBefore = page.nextBefore
                     let reply = pending.reply(in: page.messages)
                     let alreadyShown = messages.contains { $0.id == reply?.id }
-                    let merged = mergeMessages(
-                        page.messages,
-                        preservingOlderFrom: messages,
-                        agentID: agentID,
-                        channelID: channelID
-                    )
-                    applyUpdatedMessages(merged, preserveReadingPosition: true)
+                    showNewest(page, agentID: agentID, channelID: channelID, preserveReadingPosition: true)
                     if let reply {
                         notice = nil
                         if !alreadyShown {
@@ -433,6 +426,7 @@ extension ChatModel {
                 conversationSettings = existing.withoutActiveTurn
             }
             notice = "chatStopReplySucceeded"
+            onEvent(.sent)
             return true
         }
         guard let ids = activeConversationIDs, !stoppingReply else { return false }
@@ -452,6 +446,7 @@ extension ChatModel {
         do {
             let result = try await client.stopAgentReply(agentID: ids.agentID, channelID: ids.channelID)
             guard grantVersion == startGrant else { return false }
+            onEvent(.sent)
             conversationControlTokens[conversationKey, default: 0] += 1
             await client.removePendingTurns(originIDs: originsToStop)
             guard conversationSwitchToken == token else { return true }
@@ -477,18 +472,23 @@ extension ChatModel {
             return true
         } catch BridgeError.unauthorized {
             guard grantVersion == startGrant else { return false }
+            onEvent(.sendFailed)
             await clearLocalState(clearStore: true)
             notice = "deviceDenied"
             return false
         } catch BridgeError.forbidden, BridgeError.notFound {
-            guard conversationSwitchToken == token, grantVersion == startGrant else { return false }
+            guard grantVersion == startGrant else { return false }
+            onEvent(.sendFailed)
+            guard conversationSwitchToken == token else { return false }
             clearInaccessibleConversation(agentID: ids.agentID, channelID: ids.channelID)
             notice = "bridgeSelectedAgentUnavailable"
             return false
         } catch where Self.isCancellation(error) {
             return false
         } catch {
-            if conversationSwitchToken == token, grantVersion == startGrant {
+            guard grantVersion == startGrant else { return false }
+            onEvent(.sendFailed)
+            if conversationSwitchToken == token {
                 if Self.isTransportOffline(error) {
                     offlineCache = true
                 }
@@ -503,6 +503,7 @@ extension ChatModel {
         if isDemo {
             waitingForReply = false
             notice = "chatNewConversationStarted"
+            onEvent(.sent)
             return true
         }
         guard let ids = activeConversationIDs, !startingNewConversation else { return false }
@@ -522,6 +523,7 @@ extension ChatModel {
         do {
             let result = try await client.startNewConversation(agentID: ids.agentID, channelID: ids.channelID)
             guard grantVersion == startGrant else { return false }
+            onEvent(result.cleared ? .sent : .sendFailed)
             guard result.cleared else {
                 if conversationSwitchToken == token {
                     notice = "chatNewConversationFailed"
@@ -552,18 +554,23 @@ extension ChatModel {
             return true
         } catch BridgeError.unauthorized {
             guard grantVersion == startGrant else { return false }
+            onEvent(.sendFailed)
             await clearLocalState(clearStore: true)
             notice = "deviceDenied"
             return false
         } catch BridgeError.forbidden, BridgeError.notFound {
-            guard conversationSwitchToken == token, grantVersion == startGrant else { return false }
+            guard grantVersion == startGrant else { return false }
+            onEvent(.sendFailed)
+            guard conversationSwitchToken == token else { return false }
             clearInaccessibleConversation(agentID: ids.agentID, channelID: ids.channelID)
             notice = "bridgeSelectedAgentUnavailable"
             return false
         } catch where Self.isCancellation(error) {
             return false
         } catch {
-            if conversationSwitchToken == token, grantVersion == startGrant {
+            guard grantVersion == startGrant else { return false }
+            onEvent(.sendFailed)
+            if conversationSwitchToken == token {
                 if Self.isTransportOffline(error) {
                     offlineCache = true
                 }
@@ -594,6 +601,7 @@ extension ChatModel {
                 activeTurn: existing?.activeTurn ?? false
             )
             notice = "chatModelChangedApplied"
+            onEvent(.sent)
             return true
         }
         guard let ids = activeConversationIDs, !changingModel else { return false }
@@ -617,7 +625,9 @@ extension ChatModel {
                 channelID: ids.channelID,
                 model: trimmed
             )
-            guard conversationSwitchToken == token, grantVersion == startGrant else { return false }
+            guard grantVersion == startGrant else { return false }
+            onEvent(.sent)
+            guard conversationSwitchToken == token else { return false }
             settingsWork?.cancel()
             settingsWork = nil
             modelSettingsRevision += 1
@@ -652,18 +662,23 @@ extension ChatModel {
             return true
         } catch BridgeError.unauthorized {
             guard grantVersion == startGrant else { return false }
+            onEvent(.sendFailed)
             await clearLocalState(clearStore: true)
             notice = "deviceDenied"
             return false
         } catch BridgeError.forbidden, BridgeError.notFound {
-            guard conversationSwitchToken == token, grantVersion == startGrant else { return false }
+            guard grantVersion == startGrant else { return false }
+            onEvent(.sendFailed)
+            guard conversationSwitchToken == token else { return false }
             clearInaccessibleConversation(agentID: ids.agentID, channelID: ids.channelID)
             notice = "bridgeSelectedAgentUnavailable"
             return false
         } catch where Self.isCancellation(error) {
             return false
         } catch {
-            if conversationSwitchToken == token, grantVersion == startGrant {
+            guard grantVersion == startGrant else { return false }
+            onEvent(.sendFailed)
+            if conversationSwitchToken == token {
                 if Self.isTransportOffline(error) {
                     offlineCache = true
                 }
@@ -714,13 +729,16 @@ extension ChatModel {
         }
     }
 
-    func attachmentReadFailed(for target: ConversationTarget) {
-        if currentConversationKey == target.key {
-            notice = "chatAttachmentReadFailed"
+    func finishAttaching(to target: ConversationTarget, added: Bool, failed: Bool) async {
+        if failed {
+            if currentConversationKey == target.key {
+                notice = "chatAttachmentReadFailed"
+            }
+            onEvent(.sendFailed)
+        } else if added {
+            onEvent(.sent)
         }
-    }
-
-    func finishAttaching(to target: ConversationTarget) async {
+        guard added else { return }
         let targetDraft = currentConversationKey == target.key
             ? draft
             : await client.draft(agentID: target.agentID, channelID: target.channelID)

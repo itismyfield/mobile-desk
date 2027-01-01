@@ -117,7 +117,10 @@ fn upstream_response(
     {
         return Err(Failure::DELIVERY_UNKNOWN);
     }
-    if body["error"] == "send_failed" || body["delivery"] == "failed" {
+    if body["error"] == "send_failed"
+        || body["delivery"] == "failed"
+        || body["status"] == "thread_parent_unverified"
+    {
         return Err(Failure::SEND_FAILED);
     }
     if status.is_server_error() || (status.is_success() && body["ok"] == false) {
@@ -542,12 +545,28 @@ impl AdkClient {
     pub async fn cancel_channel_turn(
         &self,
         channel_id: &str,
+        expected_message_id: Option<&str>,
     ) -> Result<(StatusCode, Value), Failure> {
         let path = format!(
             "/api/turns/{}/cancel?force=false",
             encode_query_value(channel_id)
         );
-        self.send_json(Method::POST, &path, None, &[], true).await
+        let body = expected_message_id.map(|id| json!({ "expected_message_id": id }));
+        self.send_json(Method::POST, &path, body, &[], true).await
+    }
+
+    pub async fn cancel_queued_input(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+    ) -> Result<(StatusCode, Value), Failure> {
+        let path = format!(
+            "/api/channels/{}/queued-inputs/cancel",
+            encode_query_value(channel_id)
+        );
+        let body = json!({ "message_id": message_id });
+        self.send_json(Method::POST, &path, Some(body), &[], true)
+            .await
     }
 
     pub async fn stop_agent_turn(&self, agent_id: &str) -> Result<(StatusCode, Value), Failure> {

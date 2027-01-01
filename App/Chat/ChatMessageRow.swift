@@ -149,6 +149,7 @@ struct MessageRow: View {
             #if canImport(UIKit)
             UIPasteboard.general.string = message.text
             #endif
+            AppHaptics.shared.replySent()
         } label: {
             Label("chatCopyMessage", systemImage: "doc.on.doc")
         }

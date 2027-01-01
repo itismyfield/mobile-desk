@@ -77,9 +77,9 @@ struct ControlApprovalSheet: View {
 
     private func respond(_ allow: Bool) {
         guard answered.insert(request.id).inserted else { return }
-        runtime.respond(to: request.id, allow: allow, userInitiated: true)
+        let allowed = runtime.respond(to: request.id, allow: allow, userInitiated: true)
         if allow {
-            AppHaptics.shared.replySent()
+            AppHaptics.shared.finished(allowed)
         } else {
             AppHaptics.shared.tapFeedback()
         }

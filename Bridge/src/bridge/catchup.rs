@@ -139,6 +139,7 @@ fn parse_decision_options(val: Option<&Value>) -> Vec<CatchUpOption> {
 struct RoutineAnswer {
     kind: &'static str,
     text: String,
+    channel_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -192,6 +193,10 @@ fn only_delivered_input(run: &Value) -> bool {
     run["status"] == "succeeded" && run["result_json"]["reason"] == "input_enqueued"
 }
 
+fn check_found_nothing(run: &Value) -> bool {
+    run["status"] == "skipped" && run["result_json"]["reason"] == "check_not_met"
+}
+
 async fn fetch_routine_answer(
     adk: &AdkClient,
     agent_id: &str,
@@ -203,7 +208,7 @@ async fn fetch_routine_answer(
         format!("routine:{routine_id}:once"),
     ] {
         match adk.fetch_input_result(agent_id, &origin).await {
-            Ok((_, body)) => return Ok(routine_answer(&body["terminal"])),
+            Ok((_, body)) => return Ok(routine_answer(&body)),
             Err(Failure::NOT_FOUND) => {}
             Err(failure) => return Err(failure),
         }
@@ -211,7 +216,8 @@ async fn fetch_routine_answer(
     Ok(None)
 }
 
-fn routine_answer(terminal: &Value) -> Option<RoutineAnswer> {
+fn routine_answer(body: &Value) -> Option<RoutineAnswer> {
+    let terminal = &body["terminal"];
     let text = non_empty_str(terminal.get("summary"))
         .or_else(|| non_empty_str(terminal.get("final_answer_text")));
     let kind = match terminal["status"].as_str()? {
@@ -223,6 +229,7 @@ fn routine_answer(terminal: &Value) -> Option<RoutineAnswer> {
     Some(RoutineAnswer {
         kind,
         text: text.unwrap_or_default(),
+        channel_id: non_empty_str(body.get("channel_id")),
     })
 }
 
@@ -438,7 +445,7 @@ pub async fn project_catchup(
         let Some(agent_id) = non_empty_str(run.get("agent_id")) else {
             continue;
         };
-        if !allowed_agents.contains(&agent_id) {
+        if !allowed_agents.contains(&agent_id) || check_found_nothing(&run) {
             continue;
         }
         let (kind, summary) = if only_delivered_input(&run) {
@@ -474,7 +481,8 @@ pub async fn project_catchup(
             multiple: false,
             decision_request_id: None,
             latest_agent_reply: None,
-            thread_id: non_empty_str(run["result_json"].get("input_thread_id")),
+            thread_id: non_empty_str(run["result_json"].get("input_thread_id"))
+                .or_else(|| answers.get(&run_id)?.channel_id.clone()),
         });
     }
 
