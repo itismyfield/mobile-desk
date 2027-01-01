@@ -42,6 +42,7 @@ final class ActiveBridgeCallState {
     var partialStopInCycle: String?
     var hasActiveTurn = false
     var isSpeaking = false
+    var isAnnouncingTask = false
     var currentPlaybackText: String?
     var cycleSpokenText: String?
     var consecutiveDictationFailures = 0
@@ -66,12 +67,17 @@ final class ActiveBridgeCallState {
         self.audioPolicy = audioPolicy
     }
 
+    var isReplying: Bool {
+        isSpeaking && !isAnnouncingTask
+    }
+
     var canInterceptStop: Bool {
-        hasActiveTurn || isSpeaking
+        hasActiveTurn || isReplying
     }
 
     func beginSpeaking(_ text: String, replace: Bool) {
         isSpeaking = true
+        isAnnouncingTask = false
         if replace || currentPlaybackText == nil {
             currentPlaybackText = text
         } else if let existing = currentPlaybackText {
@@ -86,6 +92,7 @@ final class ActiveBridgeCallState {
 
     func endSpeaking() {
         isSpeaking = false
+        isAnnouncingTask = false
         currentPlaybackText = nil
     }
 
@@ -907,7 +914,7 @@ extension CallRuntime {
         speakBridgeText(text, replace: true)
     }
 
-    private func speakBridgeText(_ text: String, replace: Bool) {
+    func speakBridgeText(_ text: String, replace: Bool) {
         guard !isCallAudioPaused else { return }
         spokenInkText = text
         activeBridgeCall?.beginSpeaking(text, replace: replace)
@@ -1058,7 +1065,7 @@ extension CallRuntime {
                         return stopped
                     }
                 } else {
-                    if active.isSpeaking {
+                    if active.isReplying {
                         stopInkSpeech()
                     }
                     Task { @MainActor [weak self, weak active] in

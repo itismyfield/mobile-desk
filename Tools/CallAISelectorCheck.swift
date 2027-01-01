@@ -534,6 +534,8 @@ enum CallAISelectorCheck {
         try await verifyExplicitSwitchAndPCAgentNotSelected()
         try await verifyP0ScreenShareBlockedDuringActivePCAgentCall()
         try await verifyP0EchoBargeInFilterDuringPCAgentCall()
+        try await verifyTaskAnnouncementIsNotHeardAsRequest(language: "ko", request: "아니 39로 바꿔줘", yes: "네")
+        try await verifyTaskAnnouncementIsNotHeardAsRequest(language: "en", request: "open the calculator app", yes: "y")
         try await verifyRemoteEndAndStreamGrantHandling()
         try await verifyP1StopRetryAndDeleteFailureSurfaced()
         try await verifyP1SilentFailuresSurfacedAndBoundedDictationRetry()
@@ -1244,6 +1246,98 @@ enum CallAISelectorCheck {
         let turnsAfterIdleYes = await server.recordedTurnTexts()
         try expect(turnsAfterIdleYes == ["아니 39로 바꿔줘", "네"], "real user 네 while idle is never dropped")
 
+        await runtime.stop()
+    }
+
+    private static func verifyTaskAnnouncementIsNotHeardAsRequest(language: String, request: String, yes: String) async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(language, forKey: "language")
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+        let dictation = MockDictationBackend()
+        var spoken: [String] = []
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults, signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { try await server.openSSE($0) })
+            },
+            dictationBackend: dictation, onBridgeSpeak: { spoken.append($0) }
+        )
+        func announce(_ id: String, kind: String = "completed") {
+            runtime.handleIncomingTaskEvent(BridgeTaskFinishedEvent(
+                eventID: "notifier:\(id)", source: "notifier", kind: kind, agentID: "beta", agentName: "Beta",
+                title: "", summary: language == "ko" ? "주간 보고서 \(id) 정리를 마쳤어요." : "The weekly report \(id) is ready now."
+            ))
+        }
+        func heard(_ text: String) async throws -> [String] {
+            dictation.emit(.final(text))
+            try await Task.sleep(for: .milliseconds(40))
+            return await server.recordedTurnTexts()
+        }
+        try await runtime.startCall()
+        var requests: [String] = []
+
+        for kind in ["completed", "failed", "decision"] {
+            announce(kind, kind: kind)
+            let sentence = spoken.last ?? ""
+            try expect(sentence.contains(kind), "the \(kind) announcement is spoken: \(spoken)")
+            dictation.emit(.partial(sentence))
+            try expect(runtime.activeBridgeCall?.heardSpeechInCycle == false, "a partial echo does not count as the owner talking")
+            let during = try await heard(sentence)
+            try expect(during == requests, "the \(kind) announcement is not sent as a request: \(during)")
+            runtime.bridgeSpeechPlaybackDidFinish()
+            let after = try await heard(sentence)
+            try expect(after == requests, "the \(kind) announcement recognized after it ends is not sent: \(after)")
+        }
+
+        runtime.failCurrentTask(reason: language == "ko" ? "로그인이 풀렸습니다" : "The login has expired")
+        let failure = try await heard(spoken.last ?? "")
+        try expect(failure == requests && spoken.count == 4, "a spoken task failure is not sent as a request: \(failure)")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        _ = try await heard("")
+
+        announce("first")
+        announce("second")
+        try expect(spoken.count == 5, "the second announcement waits for the first")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        try expect(spoken.count == 6, "the second announcement follows the first")
+        let joined = try await heard(spoken.suffix(2).joined(separator: " "))
+        try expect(joined == requests, "two announcements heard together are not sent: \(joined)")
+
+        requests.append(request)
+        let bargeIn = try await heard(request)
+        try expect(bargeIn == requests, "a request during an announcement is sent once: \(bargeIn)")
+        try expect(runtime.activeBridgeCall?.isSpeaking == true, "the announcement is not cut and started over")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        try expect(spoken.count == 6, "nothing is announced twice")
+
+        for text in [request, yes, (spoken.last ?? "") + " " + request] {
+            _ = try await heard("")
+            announce("after\(requests.count)")
+            runtime.bridgeSpeechPlaybackDidFinish()
+            let said = text == request || text == yes ? text : (spoken.last ?? "") + " " + request
+            requests.append(said)
+            let sent = try await heard(said)
+            try expect(sent == requests, "a request right after an announcement is sent: \(sent)")
+        }
+        await server.pushSSE("id: 1\nevent: answer\ndata: {\"call_id\":\"call1234\",\"turn_id\":\"turn1\",\"origin_id\":null,\"text\":\"\"}\n\n")
+        try await wait { runtime.activeBridgeCall?.awaitingAnswer == false }
+
+        _ = try await heard("")
+        announce("last")
+        let (sentence, count) = (spoken.last ?? "", spoken.count)
+        dictation.emit(.partial(sentence))
+        await server.pushSSE("id: 2\nevent: answer\ndata: {\"call_id\":\"call1234\",\"turn_id\":null,\"origin_id\":null,\"text\":\"Alpha result\"}\n\n")
+        try await wait { spoken.count > count }
+        let late = try await heard(sentence + " Alpha result")
+        try expect(late == requests, "an announcement and a result heard together are not sent: \(late)")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        try expect(Array(spoken.dropFirst(count)) == ["Alpha result"], "a result that arrives during an announcement is spoken once: \(spoken)")
         await runtime.stop()
     }
 
