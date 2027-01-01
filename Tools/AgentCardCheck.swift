@@ -1,12 +1,40 @@
 import Foundation
 
-@MainActor private final class Fake: AgentCardTransport {
-    var sent = [AgentCardPress]()
+@MainActor private final class Server: AgentCardTransport {
+    var card: AgentCard
+    var replies = [AgentCardReply]()
+    var readings = [AgentCardReading]()
+    var sent = [Data]()
+    var reads = 0
     var duringSend: (() async -> Void)?
-    func send(_ press: AgentCardPress) async throws {
-        sent.append(press)
+
+    init(_ card: AgentCard) { self.card = card }
+
+    func send(_ body: Data, to id: String) async -> AgentCardReply {
+        precondition(id == card.id)
+        sent.append(body)
         await duringSend?()
-        if sent.count == 1 { throw CardError.invalid }
+        return replies.removeFirst()
+    }
+
+    func read(_ id: String) async -> AgentCardReading {
+        reads += 1
+        return readings.removeFirst()
+    }
+
+    func session() throws -> AgentCardSession { try AgentCardSession(card, transport: self) }
+
+    func next(_ state: AgentCard.State, by: String? = nil, answer: String? = nil, model: String? = nil) throws -> AgentCard {
+        card.revision += 1
+        card.state = state
+        card.answeredBy = by
+        card.answer = answer
+        if let model {
+            var source = card.surface["createSurface"].fields
+            source["dataModel"] = try AgentCardCheck.json(model)
+            card.surface = .object(["version": .string("1.0"), "createSurface": .object(source)])
+        }
+        return card
     }
 }
 
@@ -103,31 +131,183 @@ import Foundation
             precondition(CardValue.string(url).https == nil)
         }
         precondition(CardValue.string("https://example.org/docs").https != nil)
-        let fake = Fake(), session = AgentCardSession(card, transport: fake)
-        let send = card.components["send"]!
-        fake.duringSend = {
-            precondition(session.phase == .sending)
+        try await answering()
+        try await uncertain()
+        try await elsewhere()
+        try summaries()
+        print("AgentCardCheck passed")
+    }
+
+    static let nodes = #"""
+    {"id":"root","component":"Card","children":["pick","note","send","form"]},
+    {"id":"pick","component":"Select","submitOnSelect":false,"value":{"@path":"/pick"},"options":[{"label":"Red","value":"r"},{"label":"Blue","value":"b"}]},
+    {"id":"note","component":"Text","text":"Choose"},
+    {"id":"send","component":"Button","child":"title","action":{"event":{"name":"save"}}},
+    {"id":"title","component":"Text","text":"Save"},
+    {"id":"form","component":"Modal","fields":[{"id":"size","type":"select","options":[{"label":"Small","value":"s"}]},{"id":"cost","type":"number"}]}
+    """#
+
+    @MainActor fileprivate static func server(model: String = #"{"pick":[]}"#, state: AgentCard.State = .open) throws -> Server {
+        let surface = try json(#"{"version":"1.0","createSurface":{"catalogId":"https://openui.com/catalogs/channels","surfaceId":"plan","dataModel":\#(model),"components":[\#(nodes)]}}"#)
+        return Server(AgentCard(id: "card", agentID: "alpha", channelID: "42", parentChannelID: "41", kind: "card",
+                                createdAt: "2027-01-01T00:00:00Z", surface: surface, revision: 3, state: state))
+    }
+
+    static func body(_ data: Data) throws -> CardValue { try JSONDecoder().decode(CardValue.self, from: data) }
+
+    @MainActor static func answering() async throws {
+        let server = try server(), session = try server.session()
+        let pick = session.surface.components["pick"]!, send = session.surface.components["send"]!
+        await session.press(pick, selection: ["r"])
+        precondition(server.sent.isEmpty && session.phase == .live && session.surface.resolve(pick["value"]).items.map(\.text) == ["r"])
+        server.replies = [.taken(try server.next(.open, model: #"{"pick":["r"]}"#)),
+                          .taken(try server.next(.sending, by: "app", answer: #"{"action":{"sourceComponentId":"send"}}"#))]
+        server.duringSend = {
+            precondition(session.phase == .sending && session.busy)
             await session.press(send)
+            precondition(!session.update(server.card))
         }
         await session.press(send)
-        precondition(session.phase == .failed && fake.sent.count == 1)
-        let action = fake.sent[0].payload["action"]
-        precondition(action["context"] == card.dataModel && !action["timestamp"].text.isEmpty)
-        await session.retry()
-        fake.duringSend = nil
+        precondition(server.sent.map { String(decoding: $0, as: UTF8.self) } == [
+            #"{"channel_id":"42","component_id":"pick","kind":"choice","revision":3,"values":["r"]}"#,
+            #"{"channel_id":"42","component_id":"send","kind":"button","revision":4}"#
+        ])
+        precondition(session.phase == .sending && session.answer == "Red" && session.notice == nil)
         await session.press(send)
-        precondition(session.phase == .closed("Red, Small") && fake.sent.count == 2 && fake.sent[0] == fake.sent[1])
-        let expired = AgentCardSession(card, transport: fake)
-        expired.expire()
-        await expired.press(send)
-        precondition(fake.sent.count == 2)
-        let writing = AgentCardSession(card, transport: fake)
-        let draft = AgentCardDraft(inputs: fields, choices: ["size": ["s"]])
-        precondition(writing.draft(form).inputs["note"] != "ok")
-        writing.drafts["form"] = draft
-        precondition(writing.draft(form) == draft)
-        await writing.press(form, inputs: draft.inputs, choices: draft.choices)
-        precondition(fake.sent.count == 3 && writing.drafts["form"] == nil)
-        print("AgentCardCheck passed")
+        precondition(server.sent.count == 2)
+        server.card.state = .answered
+        precondition(session.update(server.card) && session.phase == .answered && session.answer == "Red")
+
+        let typed = try Self.server(), form = try typed.session()
+        let node = form.surface.components["form"]!
+        form.drafts["form"] = AgentCardDraft(inputs: ["cost": "1,200"], choices: ["size": ["s"]])
+        typed.replies = [.taken(try typed.next(.open, model: #"{"pick":[],"form.size":["s"]}"#)), .taken(try typed.next(.sending, by: "app"))]
+        await form.press(node, inputs: ["cost": "1,200"], choices: ["size": ["s"]])
+        let parts = try typed.sent.map(body)
+        precondition(parts.map { $0["component_id"].text } == ["form.size", "form"] && parts[1]["kind"].text == "form")
+        precondition(parts[1]["values"] == .object(["cost": .string("1,200")]) && form.drafts.isEmpty)
+
+        let preset = try Self.server(model: #"{"pick":["b"]}"#), cleared = try preset.session()
+        await cleared.press(pick, selection: [])
+        await cleared.press(send)
+        precondition(preset.sent.isEmpty && cleared.notice == .invalid && cleared.phase == .live)
+    }
+
+    @MainActor static func uncertain() async throws {
+        let server = try server(), session = try server.session(), send = session.surface.components["send"]!
+        server.replies = [.lost]
+        server.readings = [.card(server.card)]
+        await session.press(send)
+        precondition(session.phase == .failed && server.sent.count == 1 && server.reads == 1)
+        server.replies = [.lost]
+        server.readings = [.unavailable]
+        await session.retry()
+        precondition(server.sent.count == 2 && server.sent[0] == server.sent[1] && session.phase == .unknown)
+        await session.press(send)
+        await session.retry()
+        precondition(server.sent.count == 2)
+        server.readings = [.unavailable, .card(try server.next(.answered, by: "app", answer: "Done"))]
+        await session.recheck()
+        precondition(session.phase == .unknown && server.sent.count == 2)
+        await session.recheck()
+        precondition(session.phase == .answered && session.answer == "Done" && server.sent.count == 2)
+
+        let polled = try Self.server(), waiting = try polled.session()
+        polled.replies = [.lost]
+        polled.readings = [.unavailable]
+        await waiting.press(send)
+        precondition(waiting.phase == .unknown && waiting.update(polled.card) && waiting.phase == .failed)
+        polled.replies = [.unsent]
+        await waiting.retry()
+        precondition(waiting.phase == .failed && polled.sent[0] == polled.sent[1] && polled.reads == 1)
+
+        let halfway = try Self.server(), steps = try halfway.session()
+        await steps.press(steps.surface.components["pick"]!, selection: ["r"])
+        halfway.replies = [.lost]
+        halfway.readings = [.card(try halfway.next(.open, model: #"{"pick":["r"]}"#))]
+        await steps.press(send)
+        precondition(steps.phase == .failed && halfway.sent.count == 1)
+        halfway.replies = [.taken(try halfway.next(.sending, by: "app"))]
+        await steps.retry()
+        let last = try body(halfway.sent[1])
+        precondition(halfway.sent.count == 2 && last["component_id"].text == "send" && last["revision"].text == "4")
+
+        let again = try Self.server(), open = try again.session()
+        again.replies = [.lost]
+        again.readings = [.card(try again.next(.open, by: "app", answer: "Done"))]
+        await open.press(send)
+        precondition(open.phase == .live && open.notice == nil && open.answer == "Done")
+    }
+
+    @MainActor static func elsewhere() async throws {
+        for (state, phase) in [(AgentCard.State.answered, AgentCardSession.Phase.answered), (.expired, .expired), (.withdrawn, .withdrawn)] {
+            let server = try server(), session = try server.session(), send = session.surface.components["send"]!
+            server.replies = [.refused]
+            server.readings = [.card(try server.next(state, by: "discord", answer: "Blue"))]
+            await session.press(send)
+            precondition(session.phase == phase && session.card.answeredBy == "discord" && session.answer == "Blue")
+            await session.press(send)
+            await session.retry()
+            precondition(server.sent.count == 1)
+            let loaded = try server.session()
+            await loaded.press(send)
+            precondition(loaded.phase == phase && server.sent.count == 1)
+        }
+        let server = try server(), session = try server.session(), send = session.surface.components["send"]!
+        server.replies = [.refused, .invalid, .off]
+        server.readings = [.card(try server.next(.open, model: #"{"pick":["b"]}"#))]
+        await session.press(send)
+        precondition(session.phase == .live && session.notice == .changed)
+        precondition(session.surface.resolve(.object(["@path": .string("/pick")])).items.map(\.text) == ["b"])
+        await session.press(send)
+        precondition(session.phase == .live && session.notice == .invalid)
+        await session.press(send)
+        precondition(session.phase == .live && session.notice == .off)
+
+        let shared = try Self.server(), other = try shared.session()
+        shared.replies = [.refused, .lost]
+        shared.readings = [.card(try shared.next(.open, by: "app", answer: "First"))]
+        await other.press(send)
+        precondition(other.phase == .live && other.notice == .changed)
+        _ = try shared.next(.open, by: "app", answer: "Second")
+        shared.readings = [.card(try shared.next(.open, by: "app", answer: "Second"))]
+        await other.press(send)
+        precondition(other.phase == .live && other.notice == .changed && other.answer == "Second")
+
+        let form = session.surface.components["form"]!
+        session.drafts["form"] = AgentCardDraft(inputs: ["cost": "12", "gone": "x"], choices: ["size": ["s", "old"]])
+        let newer = try server.next(.open)
+        precondition(session.update(newer) && session.notice == .changed)
+        precondition(session.draft(form) == AgentCardDraft(inputs: ["cost": "12"], choices: ["size": ["s"]]))
+        var stale = server.card
+        stale.revision -= 1
+        precondition(!session.update(stale))
+
+        let quiet = try Self.server(), idle = try quiet.session()
+        let second = try quiet.next(.open), third = try quiet.next(.open)
+        precondition(idle.update(second) && idle.notice == nil)
+        await idle.press(idle.surface.components["pick"]!, selection: ["r"])
+        precondition(idle.update(third) && idle.notice == .changed)
+        precondition(idle.surface.resolve(idle.surface.components["pick"]!["value"]).items.map(\.text) == ["r"])
+        quiet.replies = [.refused]
+        quiet.readings = [.gone]
+        await idle.press(idle.surface.components["form"]!, inputs: ["cost": "1"], choices: ["size": ["s"]])
+        precondition(idle.phase == .withdrawn && quiet.sent.count == 1)
+    }
+
+    @MainActor static func summaries() throws {
+        let surface = try server(model: #"{"pick":["b"]}"#).session().surface
+        for (answer, shown) in [
+            ("Use red", "Use red"), (#"{"action":{"sourceComponentId":"send","context":{}}}"#, "Blue"),
+            ("Asked yesterday\n\n" + #"{"action":{"sourceComponentId":"pick","context":{"values":["r"]}}}"#, "Red"),
+            (#"{"cost":12,"size":"s"}"#, "Small, 12"), (#"{"action":{"sourceComponentId":"missing"}}"#, nil),
+            ("{", "{"), ("{note} use red", "{note} use red"), (#"{"my":"json"}"#, #"{"my":"json"}"#), ("One\n\nTwo", "One\n\nTwo")
+        ] as [(String, String?)] {
+            precondition(surface.summary(of: answer) == shown, answer)
+        }
+        let buttons = try server(model: #"{"answers":["Yes","Yes, do it"]}"#).session().surface
+        for answer in ["Yes, do it", "Asked yesterday\n> Go?\n\nYes, do it"] {
+            precondition(buttons.summary(of: answer) == "Yes, do it")
+        }
     }
 }

@@ -38,6 +38,7 @@ struct CardDisclosureStyle: DisclosureGroupStyle {
 
 struct AgentCardView: View {
     let session: AgentCardSession
+    var question: String?
     var attachments: [String: Data] = [:]
     let markdown: (String) -> AnyView
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -49,17 +50,12 @@ struct AgentCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            component("root")
-            switch session.phase {
-            case .live:
-                if session.invalidSelection { Text("card.invalid").foregroundStyle(.secondary) }
-            case .sending: HStack { ProgressView(); Text("card.sending") }
-            case .closed(let answer): Label { Text("\(Text("card.sent")) · \(answer)") } icon: { Image(systemName: "checkmark.circle.fill") }
-            case .expired: Label("card.expired", systemImage: "clock")
-            case .failed:
-                Text("card.failed")
-                Button("retry") { Task { await session.retry() } }.buttonStyle(TouchTargetButtonStyle(.automatic)).frame(minHeight: 44)
+            if session.card.channelID != session.card.parentChannelID {
+                Label("card.thread", systemImage: "number").font(CardFont.note).foregroundStyle(.secondary)
             }
+            if let question { markdown(question) }
+            component("root")
+            status
         }
         .font(CardFont.body)
         .lineSpacing(CardFont.leading)
@@ -85,16 +81,52 @@ struct AgentCardView: View {
         .frame(maxWidth: 580, alignment: .leading)
         .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: session.phase)
         .onChange(of: session.phase) { old, new in
-            if new == .failed { AppHaptics.shared.replyFailed() }
-            else if old == .sending { new == .expired ? AppHaptics.shared.replyFailed() : AppHaptics.shared.replySent() }
+            guard session.pressed, session.notice != .invalid, old == .sending || new == .failed else { return }
+            let sent = new == .answered || (new == .live && session.notice == nil && session.card.refused == nil)
+            sent ? AppHaptics.shared.replySent() : AppHaptics.shared.replyFailed()
         }
-        .onChange(of: session.invalidSelection) { _, invalid in
-            if invalid { AppHaptics.shared.replyFailed() }
+        .onChange(of: session.notice) { _, notice in
+            if notice == .invalid { AppHaptics.shared.replyFailed() }
         }
         .environment(\.openURL, OpenURLAction { CardValue.string($0.absoluteString).https == nil ? .discarded : .systemAction })
         .sheet(isPresented: Binding(get: { modal != nil }, set: { if !$0 { modal = nil } })) {
             if let modal { AgentCardForm(session: session, node: modal) }
         }
+    }
+
+    @ViewBuilder private var status: some View {
+        switch session.phase {
+        case .live:
+            if let refused = session.card.refused { Text(verbatim: refused) }
+            switch session.notice {
+            case .invalid: Text("card.invalid").foregroundStyle(.secondary)
+            case .changed: Label("card.changed", systemImage: "arrow.triangle.2.circlepath")
+            case .off: Text("card.off").foregroundStyle(.secondary)
+            case nil: if session.card.answer != nil { result }
+            }
+        case .sending: HStack { ProgressView(); Text("card.sending") }
+        case .answered: result
+        case .unknown:
+            Text("card.unknown")
+            action("card.recheck") { await session.recheck() }
+        case .expired: Label("card.expired", systemImage: "clock")
+        case .withdrawn: Label("card.withdrawn", systemImage: "xmark.circle")
+        case .failed:
+            Text("card.failed")
+            action("retry") { await session.retry() }
+        }
+    }
+
+    private var result: some View {
+        let title = Text(session.card.answeredBy == "discord" ? "card.answeredDiscord" : "card.sent")
+        return Label {
+            if let answer = session.answer { Text("\(title) · \(answer)") } else { title }
+        } icon: { Image(systemName: "checkmark.circle.fill") }
+    }
+
+    private func action(_ title: LocalizedStringKey, _ run: @escaping () async -> Void) -> some View {
+        Button(title) { Task { await run() } }
+            .buttonStyle(TouchTargetButtonStyle(.automatic)).frame(minHeight: 44).disabled(session.busy)
     }
 
     private var fallback: some View { Text("card.unsupported").foregroundStyle(.secondary) }

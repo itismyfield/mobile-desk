@@ -129,13 +129,52 @@ private func message(_ id: String, _ role: String, _ text: String, minute: Int) 
     )
 }
 
+private func cardJSON(
+    _ id: String, at created: String, revision: Int = 1, state: String = "open", kind: String = "card",
+    channel: String = "41", parent: String = "41", agent: String = "alpha", after: String? = nil
+) -> String {
+    #"{"card_id":"\#(id)","mark":"\#(id)-\#(revision)-\#(state)","agent_id":"\#(agent)","provider":"claude","channel_id":"\#(channel)","parent_channel_id":"\#(parent)","message_id":"7","kind":"\#(kind)","question":"Which one?","surface":{"version":"1.0","createSurface":{"surfaceId":"ask","catalogId":"https://openui.com/catalogs/channels","components":[{"id":"root","component":"Button","child":"go","action":{"event":{"name":"go"}}},{"id":"go","component":"Text","text":"Start \#(id)"}]}},"original":null,"revision":\#(revision),"state":"\#(state)","refused":null,"answered_by":null,"answer":null,"answerable_until":null,"created_at":"\#(created)","after_turn_id":\#(after.map { "\"\($0)\"" } ?? "null")}"#
+}
+
+@MainActor
+private final class CardServer {
+    var cards: [(id: String, json: String)] = []
+    var pressed: [Data] = []
+    var queries: [(known: [String: String], after: String?)] = []
+    var reply: CrateDeviceSession.Delivery = .lost
+    var reachable = true
+    var page = 20
+
+    func post(_ endpoint: CrateDeviceIdentity.Endpoint) async -> CrateDeviceSession.Delivery {
+        guard reachable else { return .lost }
+        switch endpoint {
+        case .press(_, let body):
+            pressed.append(body)
+            return reply
+        case .cards(let body):
+            guard let query = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return .lost }
+            let known = query["known"] as? [String: String] ?? [:], after = query["after"] as? String
+            queries.append((known, after))
+            let start = after.flatMap { Int($0) } ?? 0
+            let listed = cards.dropFirst(start).prefix(100)
+            let changed = listed.filter { card in known[card.id].map { !card.json.contains("\"mark\":\"\($0)\"") } ?? true }
+            let more = changed.count > page
+            let next = !more && cards.count > start + 100 ? "\"\(start + 100)\"" : "null"
+            let order = listed.map { "\"\($0.id)\"" }.joined(separator: ",")
+            let text = #"{"order":[\#(order)],"cards":[\#(changed.prefix(page).map(\.json).joined(separator: ","))],"more":\#(more),"next_after":\#(next)}"#
+            return .answered(200, Data(text.utf8))
+        default: return .unsent
+        }
+    }
+}
+
 @MainActor
 private final class Fixture {
     let server = Server()
     let model: ChatModel
     private(set) var events: [String] = []
 
-    init(_ folder: URL, paired: Bool = true, prepare: @escaping @Sendable (inout BridgeCacheSnapshot) -> Void = { _ in }) async throws {
+    init(_ folder: URL, paired: Bool = true, inbox: CardInbox = CardInbox(), prepare: @escaping @Sendable (inout BridgeCacheSnapshot) -> Void = { _ in }) async throws {
         let store = BridgeLocalStore(directory: folder.appendingPathComponent(UUID().uuidString))
         try await store.update {
             $0.bridgeURL = "https://bridge.example"
@@ -151,7 +190,7 @@ private final class Fixture {
             store: store, keyStore: InMemoryBridgeKeyStore(), now: { 1_798_761_600 },
             retryDelay: .milliseconds(1), transport: { try await server.respond(to: $0) }
         )
-        model = ChatModel(client: client, navigationRouter: ChatNavigationRouter(), replyPollInterval: .milliseconds(10))
+        model = ChatModel(client: client, navigationRouter: ChatNavigationRouter(), inbox: inbox, replyPollInterval: .milliseconds(10))
         model.onEvent = { [weak self] event in
             switch event {
             case .closeSearch: break
@@ -191,7 +230,157 @@ private enum ChatModelCheck {
         try await connecting(folder)
         try await sharedAccess(folder)
         try await conversationControls(folder)
+        try cardPlaces()
+        try await cardInbox()
+        try await cardPageEdges()
+        try await cardsInChat(folder)
         print("ChatModelCheck passed (\(checks) checks)")
+    }
+
+    private static func cardPlaces() throws {
+        let inbox = CardInbox()
+        func session(_ json: String) throws -> AgentCardSession {
+            try AgentCardSession(JSONDecoder().decode(AgentCard.self, from: Data(json.utf8)), transport: inbox)
+        }
+        func order(_ messages: [BridgeMessage], _ cards: [String], hasOlder: Bool = false) throws -> [String] {
+            ChatCards.rows(messages, cards: try cards.map(session), hasOlder: hasOlder).map(\.id)
+        }
+        func snowflake(minute: Int, second: Int = 0) -> String {
+            let base = BridgeTimestamp.date("2027-01-01T00:00:00Z")!.timeIntervalSince1970
+            return "discord:41:\((UInt64(base * 1000) + UInt64(minute * 60 + second) * 1000 - 1_420_070_400_000) << 22)"
+        }
+        let one = snowflake(minute: 1), two = snowflake(minute: 10)
+        let talk = [message(one, "user", "q1", minute: 5), message(one, "assistant", "a1", minute: 5),
+                    message(two, "user", "q2", minute: 15), message(two, "assistant", "a2", minute: 15)]
+        let ids = talk.map(\.id)
+        try expect(try order(talk, [cardJSON("a", at: "2027-01-01T00:15:30Z", after: one)]) == [ids[0], ids[1], "card:a", ids[2], ids[3]], "a card follows the turn it names")
+        try expect(try order(talk, [cardJSON("a", at: "2027-01-01T00:12:00.123456Z")]) == [ids[0], ids[1], ids[2], "card:a", ids[3]], "a card posted during a turn sits between its question and answer")
+        try expect(try order(talk, [cardJSON("a", at: "2027-01-01T00:07:00Z")]) == [ids[0], ids[1], "card:a", ids[2], ids[3]], "a card posted between turns sits between them")
+        try expect(try order(talk, [cardJSON("b", at: "2027-01-01T00:21:00Z"), cardJSON("a", at: "2027-01-01T00:20:00Z")]) == ids + ["card:a", "card:b"], "later cards keep their order at the end")
+        let old = cardJSON("a", at: "2026-12-31T23:00:00Z")
+        try expect(try order(talk, [old], hasOlder: true) == ids, "a card older than the loaded messages waits for them")
+        try expect(try order(talk, [old]) == ["card:a"] + ids, "a card older than the whole conversation sits on top")
+        try expect(try order([], [old]) == ["card:a"], "a conversation can hold only a card")
+        let running = talk + [message(snowflake(minute: 20), "user", "q3", minute: 20)]
+        try expect(try order(running, [cardJSON("a", at: "2027-01-01T00:22:00Z")]) == running.map(\.id) + ["card:a"], "a card of a running turn sits at the end")
+        let first = "discord:41:\(18_000_000_000_000_000_000 as UInt64)", second = "discord:41:\(18_000_000_000_000_000_001 as UInt64)"
+        let made = [message(first, "user", "q1", minute: 5), message(first, "assistant", "a1", minute: 5),
+                    message(second, "user", "q2", minute: 15), message(second, "assistant", "a2", minute: 15)]
+        try expect(try order(made, [cardJSON("a", at: "2027-01-01T00:12:00Z")]) == [made[0].id, made[1].id, made[2].id, "card:a", made[3].id], "a made-up turn number starts after the turn before it")
+        let waiting = made + [message("local", "user", "q3", minute: 30)]
+        try expect(try order(waiting, [cardJSON("a", at: "2027-01-01T00:16:00Z")]) == made.map(\.id) + ["card:a", "local:user"], "a card stays above a question asked after it")
+        func question(_ messages: [BridgeMessage]) throws -> String? {
+            for case .card(_, let question) in ChatCards.rows(messages, cards: [try session(cardJSON("a", at: "2027-01-01T00:16:00Z", kind: "answer", after: two))], hasOlder: false) { return question }
+            return nil
+        }
+        try expect(try question(talk) == nil && question(Array(talk.prefix(2))) == "Which one?", "answer buttons carry their question only when its message is missing")
+    }
+
+    private static func cardInbox() async throws {
+        let server = CardServer(), inbox = CardInbox(post: server.post)
+        func stamp(_ index: Int) -> String { "2027-01-01T0\(9 - index / 60):\(String(format: "%02d", 59 - index % 60)):00.5Z" }
+        server.cards = (0..<130).map { ("c\($0)", cardJSON("c\($0)", at: stamp($0))) }
+        await inbox.refresh(back: nil)
+        try expect(inbox.sessions.count == 100 && server.queries.count == 5, "one page arrives in parts of 20")
+        server.queries = []
+        await inbox.refresh(back: nil)
+        try expect(server.queries.count == 1 && server.queries[0].known.count == 100, "a quiet refresh is one request")
+        await inbox.refresh(back: BridgeTimestamp.date("2027-01-01T07:55:00Z"))
+        try expect(inbox.sessions["c124"] != nil && server.queries.last?.after == "100", "older cards load when older messages need them")
+        server.queries = []
+        await inbox.refresh(back: BridgeTimestamp.date("2027-01-01T09:30:00Z"))
+        try expect(server.queries.count == 1, "older cards are not asked for when no message needs them")
+
+        let session = inbox.sessions["c3"]!
+        server.cards[3].json = cardJSON("c3", at: stamp(3), revision: 2, state: "answered")
+        await inbox.refresh(back: nil)
+        try expect(inbox.sessions["c3"] === session && session.phase == .answered, "a changed card updates in place")
+
+        let pressed = inbox.sessions["c0"]!
+        server.reply = .lost
+        await pressed.press(pressed.surface.components["root"]!)
+        try expect(pressed.phase == .failed && server.pressed.count == 1 && server.queries.last?.known["c0"] == nil, "a lost answer is checked on the server before another send")
+        server.cards[0].json = cardJSON("c0", at: stamp(0), revision: 2, state: "sending")
+        server.reply = .answered(200, Data(#"{"card":\#(server.cards[0].json)}"#.utf8))
+        await pressed.retry()
+        try expect(pressed.phase == .sending && server.pressed.count == 2 && server.pressed[0] == server.pressed[1], "the second send is byte for byte the first")
+        for (status, reason, phase, notice) in [
+            (503, "cards_not_open", AgentCardSession.Phase.live, AgentCardSession.Notice?.some(.off)),
+            (400, "invalid_request", .live, .invalid), (409, "card_changed", .failed, nil), (503, "cards_unavailable", .failed, nil)
+        ] {
+            let card = inbox.sessions[reason == "invalid_request" ? "c5" : "c\(6 + reason.count)"]!
+            server.reply = .answered(status, Data(#"{"error":"no","context":{"reason":"\#(reason)"}}"#.utf8))
+            await card.press(card.surface.components["root"]!)
+            try expect(card.phase == phase && card.notice == notice, "\(reason) is shown as it is")
+        }
+        server.cards = Array(server.cards.prefix(50).dropFirst(2))
+        await inbox.refresh(back: nil)
+        try expect(inbox.sessions["c1"] == nil && pressed.phase == .withdrawn, "a card gone from the server leaves unless it was being answered")
+    }
+
+    private static func cardPageEdges() async throws {
+        let server = CardServer(), inbox = CardInbox(post: server.post)
+        func stamp(_ index: Int) -> String {
+            switch index {
+            case 97...99: "2027-01-01T05:00:00.123457Z"
+            case 100...102: "2027-01-01T05:00:00.123456Z"
+            case 199...201: "2027-01-01T03:00:00Z"
+            default: "2027-01-01T0\(index < 97 ? 9 : index < 199 ? 4 : 2):\(String(format: "%02d", 59 - index % 100 / 2)):\(index % 2 == 0 ? 30 : 10)Z"
+            }
+        }
+        func name(_ index: Int) -> String { "p" + String(format: "%03d", index) }
+        server.cards = (0..<230).map { (name($0), cardJSON(name($0), at: stamp($0))) }
+        let oldest = BridgeTimestamp.date("2027-01-01T01:00:00Z")
+        server.reply = .lost
+        await inbox.refresh(back: oldest)
+        try expect(inbox.sessions.count == 230, "every card of three pages stays, got \(inbox.sessions.count)")
+        let edges = [97, 98, 99, 100, 101, 102, 198, 199, 200, 201].map { inbox.sessions[name($0)]! }
+        let failed = inbox.sessions["p099"]!, typed = inbox.sessions["p199"]!
+        typed.drafts["form"] = AgentCardDraft(inputs: ["note": "kept"])
+        await failed.press(failed.surface.components["root"]!)
+        try expect(failed.phase == .failed, "the last card of a page can be checked after a lost answer")
+        server.queries = []
+        await inbox.refresh(back: oldest)
+        try expect(server.queries.map { $0.known.count } == [100, 100, 30] && server.queries[1].known["p099"] == nil, "each page asks only about its own cards, got \(server.queries.map { $0.known.count })")
+        try expect(edges.allSatisfy { inbox.sessions[$0.id] === $0 } && failed.phase == .failed && typed.drafts["form"] != nil, "cards at page edges keep their state")
+
+        server.cards.insert(("newest", cardJSON("newest", at: "2027-01-01T09:59:59Z")), at: 0)
+        await failed.retry()
+        try expect(failed.phase == .failed, "a card pushed to the next page is still found")
+        await inbox.refresh(back: oldest)
+        try expect(inbox.sessions.count == 231 && edges.allSatisfy { inbox.sessions[$0.id] === $0 }, "a new card pushes others over page edges without losing them")
+        server.cards.removeAll { $0.id == "p100" }
+        await inbox.refresh(back: oldest)
+        try expect(inbox.sessions["p100"] == nil && inbox.sessions.count == 230, "a card gone from the edge of a page still leaves")
+    }
+
+    private static func cardsInChat(_ folder: URL) async throws {
+        let server = CardServer(), inbox = CardInbox(post: server.post), f = try await Fixture(folder, inbox: inbox)
+        await f.server.setMessages([message("t1", "user", "q", minute: 1), message("t1", "assistant", "a", minute: 2)], for: "alpha")
+        try await f.open()
+        server.cards = [("mine", cardJSON("mine", at: "2027-01-01T00:05:00Z")),
+                        ("thread", cardJSON("thread", at: "2027-01-01T00:04:00Z", channel: "42")),
+                        ("other", cardJSON("other", at: "2027-01-01T00:03:00Z", agent: "beta")),
+                        ("gone", cardJSON("gone", at: "2027-01-01T00:03:00Z", state: "withdrawn", kind: "answer"))]
+        try expect(f.model.rows(showsCards: true).count == 2 && server.queries.isEmpty, "nothing is asked until the chat follows cards")
+        f.model.scroll.isNearBottom = false
+        let follow = Task { await f.model.followCards(settle: .zero, busy: .milliseconds(5), idle: .milliseconds(5)) }
+        try await eventually("cards arrive") { server.queries.count > 1 }
+        try expect(f.model.rows(showsCards: true).map(\.id) == ["t1:user", "t1:assistant", "card:thread", "card:mine"], "only this agent's cards show, closed answer buttons do not")
+        try expect(f.model.rows(showsCards: false).count == 2 && !f.model.scroll.hasUnreadBelow, "cards stay hidden while the server has them off")
+        server.cards.insert(("new", cardJSON("new", at: "2027-01-01T00:06:00Z")), at: 0)
+        try await eventually("a new card is announced below") { f.model.scroll.hasUnreadBelow }
+        try expect(!f.model.cardWatch.hurried, "a quiet chat asks less often")
+        server.cards[0].json = cardJSON("new", at: "2027-01-01T00:06:00Z", revision: 2, state: "sending")
+        try await eventually("a card on its way speeds up checks") { f.model.cardWatch.hurried }
+        follow.cancel()
+        await follow.value
+        let asked = server.queries.count
+        try await Task.sleep(for: .milliseconds(30))
+        try expect(server.queries.count == asked, "leaving the chat stops asking")
+        try expect(f.model.rows(showsCards: true).filter { $0.matches("start mine") }.map(\.id) == ["card:mine"], "search finds card text")
+        await f.model.clearLocalState(clearStore: false)
+        try expect(inbox.sessions.isEmpty, "disconnecting clears cards")
     }
 
     private static func opening(_ folder: URL) async throws {

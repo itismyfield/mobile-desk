@@ -22,13 +22,7 @@ enum ChatDemoMode {
         isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-new-conversation")
     }
 
-    private struct CardTransport: AgentCardTransport {
-        func send(_ press: AgentCardPress) async throws {
-            try await Task.sleep(for: .milliseconds(600))
-        }
-    }
-
-    @MainActor static func makeCards() -> [String: AgentCardSession] {
+    static func makeCard() -> AgentCard? {
         let source = #"""
         {"version":"1.0","createSurface":{"surfaceId":"demo-card","catalogId":"https://openui.com/catalogs/channels","dataModel":{"next":["photo"]},"components":[
         {"id":"root","component":"Card","accentColor":2457056,"children":["title","status","more","pick","go"]},
@@ -39,9 +33,11 @@ enum ChatDemoMode {
         {"id":"go","component":"Button","variant":"primary","child":"label","action":{"event":{"name":"start"}}},
         {"id":"label","component":"Text","text":"고른 일부터 시작"}]}}
         """#
-        guard let envelope = try? JSONDecoder().decode(CardValue.self, from: Data(source.utf8)),
-              let surface = try? AgentCardSurface(envelope) else { return [:] }
-        return ["demo-chat-13": AgentCardSession(surface, transport: CardTransport())]
+        guard let surface = try? JSONDecoder().decode(CardValue.self, from: Data(source.utf8)) else { return nil }
+        return AgentCard(
+            id: "demo-card", agentID: "alpha", channelID: "ch-01-cc", parentChannelID: "ch-01-cc", kind: "card",
+            createdAt: Date.now.ISO8601Format(), afterTurnID: "demo-chat-turn-6", surface: surface, revision: 0, state: .open
+        )
     }
 
     static func makeSnapshot(now: Date = Date()) -> BridgeCacheSnapshot {

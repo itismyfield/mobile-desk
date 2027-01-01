@@ -40,26 +40,13 @@ extension BridgeClient {
         }
     }
 
-    static func searchMessages(
-        _ messages: [BridgeMessage], query: String, cardText: (BridgeMessage) -> String? = { _ in nil }
-    ) -> [BridgeMessage] {
+    static func text(_ text: String, contains query: String) -> Bool {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return messages }
-        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-        return messages.filter { message in
-            if message.text.range(of: trimmed, options: options) != nil {
-                return true
-            }
-            if cardText(message)?.range(of: trimmed, options: options) != nil {
-                return true
-            }
-            if let model = message.model, model.range(of: trimmed, options: options) != nil {
-                return true
-            }
-            return message.attachments.contains {
-                $0.filename.range(of: trimmed, options: options) != nil
-            }
-        }
+        return trimmed.isEmpty || text.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    }
+
+    static func message(_ message: BridgeMessage, contains query: String) -> Bool {
+        ([message.text, message.model ?? ""] + message.attachments.map(\.filename)).contains { text($0, contains: query) }
     }
 
     func cachedSnapshot() async -> BridgeCacheSnapshot {

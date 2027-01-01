@@ -14,16 +14,10 @@ enum GalleryMode {
     }
 }
 
-@MainActor private final class SampleTransport: AgentCardTransport {
-    var fail = GalleryMode.current == "failed" || CommandLine.arguments.contains("-fail-once")
-    func send(_ press: AgentCardPress) async throws {
-        if fail { fail = false; throw CardError.invalid }
-    }
-}
-
 private struct Gallery: View {
     @Environment(\.horizontalSizeClass) private var width
-    @State private var sessions = samples()
+    @State private var samples = makeSamples()
+    private var sessions: [AgentCardSession] { samples.map(\.session) }
     private static let preview = UIGraphicsImageRenderer(size: CGSize(width: 460, height: 180)).pngData { context in
         UIColor.systemIndigo.setFill()
         context.fill(CGRect(x: 0, y: 0, width: 460, height: 180))
@@ -56,7 +50,7 @@ private struct Gallery: View {
         }
     }
 
-    private static func samples() -> [AgentCardSession] {
+    private static func makeSamples() -> [(session: AgentCardSession, transport: AgentCardSample)] {
         let examples = [
             #"""
             {"id":"root","component":"Card","accentColor":2457056,"children":["title","status","more"]},
@@ -109,31 +103,48 @@ private struct Gallery: View {
         ]
         let start = UserDefaults.standard.integer(forKey: "start-card")
         let mode = GalleryMode.current
-        let index = ["sending": 3, "sent": 3, "expired": 3, "failed": 3, "sheet": 4, "required": 4,
-                     "expanded": 0, "value": 1, "table": 1, "bar": 1, "stackedBar": 1, "pie": 1, "unknown": 7]
+        let index = ["sending": 3, "sent": 3, "expired": 3, "failed": 3, "discord": 3, "unknown-result": 3, "withdrawn": 3, "changed": 3, "sheet": 4, "required": 4,
+                     "expanded": 0, "value": 1, "table": 1, "bar": 1, "stackedBar": 1, "pie": 1, "area": 1, "scatter": 1, "unknown": 7]
         return examples.enumerated().dropFirst(index[mode] ?? start).prefix(index[mode] == nil ? examples.count : 1).map { i, raw in
             var nodes = raw
             if mode == "sheet" {
                 nodes = nodes.replacingOccurrences(of: "\"type\":\"select\"", with: #""type":"select","value":"beach""#)
                     .replacingOccurrences(of: "\"multiline\":true", with: #""multiline":true,"value":"표지에 날짜를 넣어 주세요.""#)
             }
-            if ["bar", "stackedBar", "pie"].contains(mode) {
+            if ["bar", "stackedBar", "pie", "area", "scatter"].contains(mode) {
                 nodes = nodes.replacingOccurrences(of: "line", with: mode)
                 if mode == "stackedBar" {
                     nodes = nodes.replacingOccurrences(of: "하루 처리량", with: "원본").replacingOccurrences(of: "96]}]", with: #"96]},{"name":"편집본","values":[10,15,8,12,21,14,18]}]"#)
                 }
             }
+            if let image = UserDefaults.standard.string(forKey: "card-image") {
+                nodes = nodes.replacingOccurrences(of: "attachment://cover.png", with: image)
+            }
             let source = #"{"version":"1.0","createSurface":{"surfaceId":"sample-\#(i)","catalogId":"https://openui.com/catalogs/channels","dataModel":{"selected":["raw"]},"components":[\#(nodes)]}}"#
             let envelope = try! JSONDecoder().decode(CardValue.self, from: Data(source.utf8))
-            let phase: AgentCardSession.Phase = switch mode {
+            let state: AgentCard.State = switch mode {
             case "sending": .sending
-            case "sent": .closed("원본")
+            case "sent", "discord": .answered
+            case "unknown-result": .unknown
+            case "withdrawn": .withdrawn
             case "expired": .expired
-            default: .live
+            default: .open
             }
-            let session = AgentCardSession(try! AgentCardSurface(envelope), transport: SampleTransport(), phase: phase)
+            var card = AgentCard(id: "sample-\(i)", agentID: "alpha", channelID: "1", parentChannelID: mode == "changed" ? "2" : "1",
+                                 kind: "card", createdAt: "", surface: envelope, revision: 0, state: state)
+            if ["sent", "discord"].contains(mode) {
+                card.answeredBy = mode == "sent" ? "app" : "discord"
+                card.answer = "원본"
+            }
+            let transport = AgentCardSample(card, fails: mode == "failed" || CommandLine.arguments.contains("-fail-once"))
+            let session = try! AgentCardSession(card, transport: transport)
             if mode == "failed", let send = session.surface.components["go"] { Task { await session.press(send) } }
-            return session
+            if mode == "changed" {
+                session.writing = true
+                card.revision = 1
+                session.update(card)
+            }
+            return (session, transport)
         }
     }
 }

@@ -174,12 +174,15 @@ struct CrateDeviceIdentity: Sendable {
         case claim(UUID)
         case device
         case revoke
+        case cards(Data)
+        case press(card: String, body: Data)
     }
 
     func request(_ endpoint: Endpoint, timestamp: Int64, jti: UUID = UUID()) throws -> URLRequest {
         let method: String
         let path: String
         var body = Data()
+        var limit = 16 * 1024
         switch endpoint {
         case .pair(let name, let proof, let oldKey):
             let registration = try pairingBody(name: name, proof: proof, oldKey: oldKey, now: timestamp)
@@ -197,9 +200,19 @@ struct CrateDeviceIdentity: Sendable {
         case .revoke:
             method = "DELETE"
             path = "/device"
+        case .cards(let query):
+            method = "POST"
+            path = "/cards/sync"
+            body = query
+        case .press(let card, let answer):
+            guard card.range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) != nil else { throw BridgeError.invalidInput }
+            method = "POST"
+            path = "/cards/\(card)/press"
+            body = answer
+            limit = .max
         }
         let htu = origin + "/api/mobile/v2" + path
-        guard let url = URL(string: htu), body.count <= 16 * 1024 else { throw BridgeError.invalidInput }
+        guard let url = URL(string: htu), body.count <= limit else { throw BridgeError.invalidInput }
         let payload = #"{"htm":"\#(method)","htu":"\#(htu)","iat":\#(timestamp),"jti":"\#(jti.uuidString.lowercased())","body_sha256":"\#(Self.digest(body))"}"#
         let input = BridgeDPoP.header(key.publicKey, type: "dpop+jwt") + "." + BridgeDPoP.base64URL(Data(payload.utf8))
         let signature = try key.signature(for: Data(input.utf8))
@@ -421,6 +434,44 @@ final class CrateDeviceSession {
         state = .requesting(name, retryAt: nil)
     }
 
+    enum Delivery: Sendable { case answered(Int, Data), unsent, lost }
+
+    func send(_ endpoint: CrateDeviceIdentity.Endpoint) async -> Delivery {
+        var retried = Set<String>()
+        while true {
+            guard case .paired = state, await isVPNConnected(),
+                  let identity = try? CrateDeviceIdentity(origin: origin, keyStore: keys),
+                  let request = try? signed(identity, { _ in endpoint }).request else { return .unsent }
+            guard let (data, response) = try? await transport(request),
+                  let status = (response as? HTTPURLResponse)?.statusCode else { return .lost }
+            guard status == 401 else { return .answered(status, data) }
+            let context = try? JSONDecoder().decode(ErrorReply.self, from: data).context
+            guard !resign(after: context, retried: &retried) else { continue }
+            if ["device_revoked", "device_expired", "device_unknown"].contains(context?.reason) { retry() }
+            return .answered(status, data)
+        }
+    }
+
+    private func signed(
+        _ identity: CrateDeviceIdentity, _ endpoint: (Int64) throws -> CrateDeviceIdentity.Endpoint
+    ) throws -> (route: CrateDeviceIdentity.Endpoint, request: URLRequest) {
+        let (timestamp, overflow) = now().addingReportingOverflow(offset)
+        guard !overflow else { throw BridgeError.invalidResponse }
+        let route = try endpoint(timestamp)
+        return (route, try identity.request(route, timestamp: timestamp))
+    }
+
+    private func resign(after context: ErrorReply.Context?, retried: inout Set<String>) -> Bool {
+        switch context?.reason {
+        case "clock_skew":
+            guard let server = context?.server_time, server >= 0, retried.insert("clock_skew").inserted else { return false }
+            offset = server - now()
+            return true
+        case "proof_reused": return retried.insert("proof_reused").inserted
+        default: return false
+        }
+    }
+
     private func exchange(_ identity: CrateDeviceIdentity, revision current: Int, interrupted: Bool) async throws {
         var lostClaim = interrupted
         var retried = Set<String>()
@@ -434,10 +485,7 @@ final class CrateDeviceSession {
             }
             try Task.checkCancellation()
             guard current == revision else { throw CancellationError() }
-            let (timestamp, overflow) = now().addingReportingOverflow(offset)
-            guard !overflow else { throw BridgeError.invalidResponse }
-            let route = try endpoint(identity: identity, timestamp: timestamp)
-            let request = try identity.request(route, timestamp: timestamp)
+            let (route, request) = try signed(identity) { try endpoint(identity: identity, timestamp: $0) }
             let data: Data
             let response: URLResponse
             do {
@@ -491,12 +539,8 @@ final class CrateDeviceSession {
                 }
                 notice = "crateRetrying"
                 try await wait(2)
-            case (401, "clock_skew"):
-                guard let server = context?.server_time, server >= 0,
-                      retried.insert(reason).inserted else { throw BridgeError.unauthorized }
-                offset = server - now()
-            case (401, "proof_reused"):
-                guard retried.insert(reason).inserted else { throw BridgeError.unauthorized }
+            case (401, "clock_skew"), (401, "proof_reused"):
+                guard resign(after: context, retried: &retried) else { throw BridgeError.unauthorized }
             case (400, "invalid_link_proof"):
                 guard case .pair = route, retried.insert(reason).inserted else { throw BridgeError.invalidInput }
             case (429, "pairing_rate_limited"):

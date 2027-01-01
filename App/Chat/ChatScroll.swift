@@ -58,7 +58,7 @@ final class ChatScroll {
         }
         guard viewportHeight > 0 else { return }
         let targetY = viewportHeight * 0.5
-        visibleAnchorMessageID = visibleMessageMidY.min { lhs, rhs in
+        visibleAnchorMessageID = visibleMessageMidY.filter { !$0.key.hasPrefix(ChatRow.cardPrefix) }.min { lhs, rhs in
             let dl = abs(lhs.value - targetY)
             let dr = abs(rhs.value - targetY)
             return dl == dr ? lhs.key < rhs.key : dl < dr

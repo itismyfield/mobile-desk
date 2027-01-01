@@ -60,7 +60,7 @@ targets:
     platform: iOS
     sources:
       - path: App
-        includes: ["AgentCard*.swift", "AppMotion.swift", "AppHaptics.swift", "*.lproj/Localizable.strings"]
+        includes: ["AgentCard*.swift", "AppMotion.swift", "AppHaptics.swift", "TouchTargetButtonStyle.swift", "*.lproj/Localizable.strings"]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.example.MobileDesk.CardGallery

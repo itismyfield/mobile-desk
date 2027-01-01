@@ -108,7 +108,10 @@ struct AgentCardForm: View {
                 }
             }
             .navigationTitle(session.surface.resolve(node["title"]).text).navigationBarTitleDisplayMode(.inline)
+            .onAppear { session.writing = true }
+            .onDisappear { session.writing = false }
             .onChange(of: session.phase) { _, phase in if phase != .live { dismiss() } }
+            .onChange(of: session.card.revision) { dismiss() }
             .onChange(of: draft) { _, draft in session.drafts[node.id] = draft }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("cancel") { dismiss() } }

@@ -217,6 +217,33 @@ struct CrateDeviceCheck {
         #"{"error":"device_revoked","code":"device_expired","context":{"reason":"\#(reason)","server_time":1800000100}}"#
     }
 
+    private static func checkCards(_ app: CrateDeviceSession, server: Server, key: P256.Signing.PublicKey) async throws {
+        let first = server.requests.count
+        let large = Data(#"{"values":"\#(String(repeating: "x", count: 20_000))"}"#.utf8)
+        server.replies = [.init(401, failure("clock_skew")), .init(401, failure("proof_reused")), .init(200, "{}"),
+                          .init(409, failure("card_changed")), .init(0, "")]
+        guard case .answered(200, _) = await app.send(.cards(Data("{}".utf8))) else { preconditionFailure("card list") }
+        guard case .answered(409, _) = await app.send(.press(card: "a1-2", body: large)) else { preconditionFailure("card answer") }
+        guard case .lost = await app.send(.press(card: "a1-2", body: large)) else { preconditionFailure("lost answer") }
+        let requests = server.requests[first...]
+        check(requests.map { $0.url!.path } == Array(repeating: "/api/mobile/v2/cards/sync", count: 3)
+              + Array(repeating: "/api/mobile/v2/cards/a1-2/press", count: 2), "one retry per reason, none after a lost answer")
+        var seen = Set<UUID>()
+        for request in requests {
+            let payload = try claims(token(request))
+            check(validSignature(token(request), key: key) && request.httpMethod == "POST" && payload.htm == "POST", "card signature")
+            check(payload.htu == request.url?.absoluteString && seen.insert(payload.jti).inserted, "card address and fresh jti")
+            check(payload.body_sha256 == CrateDeviceIdentity.digest(request.httpBody!), "card body")
+        }
+        guard case .unsent = await app.send(.press(card: "a/../b?c", body: large)),
+              case .unsent = await app.send(.press(card: "a b", body: large)) else { preconditionFailure("card id") }
+        check(server.requests.count == first + 5, "an unsafe card id is not sent")
+        let revision = app.revision
+        server.replies = [.init(401, failure("device_revoked"))]
+        guard case .answered(401, _) = await app.send(.cards(Data("{}".utf8))) else { preconditionFailure("revoked") }
+        check(app.revision == revision + 1, "a revoked device is looked up again")
+    }
+
     private static func checkSession(new: P256.Signing.PrivateKey, old: P256.Signing.PrivateKey) async throws {
         let suite = UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -294,6 +321,7 @@ struct CrateDeviceCheck {
         server.onWait = { check(restored.state == app.state, "503 preserves pairing") }
         await restored.run()
         check(restored.cards, "server enabled cards")
+        try await checkCards(restored, server: server, key: new.publicKey)
         server.replies = [.init(0, ""), .init(503, "{}"), .init(200, "{}")]
         server.onWait = {
             check(restored.state == .revoking, "pending delete")
@@ -474,12 +502,16 @@ struct CrateDeviceCheck {
                 return (Data(bodyText.utf8), resp)
             }
         )
+        guard case .unsent = await resumedVPN.send(.cards(Data())) else { preconditionFailure("unpaired card request") }
+        check(pairBox.calls() == 0, "no card request before the device is connected")
         await resumedVPN.run()
         check(pairBox.calls() == 2, "pairing proceeds once VPN connects")
         guard case .paired = resumedVPN.state else { preconditionFailure("paired after VPN connects") }
         check(resumedVPN.notice == nil, "VPN notice cleared after success")
 
         pairBox.setConnected(false)
+        guard case .unsent = await resumedVPN.send(.cards(Data())) else { preconditionFailure("card request without VPN") }
+        check(pairBox.calls() == 2, "no card request while VPN disconnected")
         resumedVPN.revoke()
         await resumedVPN.run()
         check(pairBox.calls() == 2, "revoke DELETE blocked while VPN disconnected")
