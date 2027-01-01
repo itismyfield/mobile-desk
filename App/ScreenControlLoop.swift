@@ -4,6 +4,8 @@ import CryptoKit
 struct ScreenControlStepLog: Sendable {
     let step: Int
     let captureMs: Int
+    let settled: Bool
+    let knowsFrontApp: Bool
     let firstMs: Int?
     let fullMs: Int?
     let dispatchMs: Int
@@ -11,7 +13,7 @@ struct ScreenControlStepLog: Sendable {
 
     var line: String {
         func text(_ milliseconds: Int?) -> String { milliseconds.map { "\($0)ms" } ?? "-" }
-        return "T\(step) cap=\(captureMs)ms first=\(text(firstMs)) full=\(text(fullMs)) disp=\(dispatchMs)ms \(summary)"
+        return "T\(step) cap=\(captureMs)ms \(settled ? "still" : "moving") front=\(knowsFrontApp ? "pid" : "app") first=\(text(firstMs)) full=\(text(fullMs)) disp=\(dispatchMs)ms \(summary)"
     }
 }
 
@@ -34,7 +36,8 @@ private extension Duration {
 
 actor ScreenControlCallLoop {
     struct Hooks: Sendable {
-        let capture: @Sendable (ContinuousClock.Instant?) async throws -> ScreenControlFrame
+        let capture: @Sendable (LastAction?) async throws -> ScreenControlFrame
+        let look: @Sendable () async -> ScreenLook
         let dispatch: @Sendable (ControlStep) async throws -> Bool
         let speak: @Sendable (String) async -> Void
         let goal: @Sendable (String) async -> Void
@@ -46,7 +49,8 @@ actor ScreenControlCallLoop {
         let onFail: (@Sendable (String) async -> Void)?
 
         init(
-            capture: @escaping @Sendable (ContinuousClock.Instant?) async throws -> ScreenControlFrame,
+            capture: @escaping @Sendable (LastAction?) async throws -> ScreenControlFrame,
+            look: @escaping @Sendable () async -> ScreenLook,
             dispatch: @escaping @Sendable (ControlStep) async throws -> Bool,
             speak: @escaping @Sendable (String) async -> Void,
             goal: @escaping @Sendable (String) async -> Void,
@@ -58,6 +62,7 @@ actor ScreenControlCallLoop {
             onFail: (@Sendable (String) async -> Void)? = nil
         ) {
             self.capture = capture
+            self.look = look
             self.dispatch = dispatch
             self.speak = speak
             self.goal = goal
@@ -73,7 +78,7 @@ actor ScreenControlCallLoop {
     private let model: any ScreenControlModelClient
     private let instructions: String
     private var lateMemories: [String] = []
-    private var lastActionCompletion: ContinuousClock.Instant?
+    private var lastAction: LastAction?
     private let hooks: Hooks
     private var active: Task<Void, Error>?
     private var closed = false
@@ -125,7 +130,8 @@ actor ScreenControlCallLoop {
         var dispatched = Duration.zero
 
         func log(_ summary: String? = nil) -> ScreenControlStepLog {
-            .init(step: index, captureMs: captureMs, firstMs: first.map { ($0 - start).milliseconds },
+            .init(step: index, captureMs: captureMs, settled: frame.settled, knowsFrontApp: frame.look.front.pid != nil,
+                  firstMs: first.map { ($0 - start).milliseconds },
                   fullMs: full.map { ($0 - start).milliseconds }, dispatchMs: dispatched.milliseconds,
                   summary: summary ?? commands.map(\.summary).joined(separator: ","))
         }
@@ -243,9 +249,9 @@ actor ScreenControlCallLoop {
             try Task.checkCancellation()
             turnIndex += 1
             let captureStart = ContinuousClock.now
-            let frame = try await hooks.capture(lastActionCompletion)
+            let frame = try await hooks.capture(lastAction)
             try Task.checkCancellation()
-            lastActionCompletion = nil
+            lastAction = nil
             let digest = SHA256.hash(data: frame.bytes)
             var turn = Turn(index: turnIndex, frame: frame, captureMs: (ContinuousClock.now - captureStart).milliseconds,
                             repeated: digest == lastDigest && repeats == 2 ? lastCommands : nil, completed: completed)
@@ -325,9 +331,20 @@ actor ScreenControlCallLoop {
             case .act(let step):
                 do {
                     let mapped = try turn.frame.normalized(step)
+                    let before = step.isWait ? lastAction?.before : await hooks.look()
+                    try Task.checkCancellation()
+                    if step.usesCoordinates, let before, !before.front.isSame(as: turn.frame.look.front) {
+                        turn.failure = "\(step.screenControlSummary) was not sent because another app came to the front. Later commands were skipped."
+                        lastAction = .init(before: turn.frame.look, opensApp: true, completed: .now)
+                        return .next
+                    }
                     updateWork(id, completed: turn.completed, dispatching: step)
                     if turn.first == nil { turn.first = .now }
-                    defer { lastActionCompletion = .now }
+                    defer {
+                        if !step.isWait || lastAction == nil {
+                            lastAction = .init(before: before, opensApp: step.opensApp, completed: .now)
+                        }
+                    }
                     guard try await hooks.dispatch(mapped) else { throw ScreenControlError.actionFailed }
                 } catch let error where !(error is CancellationError) {
                     turn.failure = "\(step.screenControlSummary) failed (\(error)) and may have partly run. Later commands were skipped."

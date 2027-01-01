@@ -421,6 +421,8 @@ impl Session {
                 reopened: false,
             }),
             keyboard: None,
+            screen_text: None,
+            front_app_failures: 0,
             test: Some(test),
         }
     }
@@ -437,6 +439,7 @@ pub(crate) struct DeviceState {
     pub pending: bool,
     pub writes: std::collections::VecDeque<Result<Delivery>>,
     pub reports: Vec<u64>,
+    pub screen_text: std::collections::VecDeque<tokio::io::DuplexStream>,
 }
 
 #[derive(Clone)]
@@ -446,6 +449,14 @@ pub(super) struct TestDevice {
 }
 
 impl TestDevice {
+    pub(super) fn socket(&self, name: &str) -> Option<Wire> {
+        if name != screen_text::SERVICE {
+            return None;
+        }
+        let wire = self.state.lock().unwrap().screen_text.pop_front()?;
+        Some(Box::new(wire))
+    }
+
     pub(super) fn display(&self) -> Result<DisplayInfo> {
         if let Some(value) = &self.state.lock().unwrap().display {
             return display(value);

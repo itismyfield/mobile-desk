@@ -362,12 +362,17 @@ extension CallRuntime {
         let onTurn: (@Sendable (ScreenControlStepLog) async -> Void)? = nil
         let onFinish: (@Sendable (String, Int, Int) async -> Void)? = nil
         #endif
-        let hooks = ScreenControlCallLoop.Hooks(capture: { @MainActor [weak self] completion in
+        let hooks = ScreenControlCallLoop.Hooks(capture: { @MainActor [weak self] action in
             guard let self, self.connectionID == id, self.canControl, self.isScreenSharing,
                   let session = self.screenShareSession else { throw ScreenShareError.captureFailed }
-            let frame = try await session.snapshot(after: completion)
+            let shot = try await session.snapshot(after: action) { await self.frontApp() }
             guard self.connectionID == id, self.canControl, self.screenShareSession === session else { throw CancellationError() }
-            return ScreenControlFrame(format: .jpeg, bytes: frame.bytes, layout: frame.info.layout)
+            return ScreenControlFrame(format: .jpeg, bytes: shot.bytes, layout: shot.info.layout,
+                                      look: shot.look, settled: shot.settled)
+        }, look: { @MainActor [weak self] in
+            guard let self else { return .init(front: .init(pid: nil, isMobileDesk: false), picture: nil) }
+            guard let session = self.screenShareSession else { return .init(front: await self.frontApp(), picture: nil) }
+            return await session.look { await self.frontApp() }
         }, dispatch: { @MainActor [weak self] step in
             guard let self, self.connectionID == id, self.isScreenSharing, !Task.isCancelled else { return false }
             if case .completed = await self.execute(step) { return true }
@@ -399,6 +404,11 @@ extension CallRuntime {
         #if MOBILE_DESK_LOCAL_TUNNEL_TEST
         scheduleAutoPromptIfNeeded(connectionID: id)
         #endif
+    }
+
+    private func frontApp() async -> FrontApp {
+        let pid = await liveDriver?.frontAppPID()
+        return .init(pid: pid, isMobileDesk: coordinator.isForeground)
     }
 
     func connectPCAgentBridge(request: CallStartRequest, connectionID: Int) async throws {

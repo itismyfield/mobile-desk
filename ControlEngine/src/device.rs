@@ -4,6 +4,7 @@ use crate::{
     input::{self, Driver, Event, Execution, Panel, Run, Step},
     proxy::ProxyTunnelInfo,
     route::CheckedStream,
+    screen_text,
 };
 use idevice::{
     ReadWrite, RsdService,
@@ -29,8 +30,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
+    time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::time::timeout;
 use uuid::Uuid;
 
 type Wire = Box<dyn ReadWrite>;
@@ -41,6 +44,9 @@ const PASTEBOARD: &str = "com.apple.coredevice.pasteboardservice";
 const DVT: &str = "com.apple.instruments.dtservicehub";
 const GET_DISPLAY: &str = "com.apple.coredevice.feature.getdisplayinfo";
 const LAUNCH: &str = "com.apple.coredevice.feature.launchapplication";
+const FRONT_APP_LIMIT: Duration = Duration::from_millis(300);
+const FRONT_APP_OPEN_LIMIT: Duration = Duration::from_secs(1);
+const FRONT_APP_ATTEMPTS: u8 = 3;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -57,6 +63,7 @@ pub(crate) enum Query {
     InstalledApps,
     Processes,
     AppState,
+    FrontApp,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +135,8 @@ pub(crate) struct Session {
     host_uuid: Uuid,
     touch: Option<PreparedTouch>,
     keyboard: Option<PreparedKeyboard>,
+    screen_text: Option<screen_text::Session<Wire>>,
+    front_app_failures: u8,
     #[cfg(test)]
     test: Option<tests::TestDevice>,
 }
@@ -218,6 +227,8 @@ impl Session {
             host_uuid,
             touch: None,
             keyboard: None,
+            screen_text: None,
+            front_app_failures: 0,
             #[cfg(test)]
             test: None,
         })
@@ -274,6 +285,10 @@ impl Session {
 
     async fn socket(&mut self, name: &str) -> Result<Wire> {
         self.deadline.check(&self.revoked)?;
+        #[cfg(test)]
+        if let Some(wire) = self.test.as_ref().and_then(|test| test.socket(name)) {
+            return Ok(wire);
+        }
         let port = self.port(name)?;
         Ok(self.adapter.connect_to_service_port(port).await?)
     }
@@ -353,6 +368,45 @@ impl Session {
         Ok(client.list_processes().await?)
     }
 
+    async fn front_app(&mut self) -> Option<i64> {
+        if self.front_app_failures >= FRONT_APP_ATTEMPTS {
+            return None;
+        }
+        let limit = match self.screen_text {
+            Some(_) => FRONT_APP_LIMIT,
+            None => FRONT_APP_OPEN_LIMIT,
+        };
+        let answer = timeout(limit, async {
+            let mut session = match self.screen_text.take() {
+                Some(session) => session,
+                None => {
+                    let wire = self.socket(screen_text::SERVICE).await?;
+                    screen_text::Session::open(wire).await?
+                }
+            };
+            let pid = session.front_app().await?;
+            self.screen_text = Some(session);
+            Result::Ok(pid)
+        })
+        .await;
+        match answer {
+            Ok(Ok(pid)) => {
+                self.front_app_failures = 0;
+                Some(pid)
+            }
+            _ => {
+                self.front_app_failures += 1;
+                None
+            }
+        }
+    }
+
+    pub async fn close_screen_text(&mut self) {
+        if let Some(session) = self.screen_text.take() {
+            let _ = timeout(FRONT_APP_LIMIT, session.close()).await;
+        }
+    }
+
     pub async fn observe(&mut self, query: Query) -> Result<Secret> {
         let result = match query {
             Query::Display => {
@@ -367,6 +421,7 @@ impl Session {
                 let list = self.processes().await?;
                 json!(list.iter().map(|process|json!({"pid":process.pid,"executable":process.executable_url.as_ref().map(|p|&p.relative)})).collect::<Vec<_>>())
             }
+            Query::FrontApp => json!({"pid": self.front_app().await}),
             Query::AppState => {
                 let mut dvt = RemoteServerClient::new(self.socket(DVT).await?);
                 let mut sub = NotificationsClient::new(&mut dvt).await?;

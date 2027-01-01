@@ -212,10 +212,103 @@ struct ScreenOutputWatchdog {
     }
 }
 
+enum ScreenSettle {
+    static let interval: Duration = .milliseconds(200)
+    static let limit: Duration = .seconds(1)
+    static let switchLimit: Duration = .milliseconds(2500)
+    static let cellDifference = 8
+    static let movingCells = 5
+    static let switchedPercent = 10
+}
+
+struct ScreenPicture: Sendable, Equatable {
+    static let cellSize = 32
+    private static let sampleStep = 4
+    let cells: [UInt8]
+
+    init(cells: [UInt8]) { self.cells = cells }
+
+    init?(bgra base: UnsafeRawPointer, width: Int, height: Int, bytesPerRow: Int) {
+        guard width > 0, height > 0, bytesPerRow >= width * 4 else { return nil }
+        let pixels = base.assumingMemoryBound(to: UInt8.self)
+        var cells: [UInt8] = []
+        for top in stride(from: 0, to: height, by: Self.cellSize) {
+            for left in stride(from: 0, to: width, by: Self.cellSize) {
+                var sum = 0
+                var count = 0
+                for y in stride(from: top, to: min(top + Self.cellSize, height), by: Self.sampleStep) {
+                    for x in stride(from: left, to: min(left + Self.cellSize, width), by: Self.sampleStep) {
+                        let pixel = pixels + y * bytesPerRow + x * 4
+                        sum += (Int(pixel[0]) + 2 * Int(pixel[1]) + Int(pixel[2])) / 4
+                        count += 1
+                    }
+                }
+                cells.append(UInt8(sum / count))
+            }
+        }
+        self.cells = cells
+    }
+
+    var isAllBlack: Bool { cells.allSatisfy { $0 == 0 } }
+
+    func changedCells(from other: Self) -> Int {
+        guard cells.count == other.cells.count else { return max(cells.count, other.cells.count) }
+        return zip(cells, other.cells).count { abs(Int($0) - Int($1)) > ScreenSettle.cellDifference }
+    }
+}
+
+struct FrontApp: Sendable, Equatable {
+    let pid: Int?
+    let isMobileDesk: Bool
+
+    func isSame(as other: Self) -> Bool {
+        if let pid, let otherPID = other.pid { return pid == otherPID }
+        return isMobileDesk == other.isMobileDesk
+    }
+}
+
+struct ScreenLook: Sendable, Equatable {
+    let front: FrontApp
+    let picture: ScreenPicture?
+
+    func isStill(since last: Self) -> Bool {
+        guard let picture, let old = last.picture else { return false }
+        return front.isSame(as: last.front) && picture.changedCells(from: old) < ScreenSettle.movingCells
+    }
+}
+
+struct LastAction: Sendable {
+    let before: ScreenLook?
+    let opensApp: Bool
+    let completed: ContinuousClock.Instant
+
+    var limit: Duration { opensApp ? ScreenSettle.switchLimit : ScreenSettle.limit }
+
+    func switchesApp(to look: ScreenLook) -> Bool {
+        opensApp || before.map { !$0.front.isSame(as: look.front) } == true
+    }
+
+    func tookEffect(in look: ScreenLook) -> Bool {
+        guard let before, let old = before.picture, let picture = look.picture else { return true }
+        let changed = picture.changedCells(from: old)
+        guard switchesApp(to: look) else { return changed >= ScreenSettle.movingCells }
+        return changed * 100 >= picture.cells.count * ScreenSettle.switchedPercent
+            && !(before.front.isMobileDesk && look.front.isSame(as: before.front))
+    }
+}
+
+struct ScreenSnapshot: Sendable {
+    let bytes: Data
+    let info: ScreenFrameInfo
+    let look: ScreenLook
+    let settled: Bool
+}
+
 @MainActor
 protocol ScreenShareSession: AnyObject {
     var layout: ScreenVideoLayout? { get }
     var currentFrameInfo: ScreenFrameInfo? { get }
+    var currentPicture: ScreenPicture? { get }
     func currentJPEG() -> Data?
     func discardFrames()
     func resendCurrentFrame()
@@ -224,20 +317,39 @@ protocol ScreenShareSession: AnyObject {
 
 extension ScreenShareSession {
     var currentFrameInfo: ScreenFrameInfo? { nil }
+    var currentPicture: ScreenPicture? { nil }
     func currentJPEG() -> Data? { nil }
 
-    func snapshot(after completion: ContinuousClock.Instant?, timeout: Duration = .seconds(1)) async throws
-        -> (bytes: Data, info: ScreenFrameInfo) {
-        let deadline = ContinuousClock.now + timeout
+    func look(frontApp: @MainActor () async -> FrontApp) async -> ScreenLook {
+        let front = await frontApp()
+        return .init(front: front, picture: currentPicture)
+    }
+
+    func snapshot(
+        after action: LastAction?,
+        frontApp: @MainActor () async -> FrontApp,
+        now: @MainActor () -> ContinuousClock.Instant = { .now },
+        sleep: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0, clock: .continuous) }
+    ) async throws -> ScreenSnapshot {
+        func encode(_ look: ScreenLook, settled: Bool) throws -> ScreenSnapshot {
+            guard let info = currentFrameInfo, let bytes = currentJPEG() else { throw ScreenShareError.captureFailed }
+            return .init(bytes: bytes, info: info, look: look, settled: settled)
+        }
+        let start = now()
+        var last: ScreenLook?
         while true {
             try Task.checkCancellation()
-            let info = currentFrameInfo
-            if let completion, ContinuousClock.now < deadline, (info?.capturedAt ?? completion) <= completion {
-                try await Task.sleep(until: min(deadline, .now + .milliseconds(25)), clock: .continuous)
-                continue
-            }
-            guard let info, let bytes = currentJPEG() else { throw ScreenShareError.captureFailed }
-            return (bytes, info)
+            let look = await look(frontApp: frontApp)
+            guard let action else { return try encode(look, settled: true) }
+            let time = now()
+            let still = last.map(look.isStill) == true
+            let switches = action.switchesApp(to: look)
+            let waited = (action.opensApp || !switches) && time - action.completed >= action.limit
+            if still, waited || action.tookEffect(in: look) { return try encode(look, settled: true) }
+            let deadline = start + (switches ? ScreenSettle.switchLimit : ScreenSettle.limit)
+            guard time < deadline else { return try encode(look, settled: still) }
+            last = look
+            try await sleep(ScreenSettle.interval)
         }
     }
     func resendCurrentFrame() {}
@@ -400,6 +512,16 @@ extension ScreenShareCapture {
 import CoreImage
 import UIKit
 
+private extension ScreenPicture {
+    init?(_ buffer: CVPixelBuffer) {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        self.init(bgra: base, width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer),
+                  bytesPerRow: CVPixelBufferGetBytesPerRow(buffer))
+    }
+}
+
 @available(iOS 27.0, *)
 @MainActor
 private final class ScreenKitSession: NSObject, ScreenShareSession, SCContentSharingPickerObserver,
@@ -430,6 +552,7 @@ private final class ScreenKitSession: NSObject, ScreenShareSession, SCContentSha
     private var firstLayout: ScreenVideoLayout?
     var currentFrameInfo: ScreenFrameInfo? { frames.lastFrame?.info }
     var layout: ScreenVideoLayout? { currentFrameInfo?.layout }
+    var currentPicture: ScreenPicture? { frames.lastFrame.flatMap { ScreenPicture($0.pixels) } }
     private var receivedMicrophone = false
     private var screenSamples = 0
     private var micSamples = 0
@@ -793,7 +916,7 @@ private final class ScreenKitSession: NSObject, ScreenShareSession, SCContentSha
         let renderStart = ContinuousClock.now
         context.render(composited, to: destination)
         let renderMs = max(0, Int(renderStart.duration(to: .now) / .milliseconds(1)))
-        let allBlack = Self.sampleAllBlack(destination, contentRect: rect)
+        let allBlack = ScreenPicture(destination)?.isAllBlack ?? true
         return Frame(pixels: destination, info: .init(layout: current, capturedAt: capturedAt,
                                                       renderMilliseconds: renderMs, isAllBlack: allBlack))
         #else
@@ -801,37 +924,6 @@ private final class ScreenKitSession: NSObject, ScreenShareSession, SCContentSha
         return Frame(pixels: destination, info: .init(layout: current, capturedAt: capturedAt))
         #endif
     }
-
-    #if MOBILE_DESK_LOCAL_TUNNEL_TEST
-    private static func sampleAllBlack(_ buffer: CVPixelBuffer, contentRect: CGRect) -> Bool {
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return true }
-        let width = CVPixelBufferGetWidth(buffer)
-        let height = CVPixelBufferGetHeight(buffer)
-        let stride = CVPixelBufferGetBytesPerRow(buffer)
-        guard width > 0, height > 0, stride >= width * 4 else { return true }
-        let ptr = base.assumingMemoryBound(to: UInt8.self)
-        let minX = max(0, min(width - 1, Int(contentRect.minX)))
-        let maxX = max(minX, min(width - 1, Int(contentRect.maxX) - 1))
-        let minY = max(0, min(height - 1, Int(contentRect.minY)))
-        let maxY = max(minY, min(height - 1, Int(contentRect.maxY) - 1))
-        let cols = 8
-        let rows = 8
-        for r in 0..<rows {
-            let y = minY + ((maxY - minY) * r) / max(1, rows - 1)
-            let row = ptr.advanced(by: y * stride)
-            for c in 0..<cols {
-                let x = minX + ((maxX - minX) * c) / max(1, cols - 1)
-                let offset = x * 4
-                if row[offset] > 0 || row[offset + 1] > 0 || row[offset + 2] > 0 {
-                    return false
-                }
-            }
-        }
-        return true
-    }
-    #endif
 
     func discardFrames() {
         frames.discardFrames()

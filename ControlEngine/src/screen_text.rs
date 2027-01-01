@@ -569,14 +569,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
         done
     }
 
-    async fn walk(&mut self) -> Result<Screen> {
+    pub async fn front_app(&mut self) -> Result<i64> {
+        Ok(self.front().await?.pid)
+    }
+
+    async fn front(&mut self) -> Result<Target> {
         self.send(&request(4, &[], None)?).await?;
-        let app = self
-            .answer(4)
+        self.answer(4)
             .await?
             .as_ref()
             .and_then(Node::target)
-            .ok_or(Status::Protocol)?;
+            .ok_or(Status::Protocol)
+    }
+
+    async fn walk(&mut self) -> Result<Screen> {
+        let app = self.front().await?;
         let mut items = Vec::new();
         let mut waiting = VecDeque::from([(None, app)]);
         let mut asked: VecDeque<(Option<usize>, i64)> = VecDeque::new();
@@ -703,4 +710,4 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

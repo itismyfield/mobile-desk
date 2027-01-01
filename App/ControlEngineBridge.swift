@@ -695,10 +695,21 @@ final class ControlEngineWireTransport: ControlWireTransport, @unchecked Sendabl
 
     #if !CONTROL_ENGINE_BRIDGE_CHECK
     func observeInstalledApps() async -> (data: Data, reason: ControlBlockReason?) {
+        await observe("installed_apps")
+    }
+
+    func observeFrontAppPID() async -> Int? {
+        struct Answer: Decodable { let pid: Int? }
+        let result = await observe("front_app")
+        guard result.reason == nil else { return nil }
+        return (try? JSONDecoder().decode(Answer.self, from: result.data))?.pid
+    }
+
+    private func observe(_ query: String) async -> (data: Data, reason: ControlBlockReason?) {
         let limit = min(expiresAt, .now + .seconds(5))
         let operation = ControlEngineOperation(.init(
             kind: .observe, connectionGeneration: connectionGeneration, grantID: grantID,
-            stepID: emptyControlID, screenRevision: 0, deadline: limit, input: Data(#"{"query":"installed_apps"}"#.utf8)
+            stepID: emptyControlID, screenRevision: 0, deadline: limit, input: Data(#"{"query":"\#(query)"}"#.utf8)
         ))
         guard lock.withLock({
             guard ready, !closed, active == nil else { return false }

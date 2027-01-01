@@ -21,6 +21,8 @@
     {"see": "^(모두 지우기|지우기)$", "within": 60},
     {"see": "^\\W*{a*b}\\W*$", "within": 90},
     {"stop": "multiply"},
+    {"open": "calculator"},
+    {"see": "^\\W*{a*b}\\W*$"},
     {"hang_up": true}
   ]
 }

@@ -75,7 +75,7 @@ fn children(ids: &[(i64, i64)]) -> (u64, Node) {
     (attribute::CHILDREN, Node::List(ids))
 }
 
-const APP: i64 = 70;
+pub(crate) const APP: i64 = 70;
 const KEYBOARD: i64 = 80;
 const WIDGET: i64 = 90;
 
@@ -178,13 +178,14 @@ fn tree() -> BTreeMap<i64, Vec<(u64, Node)>> {
     ])
 }
 
-struct Phone {
+pub(crate) struct Phone {
     wire: DuplexStream,
     tree: BTreeMap<i64, Vec<(u64, Node)>>,
     hold_until: usize,
-    mute: bool,
+    pub(crate) mute: bool,
     host_version: Option<Value>,
-    goodbye: bool,
+    pub(crate) requests: usize,
+    pub(crate) goodbye: bool,
 }
 
 impl Phone {
@@ -216,7 +217,7 @@ impl Phone {
             .await;
     }
 
-    async fn serve(mut self) -> Self {
+    pub(crate) async fn serve(mut self) -> Self {
         let mut held = Vec::new();
         while let Ok(message) = Message::from_reader(&mut self.wire).await {
             let header = Header::of(&message);
@@ -247,6 +248,7 @@ impl Phone {
                     break;
                 }
                 ("processDataFromHost:", Some(Node::Data(bytes))) if !self.mute => {
+                    self.requests += 1;
                     let request = unarchive(&bytes).unwrap();
                     if request.field("requestType") == Some(&Node::Int(4)) {
                         self.respond(1, 4, translation(APP, 1)).await;
@@ -282,7 +284,7 @@ impl Phone {
     }
 }
 
-fn phone() -> (DuplexStream, Phone) {
+pub(crate) fn phone() -> (DuplexStream, Phone) {
     let (host, wire) = duplex(1 << 20);
     let phone = Phone {
         wire,
@@ -290,6 +292,7 @@ fn phone() -> (DuplexStream, Phone) {
         hold_until: 0,
         mute: false,
         host_version: None,
+        requests: 0,
         goodbye: false,
     };
     (host, phone)
@@ -341,6 +344,16 @@ async fn reads_text_and_positions_of_the_front_app() {
     );
     assert_eq!(phone.host_version, Some(integer(HOST_API_VERSION)));
     assert!(phone.goodbye);
+}
+
+#[tokio::test]
+async fn asks_only_which_app_is_in_front() {
+    let (host, phone) = phone();
+    let served = tokio::spawn(phone.serve());
+    let mut session = Session::open(host).await.unwrap();
+    assert_eq!(session.front_app().await, Ok(APP));
+    session.close().await.unwrap();
+    assert_eq!(served.await.unwrap().requests, 1);
 }
 
 #[tokio::test]
