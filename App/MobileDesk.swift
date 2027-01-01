@@ -313,6 +313,10 @@ struct MobileDesk: App {
     @State private var callLifecycle = CallLifecycle()
     @State private var catchUpStore = CatchUpStore()
     @State private var chatNavigationRouter = ChatNavigationRouter()
+    @State private var conversations = Conversations(
+        client: .shared, isDemo: Chat.isDemo,
+        inbox: CardInbox { await CrateDeviceSession.configured?.send($0) ?? .unsent }
+    )
     @State private var sharedInbox = SharedHandoffInbox()
     private let bridgeClient: BridgeClient = .shared
 
@@ -399,7 +403,7 @@ struct MobileDesk: App {
             ZStack {
                 TabView(selection: $selectedTab) {
                     Chat(
-                        client: bridgeClient,
+                        conversations: conversations,
                         catchUpStore: catchUpStore,
                         navigationRouter: chatNavigationRouter
                     )

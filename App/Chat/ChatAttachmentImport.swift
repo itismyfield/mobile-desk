@@ -56,7 +56,7 @@ enum ChatAttachmentImport {
                 try FileManager.default.copyItem(at: url, to: destination)
                 return destination
             } catch {
-                ChatModel.removeStagedFileIfNeeded(destination)
+                Conversation.removeStagedFileIfNeeded(destination)
                 return nil
             }
         }.value
@@ -84,7 +84,7 @@ enum ChatAttachmentImport {
                     thumbnailData: makeThumbnailData(for: stagedURL, isImage: isImage)
                 )
             } catch {
-                ChatModel.removeStagedFileIfNeeded(stagedURL)
+                Conversation.removeStagedFileIfNeeded(stagedURL)
                 return nil
             }
         }.value
