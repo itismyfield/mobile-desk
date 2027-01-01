@@ -35,6 +35,14 @@ The fixture holds answers we wrote, so it cannot show that an AgentDesk server c
 python3 -B Tools/agentdesk_check.py --agentdesk /path/to/agentdesk
 ```
 
-It starts a temporary PostgreSQL, AgentDesk server and bridge on loopback, then uses the app's own code to connect the device, pair, list agents, chat, answer a Catch-Up decision, answer agent cards, manage automations and revoke the grant. The card steps drop the server's response on purpose and delete a card's original message, then check that the agent received each answer once. It deletes everything it started, except the build in `Bridge/target`. Discord and the agent's answers are synthetic. The command refuses to start if a path, database or port points outside the temporary ones. AgentDesk, `herdr-core`, the bridge and the device side also run in a sandbox that blocks `/Users` and every network address except the temporary ports.
+It starts a temporary PostgreSQL, AgentDesk server and bridge on loopback, then uses the app's own code to connect the device, pair, list agents, chat, answer a Catch-Up decision, answer agent cards, manage automations and revoke access. The card steps drop the server's response on purpose and delete a card's original message, then check that the agent received each answer once.
+
+The check reports how many seconds it takes to deny access. It tests three ways to revoke a device.
+
+1. The owner removes the first device from the dashboard. Both the direct API and the bridge must refuse the device within 60 seconds.
+2. The first device links and pairs again, then revokes its grant through the bridge. The same deadline applies. Neither set of revoked credentials can read or answer a new card or use the bridge, even after both services restart. A second device must still be able to answer that card and exchange messages through the bridge.
+3. The second device disconnects itself through the direct API. The bridge must close its open event stream within 60 seconds without another request.
+
+The check deletes everything it started, except the build in `Bridge/target`. Discord and the agent's answers are synthetic. The command refuses to start if a path, database or port points outside the temporary ones. AgentDesk, `herdr-core`, the bridge and the device side also run in a sandbox that blocks `/Users` and every network address except the temporary ports.
 
 You need Xcode, Rust, PostgreSQL (`initdb` on `PATH`), `herdr-core` (on `PATH` or given with `--herdr-core`), and an AgentDesk build that serves `/api/mobile/v2/bridge`. AgentDesk 0.1.4 does not, so CI does not run this check.
