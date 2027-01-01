@@ -946,14 +946,15 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
         let kind = (userInfo["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let agentID = (userInfo["agent_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let channelID = (userInfo["channel_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let turn = userInfo[MacGoalNotification.turn] as? String ?? ""
         let completion = NotificationCompletion(completionHandler)
         Task { @MainActor in
             if categoryID == MacGoalNotification.category && action == MacGoalNotification.stopAction {
                 self.removeMacGoal()
                 if let runtime = self.runtime {
-                    await runtime.stopControlAndMac()
+                    await runtime.stopControlAndMac(turn: turn)
                 } else {
-                    await TunnelIPC.stopMacControlIfConnected()
+                    await TunnelIPC.stopMacControlIfConnected(turn: turn)
                 }
             } else if categoryID == CallNotificationAction.messageCategory {
                 if action == CallNotificationAction.reply {

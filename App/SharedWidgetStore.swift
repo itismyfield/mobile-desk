@@ -218,6 +218,11 @@ enum SharedWidgetLink: Equatable, Sendable {
     }
 }
 
+struct SharedControlAgent: Codable, Sendable, Equatable {
+    let name: String
+    let turn: String
+}
+
 struct SharedWidgetStore: Sendable {
     private static let itemFileName = "item.json"
 
@@ -270,17 +275,17 @@ struct SharedWidgetStore: Sendable {
         return (try? write(updated, to: snapshotURL)) != nil
     }
 
-    func saveControlAgent(_ name: String) {
-        guard !name.isEmpty else {
+    func saveControlAgent(_ agent: SharedControlAgent?) {
+        guard let agent else {
             try? FileManager.default.removeItem(at: controlAgentURL)
             return
         }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? Data(name.utf8).write(to: controlAgentURL, options: .atomic)
+        try? JSONEncoder().encode(agent).write(to: controlAgentURL, options: .atomic)
     }
 
-    func controlAgent() -> String? {
-        (try? Data(contentsOf: controlAgentURL)).map { String(decoding: $0, as: UTF8.self) }
+    func controlAgent() -> SharedControlAgent? {
+        try? JSONDecoder().decode(SharedControlAgent.self, from: Data(contentsOf: controlAgentURL))
     }
 
     func loadSnapshot() -> SharedAgentStatusSnapshot? {

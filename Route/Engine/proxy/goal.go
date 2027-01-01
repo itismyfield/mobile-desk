@@ -32,6 +32,7 @@ type GoalEvent struct {
 	Goal     string `json:"goal"`
 	IsUpdate bool   `json:"is_update"`
 	Agent    string `json:"agent,omitempty"`
+	Turn     string `json:"turn,omitempty"`
 }
 
 func (GoalEvent) String() string   { return "GoalEvent(redacted)" }
@@ -460,9 +461,10 @@ func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
 		return
 	}
 	handler := r.goalHandler
-	agent := ""
+	var agent, turn string
 	if t := r.shownTurnLocked(); t != nil {
 		agent = t.agent
+		turn = t.key()
 		r.displayTurn = t.id
 	}
 	if isClear {
@@ -472,7 +474,7 @@ func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
 		r.goalSeq++
 		r.mu.Unlock()
 		if needsClear && handler != nil {
-			if err := handler(GoalEvent{Action: "clear", Agent: agent}); err != nil {
+			if err := handler(GoalEvent{Action: "clear", Agent: agent, Turn: turn}); err != nil {
 				fp, peak := r.readMemoryStats()
 				writeHTTPJSON(conn, "500 Internal Server Error", goalErrorResponse{
 					OK: false, Error: err.Error(), Footprint: fp, PeakFootprint: peak,
@@ -529,7 +531,7 @@ func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
 	seq := r.goalSeq
 	r.mu.Unlock()
 
-	err := handler(GoalEvent{Action: "set", Goal: cleanGoal, IsUpdate: isUpdate, Agent: agent})
+	err := handler(GoalEvent{Action: "set", Goal: cleanGoal, IsUpdate: isUpdate, Agent: agent, Turn: turn})
 	fp, peak := r.readMemoryStats()
 	if err != nil {
 		r.mu.Lock()

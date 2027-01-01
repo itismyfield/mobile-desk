@@ -527,6 +527,7 @@
 "goalStopped" = "중지됨";
 "goalStop" = "멈추기";
 "goalStopTitle" = "조작 멈추기";
+"goalStopTurn" = "에이전트의 차례";
 "goalStopDescription" = "진행 중인 화면 조작을 바로 멈춥니다.";
 "callControlTitle" = "Mobile Desk 통화";
 "callControlDescription" = "Mobile Desk 통화를 시작하거나 끝냅니다.";

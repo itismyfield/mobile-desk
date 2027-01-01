@@ -527,6 +527,7 @@
 "goalStopped" = "Stopped";
 "goalStop" = "Stop";
 "goalStopTitle" = "Stop control";
+"goalStopTurn" = "Agent’s turn";
 "goalStopDescription" = "Stops screen control right away.";
 "callControlTitle" = "Mobile Desk Call";
 "callControlDescription" = "Starts or ends a Mobile Desk call.";

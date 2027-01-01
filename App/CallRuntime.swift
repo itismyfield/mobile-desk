@@ -542,8 +542,8 @@ final class CallRuntime: SkydiveCommandHost {
         #endif
         #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
         liveActivity.endAllStale(onlyVoiceCall: true)
-        ControlActivityStopBus.shared.register { [weak self] in
-            await self?.stopControlAndMac()
+        ControlActivityStopBus.shared.register { [weak self] turn in
+            await self?.stopControlAndMac(turn: turn)
         }
         let tokenTunnel = connectedTunnel
         pushTokenObserver.start { snapshot in
@@ -1352,9 +1352,9 @@ final class CallRuntime: SkydiveCommandHost {
         publish()
     }
 
-    func stopControlAndMac() async {
-        let stop = Task { try await connectedTunnel.stopMacControl() }
-        await stopControl()
+    func stopControlAndMac(turn: String = "") async {
+        let stop = Task { try await connectedTunnel.stopMacControl(turn: turn) }
+        if turn.isEmpty { await stopControl() }
         do {
             try await stop.value
             macControlStopFailed = false

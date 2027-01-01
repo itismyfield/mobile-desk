@@ -306,20 +306,20 @@ struct ControlActivityAttributes: ActivityAttributes {
 final class ControlActivityStopBus: @unchecked Sendable {
     static let shared = ControlActivityStopBus()
     private let lock = NSLock()
-    private var handler: (@MainActor @Sendable () async -> Void)?
-    private var fallbackHandler: (@MainActor @Sendable () async -> Void)?
+    private var handler: (@MainActor @Sendable (String) async -> Void)?
+    private var fallbackHandler: (@MainActor @Sendable (String) async -> Void)?
 
-    func register(_ handler: @escaping @MainActor @Sendable () async -> Void) {
+    func register(_ handler: @escaping @MainActor @Sendable (String) async -> Void) {
         lock.withLock { self.handler = handler }
     }
 
-    func registerFallback(_ handler: @escaping @MainActor @Sendable () async -> Void) {
+    func registerFallback(_ handler: @escaping @MainActor @Sendable (String) async -> Void) {
         lock.withLock { self.fallbackHandler = handler }
     }
 
-    func requestStop() async {
+    func requestStop(turn: String) async {
         let callback = lock.withLock { handler ?? fallbackHandler }
-        await callback?()
+        await callback?(turn)
     }
 }
 
@@ -328,10 +328,16 @@ struct StopControlLiveActivityIntent: LiveActivityIntent {
     static let description = IntentDescription("goalStopDescription")
     static let openAppWhenRun = false
 
+    @Parameter(title: "goalStopTurn") var turn: String?
+
     init() {}
 
+    init(turn: String?) {
+        self.turn = turn
+    }
+
     func perform() async throws -> some IntentResult {
-        await ControlActivityStopBus.shared.requestStop()
+        await ControlActivityStopBus.shared.requestStop(turn: turn ?? "")
         return .result()
     }
 }

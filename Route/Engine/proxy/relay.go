@@ -848,6 +848,7 @@ func (r *Relay) Status() Status {
 	var holder *TurnHolder
 	if r.turnLiveLocked(now) {
 		holder = r.turn.holder()
+		holder.Key = r.turn.key()
 	}
 	waiting := len(r.waiting)
 	reconnects := r.reconnectCount

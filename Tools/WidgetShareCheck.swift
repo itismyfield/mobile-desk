@@ -22,9 +22,9 @@ enum WidgetShareCheck {
 
         try check(store.loadSnapshot() == nil, "missing snapshot is empty")
         try check(store.controlAgent() == nil, "no agent is using the phone")
-        store.saveControlAgent("비서")
-        try check(store.controlAgent() == "비서", "agent using the phone")
-        store.saveControlAgent("")
+        store.saveControlAgent(.init(name: "비서", turn: "a1"))
+        try check(store.controlAgent() == .init(name: "비서", turn: "a1"), "agent using the phone")
+        store.saveControlAgent(nil)
         try check(store.controlAgent() == nil, "agent name is removed")
         try check(store.pendingHandoffs().isEmpty, "missing queue is empty")
 

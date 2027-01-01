@@ -289,12 +289,12 @@ func RouteEngineSetMacControlPaused(paused C.int) C.int {
 }
 
 //export RouteEngineStopMacControl
-func RouteEngineStopMacControl() C.int {
+func RouteEngineStopMacControl(turn *C.char) C.int {
 	n := live.Load()
-	if n == nil || n.relay == nil {
+	if n == nil || n.relay == nil || turn == nil {
 		return 1
 	}
-	if n.relay.StopControl() != nil {
+	if n.relay.StopControl(C.GoString(turn)) != nil {
 		return 2
 	}
 	return 0

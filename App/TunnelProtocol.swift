@@ -221,15 +221,17 @@ struct ControlTurn: Codable, Sendable, Equatable, CustomStringConvertible {
     let task: String
     let since: Int64
     let call: Bool
+    let key: String
 
     var startedAt: Date? { since > 0 ? Date(timeIntervalSince1970: TimeInterval(since)) : nil }
     var description: String { "ControlTurn(redacted)" }
 
-    init(agent: String = "", task: String = "", since: Int64 = 0, call: Bool = false) {
+    init(agent: String = "", task: String = "", since: Int64 = 0, call: Bool = false, key: String = "") {
         self.agent = agent
         self.task = task
         self.since = since
         self.call = call
+        self.key = key
     }
 
     init(from decoder: Decoder) throws {
@@ -238,6 +240,7 @@ struct ControlTurn: Codable, Sendable, Equatable, CustomStringConvertible {
         task = try container.decodeIfPresent(String.self, forKey: .task) ?? ""
         since = try container.decodeIfPresent(Int64.self, forKey: .since) ?? 0
         call = try container.decodeIfPresent(Bool.self, forKey: .call) ?? false
+        key = try container.decodeIfPresent(String.self, forKey: .key) ?? ""
     }
 }
 
@@ -400,6 +403,7 @@ enum MacGoalNotification {
     static let category = "mobileDesk.macGoal"
     static let stopAction = "stop_control"
     static let kind = "mac_goal"
+    static let turn = "turn"
 }
 
 struct ProxyGoalEvent: Codable, Equatable, Sendable, CustomStringConvertible {
@@ -407,6 +411,7 @@ struct ProxyGoalEvent: Codable, Equatable, Sendable, CustomStringConvertible {
     let goal: String
     let isUpdate: Bool
     let agent: String
+    let turn: String
 
     var description: String { "ProxyGoalEvent(redacted)" }
 
@@ -415,10 +420,12 @@ struct ProxyGoalEvent: Codable, Equatable, Sendable, CustomStringConvertible {
         case goal
         case isUpdate = "is_update"
         case agent
+        case turn
     }
 
-    init(action: String, goal: String = "", isUpdate: Bool = false, agent: String = "") {
+    init(action: String, goal: String = "", isUpdate: Bool = false, agent: String = "", turn: String = "") {
         self.agent = agent
+        self.turn = turn
         self.action = action
         self.goal = goal
         self.isUpdate = isUpdate
@@ -430,6 +437,7 @@ struct ProxyGoalEvent: Codable, Equatable, Sendable, CustomStringConvertible {
         goal = try container.decodeIfPresent(String.self, forKey: .goal) ?? ""
         isUpdate = try container.decodeIfPresent(Bool.self, forKey: .isUpdate) ?? false
         agent = try container.decodeIfPresent(String.self, forKey: .agent) ?? ""
+        turn = try container.decodeIfPresent(String.self, forKey: .turn) ?? ""
     }
 }
 
@@ -470,7 +478,7 @@ enum TunnelCommand: Codable, Sendable, Equatable {
     case loginURL
     case logout
     case setMacControlPaused(Bool)
-    case stopMacControl
+    case stopMacControl(turn: String)
     case setCallActive(Bool)
     case setActivityPushTokens(ActivityPushTokens)
     case capabilities

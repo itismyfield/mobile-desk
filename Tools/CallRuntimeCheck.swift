@@ -147,8 +147,8 @@ private final class DeviceEngine: @unchecked Sendable {
 
     private func exchange(_ command: TunnelCommand) throws -> TunnelReply {
         switch command {
-        case .stopMacControl:
-            record("stopMac")
+        case .stopMacControl(let turn):
+            record("stopMac" + turn)
             return .macControlUpdated
         case .status:
             return .status(.init(state: "ready", tailscaleIPs: tailscaleIPs, peers: 0, ready: true, armed: false,
@@ -1189,12 +1189,15 @@ private enum CallRuntimeCheck {
         let input = try JSONSerialization.jsonObject(with: engine.steps[0]) as? [String: Any]
         let step = input?["step"] as? [String: Any]
         try check(step?["x"] as? Double == 0.25 && step?["y"] as? Double == 0.5, "rotated frame mapping")
+        await runtime.stopControlAndMac(turn: "-a1")
+        try check(engine.events == prepared + ["stopMac-a1"] && runtime.canControl,
+                  "stopping one agent names its turn and leaves the call in control")
         await runtime.stopControl()
         try check(!engine.events.dropFirst(prepared.count).contains("stopMac"),
                   "internal stopControl (used by hangup) must not stop the Mac")
         await runtime.stopControlAndMac()
         let stopped = engine.events
-        try check(stopped.filter { $0 != "stopMac" } == prepared + ["close", "disarm"] && runtime.isScreenSharing,
+        try check(stopped.filter { !$0.hasPrefix("stopMac") } == prepared + ["close", "disarm"] && runtime.isScreenSharing,
                   "revoke closes before release")
         try check(stopped.dropFirst(prepared.count).contains("stopMac") && !runtime.macControlStopFailed,
                   "explicit stopControlAndMac also stops the Mac")

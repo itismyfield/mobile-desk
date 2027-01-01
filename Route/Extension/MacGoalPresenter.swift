@@ -115,7 +115,7 @@ final class NotificationMacGoalPresenter: MacGoalPresenting {
                 body: goal,
                 silent: true,
                 passive: event.isUpdate,
-                userInfo: ["kind": MacGoalNotification.kind]
+                userInfo: ["kind": MacGoalNotification.kind, MacGoalNotification.turn: event.turn]
             )
             return sink.post(payload)
         default:

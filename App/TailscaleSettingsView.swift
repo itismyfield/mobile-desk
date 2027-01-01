@@ -332,7 +332,7 @@ struct TailscaleSettingsView: View {
                             await updateControl(failure: t(
                                 "Couldn’t stop this agent. Try again.",
                                 "이 에이전트를 멈추지 못했습니다. 다시 누르세요."
-                            )) { try await $0.stopMacControl() }
+                            )) { try await $0.stopMacControl(turn: turn.key) }
                         }
                     } label: {
                         actionLabel(t("Stop This Agent", "이 에이전트 멈추기"), systemImage: "stop.fill", destructive: true, disabled: busy)

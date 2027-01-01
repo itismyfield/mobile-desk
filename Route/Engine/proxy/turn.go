@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
@@ -42,6 +44,14 @@ type controlTurn struct {
 
 func (t *controlTurn) named() bool { return t.agent != "" }
 
+func (t *turnRequest) key() string {
+	if t.id == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(t.id))
+	return hex.EncodeToString(sum[:8])
+}
+
 func (t *turnRequest) same(other *turnRequest) bool {
 	if t.id != "" || other.id != "" {
 		return t.id == other.id
@@ -59,6 +69,7 @@ type TurnHolder struct {
 	Task  string `json:"task,omitempty"`
 	Since int64  `json:"since,omitempty"`
 	Call  bool   `json:"call,omitempty"`
+	Key   string `json:"key,omitempty"`
 }
 
 func (TurnHolder) String() string   { return "TurnHolder(redacted)" }
@@ -324,38 +335,47 @@ func (r *Relay) releaseTurn(id string) bool {
 	return released
 }
 
-func (r *Relay) StopControl() error {
+func (r *Relay) StopControl(key string) error {
 	r.mu.Lock()
-	r.settleTurnsLocked(r.now())
-	var ended []*controlTurn
-	if r.parked != nil {
-		ended = append(ended, r.parked)
+	now := r.now()
+	r.settleTurnsLocked(now)
+	target := r.turn
+	if !r.turnLiveLocked(now) {
+		target = nil
 	}
-	if r.turn != nil && r.turn.named() && r.turnLiveLocked(r.now()) {
-		ended = append(ended, r.turn)
-	}
-	if len(ended) == 0 {
-		macHolds := r.turn != nil && r.turn.owner == OwnerMac
-		onlyCall := r.callActive && !macHolds
-		r.mu.Unlock()
-		if onlyCall {
+	if key != "" {
+		matches := func(t *controlTurn) bool { return t != nil && t.key() == key }
+		if !matches(target) {
+			target = r.parked
+		}
+		if !matches(target) {
+			r.mu.Unlock()
 			return nil
 		}
-		return r.SetControlPaused(true)
-	}
-	for _, t := range ended {
-		if t.call {
-			continue
+	} else {
+		inCall := r.callActive || (target != nil && target.owner == OwnerApp)
+		if inCall && (target == nil || target.owner == OwnerApp || (target.named() && !target.call && r.attached == nil)) {
+			r.mu.Unlock()
+			return nil
 		}
-		r.stoppedTurns = append(r.stoppedTurns, t.id)
+		if target == nil || !target.named() {
+			r.mu.Unlock()
+			return r.SetControlPaused(true)
+		}
 	}
-	if extra := len(r.stoppedTurns) - stoppedTurnLimit; extra > 0 {
-		r.stoppedTurns = slices.Delete(r.stoppedTurns, 0, extra)
+	if !target.call {
+		r.stoppedTurns = append(r.stoppedTurns, target.id)
+		if extra := len(r.stoppedTurns) - stoppedTurnLimit; extra > 0 {
+			r.stoppedTurns = slices.Delete(r.stoppedTurns, 0, extra)
+		}
 	}
-	client := r.dropTurnsLocked(func(req *turnRequest) bool {
-		return slices.ContainsFunc(ended, func(t *controlTurn) bool { return t.same(req) })
-	})
-	clearSeq, clearGoal := r.clearGoalLocked()
+	held := target == r.turn
+	client := r.dropTurnsLocked(target.same)
+	var clearSeq uint64
+	clearGoal := false
+	if held {
+		clearSeq, clearGoal = r.clearGoalLocked()
+	}
 	r.mu.Unlock()
 	if client != nil {
 		client.close()
@@ -385,7 +405,7 @@ func (r *Relay) refreshDisplay(clearSeq uint64, clearGoal bool) {
 		return
 	}
 	id := t.id
-	event := GoalEvent{Action: "set", Goal: t.task, Agent: t.agent}
+	event := GoalEvent{Action: "set", Goal: t.task, Agent: t.agent, Turn: t.key()}
 	r.mu.Unlock()
 	if handler(event) != nil {
 		return
