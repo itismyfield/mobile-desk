@@ -48,6 +48,7 @@ final class CardInbox: AgentCardTransport {
     private(set) var sessions: [String: AgentCardSession] = [:]
     @ObservationIgnored private var known: [String: Known] = [:]
     @ObservationIgnored private let post: Post
+    @ObservationIgnored var onRevoked: @MainActor () -> Void = {}
 
     init(post: @escaping Post = { _ in .unsent }) { self.post = post }
 
@@ -85,7 +86,7 @@ final class CardInbox: AgentCardTransport {
     }
 
     func send(_ body: Data, to id: String) async -> AgentCardReply {
-        switch await post(.press(card: id, body: body)) {
+        switch await deliver(.press(card: id, body: body)) {
         case .unsent: return .unsent
         case .lost: return .lost
         case .answered(200, let data):
@@ -104,6 +105,17 @@ final class CardInbox: AgentCardTransport {
         }
     }
 
+    private func deliver(_ endpoint: CrateDeviceIdentity.Endpoint) async -> CrateDeviceSession.Delivery {
+        let delivery = await post(endpoint)
+        if case .answered(401, let data) = delivery,
+           let reason = try? JSONDecoder().decode(Refusal.self, from: data).context.reason,
+           CrateDeviceSession.endings.contains(reason) {
+            clear()
+            onRevoked()
+        }
+        return delivery
+    }
+
     private func fetch(after cursor: String?, from: Position?) async -> Page? {
         let asked = known.filter { card in from.map { $0 < card.value.position } ?? true }
             .sorted { $0.value.position < $1.value.position }.prefix(Self.pageSize)
@@ -111,7 +123,7 @@ final class CardInbox: AgentCardTransport {
         encoder.outputFormatting = .sortedKeys
         let marks = Dictionary(uniqueKeysWithValues: asked.compactMap { id, card in card.mark.map { (id, $0) } })
         guard let body = try? encoder.encode(Query(known: marks, after: cursor)),
-              case .answered(200, let data) = await post(.cards(body)), !Task.isCancelled,
+              case .answered(200, let data) = await deliver(.cards(body)), !Task.isCancelled,
               let page = try? JSONDecoder().decode(Page.self, from: data) else { return nil }
         for card in page.cards {
             var shown = true

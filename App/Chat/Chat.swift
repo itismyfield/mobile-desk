@@ -219,6 +219,7 @@ struct Chat: View {
             .onChange(of: crate?.notice) { _, next in
                 if next == "deviceRevoked" {
                     model.pairing = nil
+                    model.notice = nil
                     showingSettingsSheet = false
                     Task { await model.clearLocalState(clearStore: false) }
                 }
