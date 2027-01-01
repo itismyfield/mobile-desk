@@ -35,7 +35,7 @@ DARWIN_USER_TEMP_DIR = 65537
 READY_SECONDS = 180
 FINISH_SECONDS = 1200
 PATH_SETTINGS = ("HOME", "TMPDIR", "AGENTDESK_ROOT_DIR", "AGENTDESK_CONFIG", "MOBILE_CALL_BRIDGE_STATE_DIR",
-                 "MOBILE_CALL_BRIDGE_ADK_CONFIG")
+                 "MOBILE_CALL_BRIDGE_ADK_CONFIG", "CHECK_OWNER_SESSION", "CHECK_RESTART")
 ADDRESS_SETTINGS = {
     "DATABASE_URL": "postgres", "AGENTDESK_DISCORD_API_BASE_URL": "discord",
     "MOBILE_CALL_BRIDGE_ADK_URL": "agentdesk", "MOBILE_CALL_BRIDGE_DEVICE_STATUS_BASE_URL": "agentdesk",
@@ -369,6 +369,7 @@ class Check:
             "CHECK_BRIDGE_URL": f"http://{local['device']}", "CHECK_STORE": f"{work}/store",
             "CHECK_APPROVER": f"{work}/bin/mobile-call-bridge", "CHECK_DECISION": DECISION,
             "CHECK_CHANNEL": CHANNELS["alpha"], "CHECK_HIDDEN_CHANNEL": CHANNELS["beta"],
+            "CHECK_OWNER_SESSION": f"{work}/bridge/owner-session-cookie", "CHECK_RESTART": f"{work}/restart",
         }
         self.config = {
             "server": {"host": "127.0.0.1", "port": self.ports["agentdesk"]},
@@ -396,7 +397,7 @@ class Check:
 
     def start(self, name, command, sandbox=True, **options):
         options = {"env": self.env, "cwd": self.work, **options}
-        with open(self.work / f"{name}.log", "wb") as log:
+        with open(self.work / f"{name}.log", "ab") as log:
             process = subprocess.Popen(
                 (self.sandbox if sandbox else []) + [str(part) for part in command], stdin=subprocess.DEVNULL,
                 **{"stdout": log, "stderr": subprocess.STDOUT, **options}, start_new_session=True)
@@ -411,8 +412,8 @@ class Check:
         if code:
             raise SystemExit(f"{name} failed with exit code {code}\n{self.log_tail(self.work / f'{name}.log')}")
 
-    def wait(self, name, process, ready):
-        deadline = time.monotonic() + READY_SECONDS
+    def wait(self, name, process, ready, timeout=READY_SECONDS):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise SystemExit(f"{name} stopped with exit code {process.returncode}")
@@ -423,11 +424,21 @@ class Check:
             except (OSError, ValueError, LookupError):
                 pass
             time.sleep(0.1)
-        raise SystemExit(f"{name} was not ready in {READY_SECONDS} seconds")
+        raise SystemExit(f"{name} was not ready in {timeout} seconds")
 
     def listening(self, name):
         with socket.create_connection(("127.0.0.1", self.ports[name]), 1):
             return True
+
+    def start_server(self):
+        server = self.start("agentdesk", [self.work / "bin/agentdesk", "dcserver"])
+        self.wait("agentdesk", server, lambda: self.request("GET", "/health").get("fully_recovered"))
+        return server
+
+    def start_bridge(self):
+        bridge = self.start("bridge", [self.work / "bin/mobile-call-bridge"])
+        self.wait("bridge", bridge, lambda: self.listening("device"))
+        return bridge
 
     def request(self, method, path, body=None, headers=None):
         request = urllib.request.Request(
@@ -492,8 +503,7 @@ class Check:
         self.wait("postgres", postgres, lambda: self.listening("postgres"))
         terminal = self.start("herdr-core", [work / "bin/herdr-core", "serve"])
         self.wait("herdr-core", terminal, (work / "hc.sock").exists)
-        server = self.start("agentdesk", [work / "bin/agentdesk", "dcserver"])
-        self.wait("agentdesk", server, lambda: self.request("GET", "/health").get("fully_recovered"))
+        server = self.start_server()
         self.request("POST", "/decisions", {
             "agent_id": "alpha", "target": {"channel_id": CHANNELS["alpha"]}, "ref": "color", "title": DECISION,
             "context": "Synthetic question.", "options": [
@@ -501,12 +511,17 @@ class Check:
                 {"key": "b", "label": "Blue", "detail": "Use blue"}]}, {"x-agentdesk-decision-owner": "ab" * 32})
         self.wait("decision", server, lambda: self.request(
             "GET", "/decision-inbox?status=open&limit=5")["decisions"][0]["selectable"])
-        bridge = work / "bin/mobile-call-bridge"
         self.finish("owner-login", self.start("owner-login", [
-            bridge, "owner-session", "login", "--timeout-secs", str(READY_SECONDS)]))
-        self.wait("bridge", self.start("bridge", [bridge]), lambda: self.listening("device"))
-        self.finish("device-check", self.start(
-            "device-check", [work / "bin/device-check"], stdout=None, stderr=None))
+            work / "bin/mobile-call-bridge", "owner-session", "login", "--timeout-secs", str(READY_SECONDS)]))
+        bridge = self.start_bridge()
+        device = self.start("device-check", [work / "bin/device-check"], stdout=None, stderr=None)
+        restart = Path(self.env["CHECK_RESTART"])
+        self.wait("device-check restart request", device, restart.exists, FINISH_SECONDS)
+        self.end([("bridge", bridge), ("agentdesk", server)])
+        self.start_server()
+        self.start_bridge()
+        restart.unlink()
+        self.finish("device-check", device)
 
     def explain(self):
         for title, path in (("agentdesk", self.work / "root/logs/dcserver.stdout.log"),
@@ -527,16 +542,19 @@ class Check:
                 found[int(pid)] = command
         return found
 
-    def stop(self):
-        for name, process in reversed(self.started):
+    def end(self, processes):
+        for name, process in processes:
             if process.poll() is None:
                 process.send_signal(signal.SIGINT if name == "postgres" else signal.SIGTERM)
-        for _, process in reversed(self.started):
+        for _, process in processes:
             try:
                 process.wait(8)
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
+
+    def stop(self):
+        self.end(self.started[::-1])
         for kind in (signal.SIGTERM, signal.SIGKILL):
             for pid in self.leftovers():
                 try:
