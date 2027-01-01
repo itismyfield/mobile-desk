@@ -514,7 +514,7 @@ final class ChatModel {
         }
     }
 
-    func loadOlderMessages(restorePosition: @escaping (String) -> Void) {
+    func loadOlderMessages() {
         guard let ids = activeConversationIDs,
               let cursor = nextBefore,
               !cursor.isEmpty,
@@ -543,7 +543,7 @@ final class ChatModel {
                     let start = messages.firstIndex { olderIDs.contains($0.id) } ?? 0
                     messages = messages[..<start] + page.messages + messages[start...].filter { !olderIDs.contains($0.id) }
                     if let anchorID {
-                        restorePosition(anchorID)
+                        scroll.request(to: anchorID, anchor: .top, animated: false)
                     }
                 }
             } catch BridgeError.unauthorized {
@@ -736,7 +736,7 @@ final class ChatModel {
         preserveReadingPosition: Bool
     ) {
         let wasEmpty = messages.isEmpty
-        let oldestID = messages.first?.id
+        let keepsOldest = updated.contains { $0.id == messages.first?.id }
         let oldLastAssistantID = messages.last(where: { $0.role == "assistant" })?.id
         let newLastAssistantID = updated.last(where: { $0.role == "assistant" })?.id
         let arrivedNewReply = newLastAssistantID != nil && newLastAssistantID != oldLastAssistantID
@@ -749,13 +749,10 @@ final class ChatModel {
                existing.agentID == selectedAgentID {
                 conversationSettings = existing.withoutActiveTurn
             }
-            if scroll.isNearBottom || !preserveReadingPosition {
+            if scroll.isNearBottom || !preserveReadingPosition || !keepsOldest {
                 scroll.request(to: ChatScroll.bottomID, anchor: .bottom, animated: !wasEmpty)
             } else {
                 scroll.hasUnreadBelow = true
-                if let oldestID, let first = updated.first, !updated.contains(where: { $0.id == oldestID }) {
-                    scroll.request(to: first.id, anchor: .top, animated: false)
-                }
             }
         } else if scroll.isNearBottom {
             if wasEmpty && !updated.isEmpty {

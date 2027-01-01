@@ -25,7 +25,7 @@ struct ChatMessageList: View {
                 ScrollView {
                     if dynamicTypeSize.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: 14) {
-                            conversationRows(proxy: proxy)
+                            conversationRows
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
@@ -39,7 +39,7 @@ struct ChatMessageList: View {
                         }
                     } else {
                         LazyVStack(alignment: .leading, spacing: 14) {
-                            conversationRows(proxy: proxy)
+                            conversationRows
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
@@ -90,7 +90,7 @@ struct ChatMessageList: View {
     }
 
     @ViewBuilder
-    private func conversationRows(proxy: ScrollViewProxy) -> some View {
+    private var conversationRows: some View {
         if catchUpStore.showsBundleBanner {
             CatchUpBundleBanner(store: catchUpStore)
                 .padding(.top, 4)
@@ -107,7 +107,7 @@ struct ChatMessageList: View {
         }
 
         if model.nextBefore != nil && !model.hasMissingSelection && !search.isActive {
-            loadOlderButton(proxy: proxy)
+            loadOlderButton
         }
 
         let rows = displayedRows
@@ -246,11 +246,11 @@ struct ChatMessageList: View {
         }
     }
 
-    private func loadOlderButton(proxy: ScrollViewProxy) -> some View {
+    private var loadOlderButton: some View {
         HStack {
             Spacer()
             Button {
-                model.loadOlderMessages { proxy.scrollTo($0, anchor: .top) }
+                model.loadOlderMessages()
             } label: {
                 HStack(spacing: 8) {
                     if model.loadingOlder {

@@ -647,7 +647,7 @@ private enum ChatModelCheck {
         await busy.server.setOlder([lost.userMessage, message("lost", "assistant", "answer", minute: 1)], for: "alpha")
         try await busy.open()
         try expect(!busy.model.waitingForReply, "a message older than the newest page is not waited for")
-        busy.model.loadOlderMessages { _ in }
+        busy.model.loadOlderMessages()
         try await eventually("older messages load") { !busy.model.loadingOlder }
         try expect(busy.model.messages.map(\.text) == ["lost", "answer", "much later"], "a message and its reply on an older page show once")
 
@@ -735,11 +735,11 @@ private enum ChatModelCheck {
         await f.server.setMessages([message("t2", "assistant", "two", minute: 2)], for: "alpha")
         await f.server.setOlder([message("t1", "assistant", "one", minute: 1), message("t2", "assistant", "two", minute: 2)], for: "alpha")
         try await f.open()
-        var restored: [String] = []
-        f.model.loadOlderMessages { restored.append($0) }
+        _ = f.model.scroll.takePendingTarget()
+        f.model.loadOlderMessages()
         try await eventually("older messages load") { !f.model.loadingOlder }
         try expect(f.model.messages.map(\.text) == ["one", "two"] && f.model.nextBefore == nil, "older messages go on top without duplicates")
-        try expect(restored == ["t2:assistant"], "loading older messages keeps the reading position")
+        try expect(f.model.scroll.takePendingTarget() == "t2:assistant" && f.model.scroll.pendingAnchor == .top, "loading older messages keeps the reading position")
     }
 
     private static func longAbsence(_ folder: URL) async throws {
@@ -750,27 +750,28 @@ private enum ChatModelCheck {
         await f.server.setHistory(talk(1...60), for: "alpha")
         try await f.open()
         try expect(f.model.messages == talk(41...60) && f.model.nextBefore != nil, "a page that does not reach the saved messages is not joined to them")
-        try expect(f.model.scroll.takePendingTarget() == "turn-41:user" && f.model.scroll.pendingAnchor == .top && f.model.scroll.hasUnreadBelow, "someone who was reading the saved messages starts at the oldest loaded one")
-        var restored: [String] = []
+        try expect(f.model.scroll.takePendingTarget() == ChatScroll.bottomID, "someone who was reading messages that are no longer shown goes to the newest one")
         func loadOlder() async throws {
-            f.model.loadOlderMessages { restored.append($0) }
+            f.model.loadOlderMessages()
             try await eventually("older messages load") { !f.model.loadingOlder }
         }
         try await loadOlder()
         try expect(f.model.messages == talk(21...60), "the missing messages fill in before the newest ones")
+        try expect(f.model.scroll.takePendingTarget() == "turn-41:user", "filling in the missing messages keeps the reading position")
 
         await f.server.setHistory(talk(1...63), for: "alpha")
         f.model.refreshAll()
         try await eventually("new messages load") { !f.model.busy }
+        _ = f.model.scroll.takePendingTarget()
         try expect(f.model.messages == talk(21...63), "new messages that reach the loaded ones keep them")
         try await loadOlder()
         try expect(f.model.messages == talk(1...63) && f.model.nextBefore == nil, "loading older messages continues from the oldest loaded one")
-        try expect(restored == ["turn-41:user", "turn-21:user"], "each older page keeps the reading position")
+        try expect(f.model.scroll.takePendingTarget() == "turn-21:user", "each older page keeps the reading position")
 
         f.model.refreshAll()
         try await eventually("the chat refreshes") { !f.model.busy }
         try await loadOlder()
-        try expect(f.model.messages == talk(1...63) && restored.count == 2, "a page that is already loaded changes nothing")
+        try expect(f.model.messages == talk(1...63) && f.model.scroll.takePendingTarget() == nil, "a page that is already loaded changes nothing")
     }
 
     private static func longAbsenceAfterSending(_ folder: URL) async throws {
@@ -790,7 +791,7 @@ private enum ChatModelCheck {
         try await f.open()
         for (newest, expected) in [(62, talk(21...62)), (120, talk(101...120))] {
             await f.server.hold("older alpha")
-            f.model.loadOlderMessages { _ in }
+            f.model.loadOlderMessages()
             await f.server.setHistory(talk(1...newest), for: "alpha")
             await f.model.switchConversation(toAgentID: "alpha", channelID: nil)
             await f.server.release("older alpha")
