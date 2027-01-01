@@ -60,6 +60,8 @@ xcodebuild build -scheme MobileDesk -destination "generic/platform=iOS Simulator
 open MobileDesk.xcodeproj
 ```
 
+To check how well the iOS system voices read Korean, use the separate `SpeechQuality` app. See [Korean speech quality](Docs/SpeechQuality.md).
+
 ### Connect a Mac agent
 
 You need a Mac running `mobile-call-bridge`, stable Rust, AgentDesk or a compatible local bridge, and an agent catalog in AgentDesk YAML format. The local call runner uses the Claude CLI by default. Sign in separately with the provider you choose. Set `ADK_CONFIG` to the catalog path and `BRIDGE_HOST` to your Mac's full tailnet DNS name. Use a tailnet with HTTPS enabled.
@@ -165,6 +167,8 @@ xcodegen generate
 xcodebuild build -scheme MobileDesk -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
 open MobileDesk.xcodeproj
 ```
+
+iOS 시스템 음성이 한국어를 얼마나 잘 읽는지 확인하려면 별도 앱 `SpeechQuality`를 쓰세요. [한국어 음성 품질 안내](Docs/SpeechQuality.md)
 
 ### Mac 에이전트 연결하기
 
