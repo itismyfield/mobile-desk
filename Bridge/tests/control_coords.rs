@@ -2701,3 +2701,48 @@ fn screen_text_is_tappable_only_when_it_matches_the_display() {
         Err(BatchError::TapTextNotFound { .. })
     ));
 }
+
+#[tokio::test]
+async fn a_call_from_another_device_never_uses_the_hold_or_screenshot_setup() {
+    let hold = FakeHold::start(|_, _| None);
+    let sock = hold.sock();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let tablet = tokio::spawn(async move {
+        for _ in 0..3 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 256];
+            let n = socket.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..n]).contains("attach"));
+            socket
+                .write_all(b"{\"error\":\"inner_unavailable\"}\n")
+                .await
+                .unwrap();
+        }
+    });
+    let call = json!({ "addresses": [addr], "only": false }).to_string();
+    let target = ["--hold-sock", &sock, "--call-device", &call];
+    for args in [
+        &["display", "UDID-A"][..],
+        &["batch", "UDID-A", r#"[{"op":"home"}]"#],
+        &["launch-no-activate", "UDID-A", "com.example.app", "{}"],
+    ] {
+        let (ok, body) = run_control_ctl(&[&target[..], args].concat()).await;
+        assert!(!ok);
+        assert_eq!(body["code"], "inner_unavailable", "{body}");
+    }
+    tablet.await.unwrap();
+
+    let unknown = r#"{"addresses":[],"only":false}"#;
+    let target = ["--hold-sock", &sock, "--call-device", unknown];
+    let (ok, body) = run_control_ctl(&[&target[..], &["display"]].concat()).await;
+    assert!(!ok);
+    assert_eq!(body["code"], "call_device_unknown", "{body}");
+    assert!(hold.commands().is_empty());
+
+    let only = json!({ "addresses": [addr], "only": true }).to_string();
+    let target = ["--hold-sock", &sock, "--call-device", &only];
+    let (ok, body) = run_control_ctl(&[&target[..], &["display"]].concat()).await;
+    assert!(ok, "{body}");
+    assert_eq!(hold.commands(), ["display"]);
+}

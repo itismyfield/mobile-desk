@@ -99,6 +99,8 @@ private final class DeviceEngine: @unchecked Sendable {
     var seedCloseCount: Int { lock.withLock { releasedSeeds } }
     private var requests = [ControlEngineBridge.Request]()
     private let generation = UUID()
+    private let tailscaleIPs: [String]
+    init(tailscaleIPs: [String] = []) { self.tailscaleIPs = tailscaleIPs }
     private var heldFrontApp: (@Sendable () -> Void)?
     private var holdsFrontApp = false
     private var textLoss: ControlDeliveryOutcome?
@@ -149,7 +151,7 @@ private final class DeviceEngine: @unchecked Sendable {
             record("pauseMac")
             return .macControlUpdated
         case .status:
-            return .status(.init(state: "ready", tailscaleIPs: [], peers: 0, ready: true, armed: false,
+            return .status(.init(state: "ready", tailscaleIPs: tailscaleIPs, peers: 0, ready: true, armed: false,
                                  subnetConflict: false, txPackets: 0, rxPackets: 0, reflectedPackets: 0,
                                  footprint: 0, peakFootprint: 0))
         case .capabilities:
@@ -1482,7 +1484,7 @@ private enum CallRuntimeCheck {
 
             func start(
                 agentID: String,
-                deviceUDID: String?,
+                controlAddresses: [String],
                 callInstructionPacket: String?,
                 model: String?,
                 effort: String?
@@ -1847,8 +1849,10 @@ private enum CallRuntimeCheck {
             var continuation: AsyncStream<BridgeCallEvent>.Continuation?
             var sentUtterances: [String] = []
             var recordedTasks: [BridgeTaskFinishedEvent] = []
-            func start(agentID: String, deviceUDID: String?, callInstructionPacket: String?, model: String?, effort: String?) async throws -> BridgeCallStartResult {
-                BridgeCallStartResult(callID: "pc-task-1", agentID: agentID, status: "active")
+            private(set) var controlAddresses: [String]?
+            func start(agentID: String, controlAddresses: [String], callInstructionPacket: String?, model: String?, effort: String?) async throws -> BridgeCallStartResult {
+                self.controlAddresses = controlAddresses
+                return BridgeCallStartResult(callID: "pc-task-1", agentID: agentID, status: "active")
             }
             func events() -> AsyncStream<BridgeCallEvent> {
                 AsyncStream { c in self.continuation = c }
@@ -1871,6 +1875,22 @@ private enum CallRuntimeCheck {
                 return nil
             }
         }
+        for (own, expected) in [
+            (["100.64.0.1", "fd7a:115c:a1e0::1"], ["100.64.0.1:49202", "[fd7a:115c:a1e0::1]:49202"]),
+            (["100.64.0.2"], ["100.64.0.2:49202"]),
+            ([], [])
+        ] {
+            let session = MockPCSession()
+            let caller = Devices().runtime(engine: DeviceEngine(tailscaleIPs: own), bridgeSession: { session })
+            try? await caller.connectedTunnel.arm(grantID: UUID(), expiresAt: .now + .seconds(60))
+            caller.enteredForeground()
+            caller.screenUnlocked()
+            try await caller.startPCAgentCall(agentID: "alpha", model: "sonnet", effort: "low")
+            let sent = await session.controlAddresses
+            try check(sent == expected, "a call to a Mac agent says which device it is from")
+            await caller.stop()
+        }
+
         let pcSession = MockPCSession()
         let pcBox = StreamBox()
         let pcAcks = AckBox()

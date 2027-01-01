@@ -441,7 +441,7 @@ extension CallRuntime {
         do {
             _ = try await session.start(
                 agentID: connect.agentID,
-                deviceUDID: nil,
+                controlAddresses: await connectedTunnel.controlAddresses(),
                 callInstructionPacket: request.packet.instructions,
                 model: connect.model,
                 effort: connect.effort
