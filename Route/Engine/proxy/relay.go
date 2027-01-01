@@ -741,8 +741,17 @@ func (r *Relay) attachDenialLocked(req *turnRequest) string {
 }
 
 func (r *Relay) SetControlPaused(paused bool) error {
+	return r.setControlPaused(paused, false)
+}
+
+func (r *Relay) setControlPaused(paused, onlyUnnamed bool) error {
 	r.persistMu.Lock()
 	r.mu.Lock()
+	if onlyUnnamed && (!r.turnLiveLocked(r.now()) || r.turn.owner != OwnerMac || r.turn.named() || r.turn.call) {
+		r.mu.Unlock()
+		r.persistMu.Unlock()
+		return nil
+	}
 	previous := r.controlPaused
 	r.controlPaused = paused
 	var client *attachClient

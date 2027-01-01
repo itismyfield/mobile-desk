@@ -28,7 +28,7 @@ struct ControlLiveActivityWidget: Widget {
                         .accessibilityLabel(context.state.goalText)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                StopControlButton(turn: agent?.turn)
+                StopControlButton(turn: context.state.source.stopTarget(turn: agent?.turn))
             }
             .padding()
             .activityBackgroundTint(Color(uiColor: .systemBackground))
@@ -56,7 +56,7 @@ struct ControlLiveActivityWidget: Widget {
                     .frame(minHeight: 44)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    StopControlButton(turn: agent?.turn)
+                    StopControlButton(turn: context.state.source.stopTarget(turn: agent?.turn))
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {

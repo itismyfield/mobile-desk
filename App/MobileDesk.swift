@@ -281,7 +281,6 @@ final class MobileDeskAppDelegate: NSObject, UIApplicationDelegate {
         #if canImport(ActivityKit) && canImport(AppIntents)
         ControlActivityStopBus.shared.registerFallback { turn in
             await TunnelIPC.stopMacControlIfConnected(turn: turn)
-            await ControlLiveActivityManager.endAllHomeAgentImmediate()
         }
         ActivityPushTokenObserver.shared.start { snapshot in
             await Self.syncActivityPushTokens(snapshot)

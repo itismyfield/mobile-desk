@@ -336,32 +336,17 @@ func (r *Relay) releaseTurn(id string) bool {
 }
 
 func (r *Relay) StopControl(key string) error {
+	if key == "unnamed" {
+		return r.setControlPaused(true, true)
+	}
 	r.mu.Lock()
 	now := r.now()
 	r.settleTurnsLocked(now)
 	target := r.turn
-	if !r.turnLiveLocked(now) {
-		target = nil
-	}
-	if key != "" {
-		matches := func(t *controlTurn) bool { return t != nil && t.key() == key }
-		if !matches(target) {
-			target = r.parked
-		}
-		if !matches(target) {
-			r.mu.Unlock()
-			return nil
-		}
-	} else {
-		inCall := r.callActive || (target != nil && target.owner == OwnerApp)
-		if inCall && (target == nil || target.owner == OwnerApp || (target.named() && !target.call && r.attached == nil)) {
-			r.mu.Unlock()
-			return nil
-		}
-		if target == nil || !target.named() {
-			r.mu.Unlock()
-			return r.SetControlPaused(true)
-		}
+	if !r.turnLiveLocked(now) || target.owner != OwnerMac ||
+		(key == "" && !target.call) || (key != "" && key != target.key()) {
+		r.mu.Unlock()
+		return nil
 	}
 	if !target.call {
 		r.stoppedTurns = append(r.stoppedTurns, target.id)
@@ -369,13 +354,8 @@ func (r *Relay) StopControl(key string) error {
 			r.stoppedTurns = slices.Delete(r.stoppedTurns, 0, extra)
 		}
 	}
-	held := target == r.turn
 	client := r.dropTurnsLocked(target.same)
-	var clearSeq uint64
-	clearGoal := false
-	if held {
-		clearSeq, clearGoal = r.clearGoalLocked()
-	}
+	clearSeq, clearGoal := r.clearGoalLocked()
 	r.mu.Unlock()
 	if client != nil {
 		client.close()

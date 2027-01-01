@@ -11,6 +11,13 @@ enum ControlActivitySource: String, Codable, Hashable, Sendable {
         }
     }
 
+    func stopTarget(turn: String?) -> String {
+        switch self {
+        case .voiceCall: ""
+        case .homeAgent: turn.flatMap { $0.isEmpty ? nil : $0 } ?? "unnamed"
+        }
+    }
+
     var symbolName: String {
         switch self {
         case .voiceCall: "hand.tap.fill"

@@ -15,6 +15,10 @@ enum ControlLiveActivityCheck {
             checks += 1
         }
 
+        try check(ControlActivitySource.voiceCall.stopTarget(turn: nil) == "", "stop a call")
+        try check(ControlActivitySource.homeAgent.stopTarget(turn: nil) == "unnamed", "unnamed activity")
+        try check(ControlActivitySource.homeAgent.stopTarget(turn: "") == "unnamed", "unnamed notification")
+        try check(ControlActivitySource.homeAgent.stopTarget(turn: "a1") == "a1", "stop only the displayed turn")
         try check(ControlActivitySource.voiceCall.displayTitle == "Mobile Desk", "voiceCall title")
         try check(ControlActivitySource.homeAgent.displayTitle == "집 에이전트", "homeAgent title")
         try check(ControlActivitySource.voiceCall.symbolName == "hand.tap.fill", "voiceCall icon")
