@@ -42,6 +42,9 @@ final class CatchUpStore {
     static var pairingRequiredMessage: String {
         AppStrings.text("catchUpErrorPairingRequired", defaultValue: "Mac 연결이 필요합니다.")
     }
+    static var openDecisionHint: String {
+        AppStrings.text("decisionNotificationHint", defaultValue: "눌러서 결정을 확인하세요.")
+    }
     static var decisionClosedElsewhereMessage: String {
         CatchUpCard.decisionClosedElsewhereMessage
     }
@@ -346,6 +349,12 @@ final class CatchUpStore {
         applyAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
             isDeckPresented = true
         }
+    }
+
+    func openDecision(_ cardID: String, reduceMotion: Bool = false) async {
+        openDeck(reduceMotion: reduceMotion)
+        if engine.card(for: cardID) == nil { await refreshFromBridge() }
+        engine.bringToFront(cardID)
     }
 
     func closeDeck(reduceMotion: Bool = false) {
@@ -1139,6 +1148,8 @@ final class CatchUpStore {
                 return (uncertainDeliveryMessage, true)
             case .notPaired, .unauthorized:
                 return (pairingRequiredMessage, false)
+            case .conflict where card.isDecisionCard:
+                return (decisionClosedElsewhereMessage, false)
             default:
                 return (refused, false)
             }

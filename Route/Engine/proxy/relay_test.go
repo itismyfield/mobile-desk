@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1958,6 +1959,7 @@ func TestRelayNotifyOversizedAndSanitization(t *testing.T) {
 		ChannelID: " 12345\t",
 		Title:     longTitle,
 		Body:      longKorean,
+		Options:   []NotifyOption{{Ordinal: 1, Label: " 지금\n배포 "}, {Ordinal: 3, Label: "Wait"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1971,6 +1973,9 @@ func TestRelayNotifyOversizedAndSanitization(t *testing.T) {
 		captured.ChannelID != "12345" || captured.Title != longTitle || captured.Body != longKorean {
 		t.Fatalf("unexpected sanitized fields (no truncation expected): id_len=%d title_len=%d body_runes=%d kind=%q",
 			len(captured.ID), len(captured.Title), len([]rune(captured.Body)), captured.Kind)
+	}
+	if want := []NotifyOption{{Ordinal: 1, Label: "지금 배포"}, {Ordinal: 3, Label: "Wait"}}; !slices.Equal(captured.Options, want) {
+		t.Fatalf("unexpected options: %+v", captured.Options)
 	}
 }
 

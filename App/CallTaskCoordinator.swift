@@ -340,21 +340,18 @@ extension CallRuntime {
         let title = event.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (event.agentName.isEmpty ? "Mobile Desk" : event.agentName)
             : event.title
-        let body = event.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? CallTaskStatusController.spokenAnnouncement(for: event, defaults: defaults)
-            : event.summary
-        let identifier = "mobileDesk.ext.\(event.eventID)"
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        content.userInfo = [
-            "kind": event.kind,
-            "agent_id": event.agentID,
-            "channel_id": event.channelID ?? ""
-        ]
-        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        let body: String
+        if event.kind == ProxyNotificationRequest.decisionKind {
+            body = (event.options ?? []).map(\.label).joined(separator: "\n")
+        } else {
+            body = event.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? CallTaskStatusController.spokenAnnouncement(for: event, defaults: defaults)
+                : event.summary
+        }
+        ProxyNotificationRequest(
+            id: event.eventID, kind: event.kind, agentID: event.agentID, channelID: event.channelID ?? "",
+            title: title, body: body, options: event.options
+        ).post { _ in }
         #else
         _ = event
         #endif

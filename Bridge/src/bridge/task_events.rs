@@ -1,5 +1,5 @@
 use crate::bridge::adk::AdkClient;
-use crate::control::keychain::{NotifyKind, ProxyNotifyPayload};
+use crate::control::keychain::{NotifyKind, NotifyOption, ProxyNotifyPayload};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -37,6 +37,8 @@ pub struct TaskFinishedEvent {
     pub turn_id: Option<String>,
     pub title: String,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<NotifyOption>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -315,6 +317,7 @@ impl TaskEventHub {
             None,
             payload.title.clone(),
             payload.body.clone(),
+            payload.options.clone(),
         )
     }
 
@@ -330,6 +333,7 @@ impl TaskEventHub {
         turn_id: Option<String>,
         title: String,
         summary: String,
+        options: Vec<NotifyOption>,
     ) -> Option<TaskFinishedEvent> {
         let ev = {
             let mut inner = self.inner.lock().ok()?;
@@ -352,6 +356,7 @@ impl TaskEventHub {
                 turn_id,
                 title,
                 summary,
+                options,
             };
             if inner.history.len() >= MAX_HISTORY_EVENTS {
                 inner.history.pop_front();
@@ -467,6 +472,7 @@ impl TaskEventHub {
                         watched_turn,
                         agent_name.clone(),
                         String::new(),
+                        Vec::new(),
                     );
                 }
             }
@@ -843,6 +849,7 @@ mod tests {
             channel_id: String::new(),
             title: "Alpha: Build".to_owned(),
             body: "Done".to_owned(),
+            options: Vec::new(),
         };
         let first = hub
             .publish_notifier_item(&payload, Some("Alpha"))
