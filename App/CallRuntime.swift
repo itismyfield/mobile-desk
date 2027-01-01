@@ -137,7 +137,8 @@ final class CallRuntime: SkydiveCommandHost {
     #endif
     var pendingSetupDestination: CallSetupDestination?
     var setupNotice: String?
-    @ObservationIgnored private var phoneBusyNotice: String?
+    @ObservationIgnored private var controlDeliveryNotice: String?
+    @ObservationIgnored private var explainedImages = Set<ControlImageProblem>()
     #if os(iOS) && canImport(WebRTC)
     let peerSlot = ActivePeerSlot()
     var placeholderVideoPump: Task<Void, Never>?
@@ -1207,6 +1208,7 @@ final class CallRuntime: SkydiveCommandHost {
             }
             commands?.close()
             commands = nil
+            explainedImages.removeAll()
             liveDriver = nil
             sessionStartedConnectionID = nil
             consecutiveRemoteErrors = 0
@@ -1485,7 +1487,7 @@ final class CallRuntime: SkydiveCommandHost {
             return .rejected(error is CancellationError ? .cancelled : .routeLost)
         }
         let result = await perform(step, driver: driver)
-        if connectionID == activeConnectionID { await notePhoneBusy(result) }
+        if connectionID == activeConnectionID { await noteControlDelivery(result) }
         let routeBroken: Bool
         switch result {
         case .blocked(.routeLost, _), .rejected(.routeLost):
@@ -1501,7 +1503,7 @@ final class CallRuntime: SkydiveCommandHost {
         return result
     }
 
-    private func notePhoneBusy(_ result: ControlExecutionResult) async {
+    private func noteControlDelivery(_ result: ControlExecutionResult) async {
         let delivery: ControlStepDelivery?
         switch result {
         case .completed(let report), .blocked(_, let report): delivery = report.lastDelivery
@@ -1511,11 +1513,14 @@ final class CallRuntime: SkydiveCommandHost {
             let id = connectionID
             let turn = await connectedTunnel.controlTurn() ?? ControlTurn()
             guard connectionID == id else { return }
-            phoneBusyNotice = turn.busyNotice(defaults: defaults ?? .standard)
-            setupNotice = phoneBusyNotice
-        } else if delivery.outcome != .notSent, let phoneBusyNotice {
-            if setupNotice == phoneBusyNotice { setupNotice = nil }
-            self.phoneBusyNotice = nil
+            controlDeliveryNotice = turn.busyNotice(defaults: defaults ?? .standard)
+            setupNotice = controlDeliveryNotice
+        } else if let problem = ControlImageProblem(detail: delivery.detail) {
+            controlDeliveryNotice = problem.notice(defaults: defaults ?? .standard)
+            setupNotice = controlDeliveryNotice
+        } else if delivery.outcome != .notSent, let controlDeliveryNotice {
+            if setupNotice == controlDeliveryNotice { setupNotice = nil }
+            self.controlDeliveryNotice = nil
         }
     }
 
@@ -1526,6 +1531,19 @@ final class CallRuntime: SkydiveCommandHost {
         #endif
         publish()
         return result
+    }
+
+    private func explainControlImage(
+        in results: [SkydiveCommandResult], through transport: SkydiveTransport, connectionID: Int
+    ) async {
+        for result in results {
+            guard let problem = ControlImageProblem(detail: result.unsentDetail), !explainedImages.contains(problem),
+                  self.connectionID == connectionID, canControl else { continue }
+            let text = "[Mobile Desk] For this screen control step, nothing was sent because \(problem.modelReason)."
+            if await transport.sendText(text, connectionID: connectionID), self.connectionID == connectionID {
+                explainedImages.insert(problem)
+            }
+        }
     }
 
     func recordRejection(_ reason: SkydiveRejectionReason) {
@@ -1696,6 +1714,9 @@ final class CallRuntime: SkydiveCommandHost {
                     let sent = await transport.sendResults(results, heldModifiers: adapter.activeHeldModifiers, connectionID: connectionID)
                     if !sent, let responseToken {
                         runtime.idleMonitor.turnCompleted(connectionID: connectionID, token: responseToken)
+                    }
+                    if sent, !shouldHangup {
+                        await runtime.explainControlImage(in: results, through: transport, connectionID: connectionID)
                     }
                     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
                     if sent { runtime.testHarness.recordResultsSent(results.count) }

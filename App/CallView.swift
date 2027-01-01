@@ -316,6 +316,8 @@ struct CallView: View {
         case .tunnelUnavailable: "cellularErrorTunnelUnavailable"
         case .timedOut: "cellularErrorTimedOut"
         case .inUse: "cellularErrorInUse"
+        case .imageMissing: "cellularErrorImageMissing"
+        case .imageMountFailed: "cellularErrorImageMountFailed"
         case .cancelled, .failed: "cellularErrorFailed"
         }
     }

@@ -15,6 +15,33 @@ extension ControlTurn {
     }
 }
 
+enum ControlImageProblem: Sendable, Equatable {
+    case missing, mountFailed
+
+    init?(detail: String?) {
+        guard let failure = DeviceImageCacheFailure.fromMountDetail(detail) else { return nil }
+        self = failure == .ddiNotMounted ? .missing : .mountFailed
+    }
+
+    func notice(defaults: UserDefaults) -> String {
+        switch self {
+        case .missing:
+            AppStrings.text("controlImageMissing", defaultValue: "화면 조작에 필요한 개발자 지원 이미지가 이 기기에 없습니다. 기기를 다시 켜거나 iOS를 업데이트하면 없어집니다. 기기를 Mac에 연결하고 Xcode를 열어 준비가 끝나면 다시 요청하세요.", defaults: defaults)
+        case .mountFailed:
+            AppStrings.text("controlImageMountFailed", defaultValue: "화면 조작에 필요한 개발자 지원 이미지를 준비하지 못했습니다. 인터넷 연결을 확인하고 다시 요청하세요. 계속 안 되면 기기를 Mac에 연결하고 Xcode를 여세요.", defaults: defaults)
+        }
+    }
+
+    var modelReason: String {
+        switch self {
+        case .missing:
+            "the developer disk image is not mounted on this device, which happens after a restart or an iOS update. Do not try again now. Tell the user to connect the device to a Mac, open Xcode, wait until the device is ready and then ask again"
+        case .mountFailed:
+            "the developer disk image could not be mounted on this device. Do not try again now. Tell the user to check the internet connection and ask again, and to connect the device to a Mac and open Xcode if it still fails"
+        }
+    }
+}
+
 @MainActor
 final class LiveControlDriver: ControlActionDriver {
     struct Connection {

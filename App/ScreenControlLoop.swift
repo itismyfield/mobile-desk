@@ -107,7 +107,7 @@ actor ScreenControlCallLoop {
         let prior: Context
         var completed: [ControlStep]
         var actions: [ScreenControlActionRecord]
-        var dispatching: ControlStep?
+        var failure: String?
 
         init(id: UUID, prompt: String, prior: Context) {
             self.id = id
@@ -119,11 +119,11 @@ actor ScreenControlCallLoop {
 
         var interrupted: Context {
             .init(dialogue: prior.dialogue + [.init(request: prompt, question: nil)], completed: completed, actions: actions,
-                  failure: dispatching.map { "\($0.screenControlSummary) may have partly run." })
+                  failure: failure)
         }
 
         var failed: Context {
-            completed.count > prior.completed.count || actions.count > prior.actions.count || dispatching != nil ? interrupted : prior
+            completed.count > prior.completed.count || actions.count > prior.actions.count || failure != nil ? interrupted : prior
         }
     }
 
@@ -200,10 +200,10 @@ actor ScreenControlCallLoop {
         }
     }
 
-    private func updateWork(_ id: UUID, completed: [ControlStep], dispatching: ControlStep? = nil) {
+    private func updateWork(_ id: UUID, completed: [ControlStep], failure: String? = nil) {
         guard working?.id == id else { return }
         working?.completed = completed
-        working?.dispatching = dispatching
+        working?.failure = failure
     }
 
     private func endWork(_ id: UUID) {
@@ -354,7 +354,9 @@ actor ScreenControlCallLoop {
             switch command {
             case .act(let step):
                 do {
-                    let mapped = try turn.frame.normalized(step)
+                    guard let mapped = try? turn.frame.normalized(step) else {
+                        throw ScreenControlError.notSent("it points outside the screen")
+                    }
                     let before = step.isWait ? lastAction?.before : await hooks.look()
                     try Task.checkCancellation()
                     if step.usesCoordinates, let before, !before.front.isSame(as: turn.frame.look.front) {
@@ -362,7 +364,8 @@ actor ScreenControlCallLoop {
                         lastAction = .init(before: turn.frame.look, opensApp: true, completed: .now)
                         return .next
                     }
-                    updateWork(id, completed: turn.completed, dispatching: step)
+                    updateWork(id, completed: turn.completed,
+                               failure: "\(step.screenControlSummary) may have partly run.")
                     if turn.first == nil { turn.first = .now }
                     defer {
                         if !step.isWait || lastAction == nil {
@@ -370,10 +373,15 @@ actor ScreenControlCallLoop {
                         }
                     }
                     guard try await hooks.dispatch(mapped) else { throw ScreenControlError.actionFailed }
+                } catch ScreenControlError.notSent(let reason) {
+                    turn.failure = "\(step.screenControlSummary) was not sent because \(reason). Later commands were skipped."
+                    updateWork(id, completed: turn.completed, failure: turn.failure)
+                    return unfinished
                 } catch ScreenControlError.textUnconfirmed(let sent) {
                     turn.failure = sent
                         ? "type was sent, but the text did not show up on the screen. Check the field before typing again. Later commands, including return, were skipped."
                         : "type was not sent because the field lost its focus. Tap the field and type again. Later commands were skipped."
+                    updateWork(id, completed: turn.completed, failure: turn.failure)
                     return unfinished
                 } catch let error where !(error is CancellationError) {
                     turn.failure = "\(step.screenControlSummary) failed (\(error)) and may have partly run. Later commands were skipped."

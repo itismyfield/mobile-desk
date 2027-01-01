@@ -181,6 +181,8 @@ enum CellularControlError: Error, Sendable, Equatable {
     case notEnrolled
     case tunnelUnavailable
     case timedOut
+    case imageMissing
+    case imageMountFailed
     case cancelled
     case inUse
     case failed
@@ -234,6 +236,10 @@ enum CellularControlNotification: Sendable, Equatable {
             AppStrings.text("cellularErrorTimedOut", defaultValue: "연결 시간이 지났습니다. 비행기 모드를 끄고 다시 시도하세요.")
         case .failed(.inUse):
             AppStrings.text("cellularErrorInUse", defaultValue: "에이전트가 화면을 조작하고 있어 연결하지 못했습니다. 조작이 끝나면 다시 시도하세요.")
+        case .failed(.imageMissing):
+            AppStrings.text("cellularErrorImageMissing", defaultValue: "화면 조작에 필요한 개발자 지원 이미지가 이 기기에 없습니다. 비행기 모드를 끄고 기기를 Mac에 연결한 뒤 Xcode를 열어 준비가 끝나면 다시 시도하세요.")
+        case .failed(.imageMountFailed):
+            AppStrings.text("cellularErrorImageMountFailed", defaultValue: "화면 조작에 필요한 개발자 지원 이미지를 준비하지 못했습니다. 비행기 모드를 끄고 인터넷 연결을 확인한 뒤 다시 시도하세요. 계속 안 되면 기기를 Mac에 연결하고 Xcode를 여세요.")
         case .failed(.cancelled), .failed(.failed):
             AppStrings.text("cellularErrorFailed", defaultValue: "기기 제어를 연결하지 못했습니다. 비행기 모드를 끄고 기기 등록과 VPN을 확인하세요.")
         }

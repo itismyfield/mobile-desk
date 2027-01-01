@@ -48,10 +48,7 @@ private struct Peer: SkydivePeerConnection {
     }
 
     func sendDataChannelMessage(_ data: Data) async throws {
-        if await devices.failDataChannelSend {
-            throw WebRTCPeerError.negotiationFailed
-        }
-        await devices.sent(data)
+        try await devices.sent(data)
     }
     func setMicrophoneIsolated(_ isolated: Bool) async { await devices.isolate(isolated) }
     func microphoneLevel() async -> Double? { await devices.microphoneLevel }
@@ -103,6 +100,11 @@ private final class DeviceEngine: @unchecked Sendable {
     init(tailscaleIPs: [String] = []) { self.tailscaleIPs = tailscaleIPs }
     private var heldFrontApp: (@Sendable () -> Void)?
     private var holdsFrontApp = false
+    private var failure: (status: ControlEngineBridge.Status, detail: String)?
+    func failConnecting(_ status: ControlEngineBridge.Status, _ detail: String) {
+        lock.withLock { failure = (status, detail) }
+    }
+    func allowConnecting() { lock.withLock { failure = nil } }
     private var textLoss: ControlDeliveryOutcome?
     func loseText(_ outcome: ControlDeliveryOutcome?) { lock.withLock { textLoss = outcome } }
     var isHoldingFrontApp: Bool { lock.withLock { heldFrontApp != nil } }
@@ -239,9 +241,14 @@ private final class DeviceEngine: @unchecked Sendable {
             record("close")
             finish(.notSent)
         }
-        return .success(.init(supply: { [generation] id, port, fd in
+        return .success(.init(supply: { [self, generation] id, port, fd in
             guard generation == id, port == 51000, fd == 51000 else { return .invalidRequest }
-            finish(.notSent)
+            if let failure = lock.withLock({ failure }) {
+                callback(.completed(.init(operationID: request.operationID, stepID: request.stepID, status: failure.status,
+                                          delivery: .notSent, acceptedCount: 0, stage: 6, errorDetail: failure.detail)))
+            } else {
+                finish(.notSent)
+            }
             return .ok
         }, cancel: { [self] in record("cancel") }, release: {}))
     }
@@ -270,6 +277,7 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
     var peers: [Peer] = []
     var replies: [Data] = []
     var failDataChannelSend = false
+    var failNextMessage: String?
     var microphoneLevel: Double?
     var packetsFlow = true
     private var receivedPackets = 0
@@ -423,7 +431,15 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
 
     func refresh() { refreshCount += 1 }
     func open(_ peer: Peer) { peers.append(peer) }
-    func sent(_ data: Data) { replies.append(data) }
+    func sent(_ data: Data) throws {
+        if failDataChannelSend { throw WebRTCPeerError.negotiationFailed }
+        if let failNextMessage, let message = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+           message["type"] as? String == failNextMessage {
+            self.failNextMessage = nil
+            throw WebRTCPeerError.negotiationFailed
+        }
+        replies.append(data)
+    }
     var closeCount = 0
     func closed() { closeCount += 1 }
     func execute(_ step: ControlStep, stepID: UUID, screenRevision: Int, deadline: ContinuousClock.Instant) async -> ControlStepDelivery {
@@ -641,6 +657,9 @@ private enum CallRuntimeCheck {
         try await agentActionsInACall()
         try await injectedMemoriesTracking()
         try await liveControlDriverDDI()
+        try await developerImageInSkydive()
+        try await developerImageInScreenControl()
+        try await developerImageBeforeCall()
         try await liveControlDriverFrontApp()
         try await idleAutoHangup()
         try await questionWaitsForOwner()
@@ -650,6 +669,121 @@ private enum CallRuntimeCheck {
         #endif
         try await failures()
         print("CallRuntimeCheck passed \(count) scenarios")
+    }
+
+    private static let imageFailures: [(ControlEngineBridge.Status, String)] = [
+        (.unsupported, "ddi_not_mounted"), (.protocolError, "ddi_install_failed"), (.expired, "ddi_expired")
+    ]
+
+    private static func developerImageInSkydive() async throws {
+        var notices = [String]()
+        for (status, detail) in imageFailures {
+            let devices = Devices()
+            let engine = DeviceEngine()
+            engine.failConnecting(status, detail)
+            let runtime = devices.runtime(engine: engine)
+            let capture = Capture()
+            runtime.enteredForeground()
+            runtime.screenUnlocked()
+            try await runtime.signIn()
+            await runtime.startScreenShare(capture: capture.start)
+            capture.ready(ScreenVideoLayout(screenWidth: 1024, screenHeight: 768)!)
+            try await eventually("\(detail) call can control") { runtime.canControl && runtime.isScreenSharing }
+
+            func replies(_ type: String) -> [[String: Any]] {
+                devices.replies.compactMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                    .filter { $0["type"] as? String == type }
+            }
+            func submit(_ id: String) async {
+                await devices.peers.last!.receive(Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"\#(id)","command":{"type":"computer.press","name":"home"}}]}"#.utf8))
+            }
+            func press(_ id: String) async throws -> String? {
+                let count = replies("computer.command.results").count
+                await submit(id)
+                try await eventually("\(detail) result of \(id)") { replies("computer.command.results").count == count + 1 }
+                return (replies("computer.command.results").last?["results"] as? [[String: Any]])?.first?["status"] as? String
+            }
+            if detail == "ddi_not_mounted" {
+                devices.failNextMessage = "input.text.append"
+                try check(try await press("first") == "failed", "the result arrives even if its explanation fails")
+                try await eventually("failed explanation") { devices.failNextMessage == nil }
+            } else if detail == "ddi_install_failed" {
+                devices.failNextMessage = "computer.command.results"
+                await submit("first")
+                try await eventually("failed result") { devices.failNextMessage == nil }
+                await devices.peers.last!.receive(Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"stop","command":{"type":"computer.stop"}}]}"#.utf8))
+                try await eventually("stop after failed result") { replies("computer.command.results").count == 1 }
+                try check(replies("input.text.append").isEmpty, "a stop does not deliver a stale explanation")
+            }
+            try check(try await press("first") == "failed", "\(detail) fails the command")
+            try await eventually("\(detail) is explained on the call screen") { runtime.setupNotice?.contains("Xcode") == true }
+            notices.append(runtime.setupNotice!)
+            try await eventually("\(detail) is explained to ChatGPT") { replies("input.text.append").count == 1 }
+            let reason = replies("input.text.append")[0]["text"] as? String ?? ""
+            try check(reason.contains("nothing was sent") && reason.contains("developer disk image") && reason.contains("Xcode"),
+                      "\(detail) tells ChatGPT the real reason")
+            let order = devices.replies.compactMap { (try? JSONSerialization.jsonObject(with: $0) as? [String: Any])?["type"] as? String }
+            try check(order.suffix(2) == ["computer.command.results", "input.text.append"], "\(detail) reason follows the result")
+            try check(try await press("second") == "failed", "\(detail) still fails")
+            try check(engine.steps.isEmpty, "\(detail) sends nothing to the device")
+            engine.allowConnecting()
+            try check(try await press("third") == "succeeded", "control works once the image is ready")
+            try check(replies("input.text.append").count == 1, "\(detail) is explained to ChatGPT once in a call")
+            try check(runtime.setupNotice == nil && engine.steps.count == 1, "\(detail) notice goes away when control works")
+            await runtime.stop()
+        }
+        try check(notices[0] != notices[1] && notices[1] == notices[2], "a missing image and a failed mount are told apart")
+    }
+
+    private static func developerImageInScreenControl() async throws {
+        for (status, detail) in imageFailures {
+            let devices = Devices()
+            let engine = DeviceEngine()
+            engine.failConnecting(status, detail)
+            let voice = ScreenControlVoice()
+            voice.script = [#"{"type":"goal","text":"Tap the button"},{"type":"tap","x":0.5,"y":0.5}"#, #"{"type":"fail","text":"Connect to Xcode"}"#]
+            let capture = Capture()
+            let credentials = ScreenControlCredentials(box: Keychain())
+            try credentials.save(.init(clientID: "fixture", subject: "mock", access: "mock",
+                                       refresh: "mock", expiresAt: .distantFuture))
+            let runtime = CallRuntime(authStore: devices.auth, transport: devices, keychain: devices.keychain,
+                                      screenShareCapture: capture.start, isLiveCallSupported: true,
+                                      tunnel: engine.tunnel(), loadProfile: { CallProfile() }, loadMemories: { [] },
+                                      dictationBackend: voice, bridgeAudioActivator: devices,
+                                      onBridgeSpeak: { voice.spoken.append($0) }, screenControlCredentials: credentials,
+                                      screenControlSend: { try await voice.respond($0) })
+            runtime.enteredForeground()
+            runtime.screenUnlocked()
+            try await runtime.restoreAccount()
+            runtime.updateCallAISelection(.init(chatGPTMode: .screenControl))
+            try await runtime.startCall()
+            capture.ready(ScreenVideoLayout(screenWidth: 1024, screenHeight: 768)!)
+            try await eventually("\(detail) dictation") { voice.emit != nil }
+            voice.emit?(.final("tap the button"))
+            try await eventually("\(detail) answer") { !voice.spoken.isEmpty }
+            let told = voice.messages[1]
+            try check(told.contains("tap(x: 0.5, y: 0.5) was not sent because the developer disk image") && told.contains("Xcode"),
+                      "\(detail) tells ChatGPT the real reason")
+            try check(!told.contains("may have partly run"), "\(detail) does not claim that the action may have run")
+            try check(runtime.setupNotice?.contains("Xcode") == true, "\(detail) is explained on the call screen")
+            try check(voice.spoken == ["Connect to Xcode"] && engine.steps.isEmpty, "\(detail) is spoken once and sends nothing")
+            await runtime.stop()
+        }
+    }
+
+    private static func developerImageBeforeCall() async throws {
+        for (status, detail) in imageFailures {
+            let engine = DeviceEngine()
+            engine.failConnecting(status, detail)
+            let runtime = Devices().runtime(engine: engine)
+            do {
+                try await runtime.openPrewarmedControlLink()
+                throw Failure(scenario: "\(detail) before a call", line: #line)
+            } catch let error as CellularControlError {
+                try check(CellularControlNotification.failed(error).message.contains("Xcode"),
+                          "\(detail) is explained when control is prepared before a call")
+            }
+        }
     }
 
     private static func liveControlDriverFrontApp() async throws {
