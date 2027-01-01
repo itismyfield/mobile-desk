@@ -12,6 +12,11 @@ struct BridgeTaskFinishedEvent: Codable, Sendable, Equatable {
     let title: String
     let summary: String
     let options: [NotificationOption]?
+    private let notificationBody: String?
+
+    var decisionNotificationBody: String {
+        notificationBody ?? (options ?? []).map(\.label).joined(separator: "\n")
+    }
 
     private enum CodingKeys: String, CodingKey {
         case seq
@@ -25,6 +30,7 @@ struct BridgeTaskFinishedEvent: Codable, Sendable, Equatable {
         case title
         case summary
         case options
+        case notificationBody = "notification_body"
     }
 
     init(
@@ -51,6 +57,7 @@ struct BridgeTaskFinishedEvent: Codable, Sendable, Equatable {
         self.title = title
         self.summary = summary
         self.options = options
+        self.notificationBody = nil
     }
 
     static func sanitizeField(_ raw: String, maxUTF8Bytes: Int = 180) -> String {

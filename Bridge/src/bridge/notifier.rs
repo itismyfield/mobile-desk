@@ -418,12 +418,21 @@ async fn poll_and_push_once(
             item.options.clear();
         }
         let agent_name = catalog.get(&item.agent_id).map(|info| info.display_name());
-        let _ = hub.publish_notifier_item(&item, agent_name);
-        if item.kind == NotifyKind::Decision
-            && !item.body.is_empty()
-            && let Some(source) = catchup.items.iter().find(|source| source.id == item.id)
-        {
-            item.body = decision_body(source);
+        let notification_body = if item.kind == NotifyKind::Decision && !item.body.is_empty() {
+            catchup
+                .items
+                .iter()
+                .find(|source| source.id == item.id)
+                .map(decision_body)
+        } else {
+            None
+        };
+        let fallback = notification_body
+            .as_deref()
+            .filter(|body| item.options.is_empty() && !body.is_empty());
+        let _ = hub.publish_notifier_item(&item, agent_name, fallback);
+        if let Some(body) = notification_body {
+            item.body = body;
         }
         if !tracker.deferred.iter().any(|p| p.id == item.id) {
             tracker.deferred.push(item);
@@ -1729,6 +1738,7 @@ mod tests {
             assert!(sent(id).get("options").is_none());
             assert!(spoken(id).get("options").is_none());
             let body = sent(id)["body"].as_str().unwrap();
+            assert_eq!(spoken(id)["notification_body"], body);
             assert!(body.ends_with(&format!("\nLabel {id} {last}")), "{body}");
         }
         assert!(!kept.contains("Description") && !kept.contains("Detail"));
@@ -1736,6 +1746,7 @@ mod tests {
             let title = sent(id)["title"].as_str().unwrap();
             assert!(title.ends_with(&format!("Title {id}")), "{title}");
             assert_eq!(sent(id)["body"], "");
+            assert!(spoken(id).get("notification_body").is_none());
             assert!(sent(id).get("options").is_none());
             assert_eq!(spoken(id)["summary"], "");
             assert!(spoken(id).get("options").is_none());

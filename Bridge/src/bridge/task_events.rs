@@ -37,6 +37,8 @@ pub struct TaskFinishedEvent {
     pub turn_id: Option<String>,
     pub title: String,
     pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notification_body: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<NotifyOption>,
 }
@@ -289,6 +291,7 @@ impl TaskEventHub {
         &self,
         payload: &ProxyNotifyPayload,
         agent_name: Option<&str>,
+        notification_body: Option<&str>,
     ) -> Option<TaskFinishedEvent> {
         let kind = match payload.kind {
             NotifyKind::Completed => "completed",
@@ -317,6 +320,7 @@ impl TaskEventHub {
             None,
             payload.title.clone(),
             payload.body.clone(),
+            notification_body.map(str::to_owned),
             payload.options.clone(),
         )
     }
@@ -333,6 +337,7 @@ impl TaskEventHub {
         turn_id: Option<String>,
         title: String,
         summary: String,
+        notification_body: Option<String>,
         options: Vec<NotifyOption>,
     ) -> Option<TaskFinishedEvent> {
         let ev = {
@@ -356,6 +361,7 @@ impl TaskEventHub {
                 turn_id,
                 title,
                 summary,
+                notification_body,
                 options,
             };
             if inner.history.len() >= MAX_HISTORY_EVENTS {
@@ -472,6 +478,7 @@ impl TaskEventHub {
                         watched_turn,
                         agent_name.clone(),
                         String::new(),
+                        None,
                         Vec::new(),
                     );
                 }
@@ -852,9 +859,12 @@ mod tests {
             options: Vec::new(),
         };
         let first = hub
-            .publish_notifier_item(&payload, Some("Alpha"))
+            .publish_notifier_item(&payload, Some("Alpha"), None)
             .expect("first publish");
-        assert!(hub.publish_notifier_item(&payload, Some("Alpha")).is_none());
+        assert!(
+            hub.publish_notifier_item(&payload, Some("Alpha"), None)
+                .is_none()
+        );
         assert_eq!(hub.event_agent_id("routine:r-1").as_deref(), Some("alpha"));
 
         let (replay, _rx, guard_a) = hub.subscribe("dev-a", Some(0), true);

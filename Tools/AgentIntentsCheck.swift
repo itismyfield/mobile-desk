@@ -128,6 +128,7 @@ private final class Fixture {
         self.catchUp = catchUp
         let conversations = Conversations(client: client, replyPollInterval: .milliseconds(10))
         host.agentActions = AgentActions(conversations: conversations, catchUp: catchUp) { [unowned self] in
+            _ = await client.cachedSnapshot()
             widgets.append(catchUp.engine.cards.filter(\.isUnansweredQuestion).count)
         }
         shortcuts = AgentShortcuts(
@@ -135,14 +136,6 @@ private final class Fixture {
             post: { [unowned self] in posted.append($0) }, show: { [unowned self] in opened.append($0) }
         )
         _ = try await client.loadSharedAgents()
-    }
-
-    func widgetUpdates(_ count: Int) async throws {
-        let limit = ContinuousClock.now + .seconds(5)
-        while widgets.count < count {
-            guard ContinuousClock.now < limit else { throw CheckFailure(message: "the widgets were not updated") }
-            try await Task.sleep(for: .milliseconds(2))
-        }
     }
 
     func decision(_ id: String) async throws -> DecisionEntity {
@@ -196,6 +189,7 @@ private enum AgentIntentsCheck {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("agent-intents-check-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         try everyActionIsOffered()
+        try fallbackNotifications()
         for entrance in Entrance.allCases {
             try await answers(folder, entrance)
             try await undelivered(folder, entrance)
@@ -206,6 +200,18 @@ private enum AgentIntentsCheck {
         try await agentsInShortcuts(folder)
         try await opinionsInShortcuts(folder)
         print("AgentIntents check passed (\(checks) checks)")
+    }
+
+    private static func fallbackNotifications() throws {
+        func event(_ fields: String) throws -> BridgeTaskFinishedEvent {
+            let json = #"{"event_id":"decision:one","source":"notifier","kind":"decision","agent_id":"alpha","agent_name":"Alpha","title":"One","summary":"Private description"\#(fields)}"#
+            return try JSONDecoder().decode(BridgeTaskFinishedEvent.self, from: Data(json.utf8))
+        }
+        let many = try event(#","notification_body":"First\nSecond\nThird\nFourth\nFifth""#)
+        try expect(many.options == nil && many.decisionNotificationBody == "First\nSecond\nThird\nFourth\nFifth", "show labels without buttons")
+        let buttons = try event(#","options":[{"ordinal":1,"label":"First"},{"ordinal":2,"label":"Second"}]"#)
+        try expect(buttons.decisionNotificationBody == "First\nSecond", "show the button labels")
+        try expect(try event("").decisionNotificationBody.isEmpty, "never show the spoken summary in a notification")
     }
 
     private static func everyActionIsOffered() throws {
@@ -221,7 +227,7 @@ private enum AgentIntentsCheck {
     private static func answers(_ folder: URL, _ entrance: Entrance) async throws {
         let f = try await Fixture(folder)
         try await entrance.chooseSecond(f)
-        try await f.widgetUpdates(1)
+        try expect(f.widgets.count == 1, "\(entrance) finishes after the widget snapshot is saved")
         try expect(
             await f.server.posts == [#"/api/mobile/v1/catchup/decision:one/selection {"option_ordinal":2}"#],
             "\(entrance) sends one answer"
@@ -241,7 +247,7 @@ private enum AgentIntentsCheck {
             } catch let error as AgentIntentError {
                 try expect(entrance == .shortcut && !error.message.isEmpty, "a shortcut says why")
             }
-            try await f.widgetUpdates(1)
+            try expect(f.widgets.count == 1, "\(entrance) finishes after the widget snapshot is saved")
             try expect(f.posted.count == 1, "\(entrance) \(trouble): one notification says so")
             let reason = switch trouble {
             case .offline: CatchUpStore.confirmedSendFailureMessage
@@ -286,7 +292,7 @@ private enum AgentIntentsCheck {
         } catch is AgentIntentError {
             try expect(entrance == .shortcut, "only the shortcut throws")
         }
-        try await f.widgetUpdates(1)
+        try expect(f.widgets.count == 1, "\(entrance) finishes after the widget snapshot is saved")
         try expect(f.posted.map(\.id) == ["decision:one"], "a late failure still belongs to the original decision")
         try expect(f.catchUp.engine.activeOrder.first == "decision:five", "a late failure does not move the card being read")
         try expect(f.widgets == [5], "a late failure leaves the decision open")
@@ -307,6 +313,7 @@ private enum AgentIntentsCheck {
             _ = try await opinion.perform()
             throw CheckFailure(message: "an undelivered opinion succeeded")
         } catch is AgentIntentError {}
+        try expect(f.widgets.count == 1, "opinion waits for the widget snapshot")
         try expect(f.posted.map(\.id) == ["decision:one"], "an undelivered opinion gives one notification")
         try expect(f.catchUp.engine.card(for: "decision:one")?.isUnansweredQuestion == true, "an opinion failure keeps the card open")
     }
@@ -349,6 +356,11 @@ private enum AgentIntentsCheck {
             try await f.answer("one", ["three"])
             throw CheckFailure(message: "an unknown option was accepted")
         } catch is AppIntentError {}
+        do {
+            try await f.answer("one", ["one 1", "one 2"])
+            throw CheckFailure(message: "two options were accepted for a single choice")
+        } catch is AppIntentError {}
+        try expect(f.posted.isEmpty, "invalid input is corrected before attempting delivery")
         try expect(await f.server.posts.isEmpty, "nothing was sent so far")
 
         try await f.answer("many", ["many 3", "many 1"])
@@ -358,6 +370,7 @@ private enum AgentIntentsCheck {
         opinion.decision = try await f.decision("open")
         opinion.text = "내일 해"
         _ = try await opinion.perform()
+        try expect(f.widgets.count == 3, "each answer and opinion waits for its widget snapshot")
         try expect(await f.server.posts == [
             #"/api/mobile/v1/catchup/decision:many/selection {"option_ordinals":[1,3]}"#,
             #"/api/mobile/v1/catchup/decision:five/selection {"option_ordinal":5}"#,
@@ -381,11 +394,12 @@ private enum AgentIntentsCheck {
         message.agent = try await f.agent("alpha")
         message.text = "일정 알려 줘"
         _ = try await message.perform()
+        try expect(f.widgets.count == 1, "send waits for the widget snapshot")
         let stop = StopAgentIntent()
         stop.shortcuts = f.shortcuts
         stop.agent = try await f.agent("alpha")
         _ = try await stop.perform()
-        try await f.widgetUpdates(2)
+        try expect(f.widgets.count == 2, "stop waits for the widget snapshot")
         try expect(await f.server.posts == [
             #"/api/mobile/v1/agents/alpha/messages {"channel_id":"41","text":"일정 알려 줘"}"#,
             #"/api/mobile/v1/agents/alpha/stop {"channel_id":"41"}"#

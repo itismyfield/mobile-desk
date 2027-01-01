@@ -342,7 +342,7 @@ extension CallRuntime {
             : event.title
         let body: String
         if event.kind == ProxyNotificationRequest.decisionKind {
-            body = (event.options ?? []).map(\.label).joined(separator: "\n")
+            body = event.decisionNotificationBody
         } else {
             body = event.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? CallTaskStatusController.spokenAnnouncement(for: event, defaults: defaults)

@@ -27,7 +27,9 @@ final class AgentShortcuts {
                 AppStrings.text("callActionInvalid", defaultValue: "요청이 올바르지 않아 실행하지 않았습니다.")
             ])
         }
-        return await request.run(on: host, callID: nil)
+        return await AgentActions.$waitsForWidgets.withValue(true) {
+            await request.run(on: host, callID: nil)
+        }
     }
 
     func respond(toAction action: String, on decision: ProxyNotificationRequest) async -> Bool {
@@ -107,7 +109,7 @@ extension CatchUpCard {
     }
 
     func ordinals(labels: [String]) -> [Int]? {
-        guard !labels.isEmpty, let question else { return nil }
+        guard !labels.isEmpty, let question, question.multiple || labels.count == 1 else { return nil }
         if question.multiple, labels == [Self.selectNoneLabel] { return [0] }
         let ordinals = labels.compactMap { label in question.options.first { $0.label == label }?.ordinal }
         return ordinals.count == labels.count ? ordinals : nil
