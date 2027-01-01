@@ -11,6 +11,7 @@ struct SkydiveCommandResult: Sendable, Equatable {
     let commandID: String
     let succeeded: Bool
     let timestamp: Int64
+    var unsentDetail: String?
 }
 
 enum SkydiveInboundEvent: Sendable, Equatable, CustomStringConvertible {
