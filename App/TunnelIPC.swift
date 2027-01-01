@@ -430,10 +430,32 @@ final class TunnelIPC: TunnelControlMessenger {
         }
     }
 
-    func stopMacControl(turn: String) async throws {
-        guard case .macControlUpdated = try await send(.stopMacControl(turn: turn)) else {
+    func stopMacControl(
+        turn: String,
+        homeAgentIDs: @MainActor () -> Set<String> = TunnelIPC.homeAgentIDs,
+        dismiss: @MainActor (Set<String>) async -> Void = TunnelIPC.dismissHomeAgents
+    ) async throws {
+        let displayed = turn.isEmpty ? [] : homeAgentIDs()
+        guard case .macControlStopped(let stopped) = try await send(.stopMacControl(turn: turn)) else {
             throw ControlRouteError.tunnelUnavailable
         }
+        if stopped && !displayed.isEmpty {
+            await dismiss(displayed)
+        }
+    }
+
+    private static func homeAgentIDs() -> Set<String> {
+        #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
+        ControlLiveActivityManager.homeAgentIDs
+        #else
+        []
+        #endif
+    }
+
+    private static func dismissHomeAgents(_ ids: Set<String>) async {
+        #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
+        await ControlLiveActivityManager.endHomeAgentImmediate { ids.contains($0) }
+        #endif
     }
 
     func setCallActive(_ active: Bool) async throws {

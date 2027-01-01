@@ -294,8 +294,12 @@ func RouteEngineStopMacControl(turn *C.char) C.int {
 	if n == nil || n.relay == nil || turn == nil {
 		return 1
 	}
-	if n.relay.StopControl(C.GoString(turn)) != nil {
+	stopped, err := n.relay.StopControl(C.GoString(turn))
+	if err != nil {
 		return 2
+	}
+	if !stopped {
+		return 3
 	}
 	return 0
 }

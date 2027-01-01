@@ -741,16 +741,17 @@ func (r *Relay) attachDenialLocked(req *turnRequest) string {
 }
 
 func (r *Relay) SetControlPaused(paused bool) error {
-	return r.setControlPaused(paused, false)
+	_, err := r.setControlPaused(paused, false)
+	return err
 }
 
-func (r *Relay) setControlPaused(paused, onlyUnnamed bool) error {
+func (r *Relay) setControlPaused(paused, onlyUnnamed bool) (bool, error) {
 	r.persistMu.Lock()
 	r.mu.Lock()
 	if onlyUnnamed && (!r.turnLiveLocked(r.now()) || r.turn.owner != OwnerMac || r.turn.named() || r.turn.call) {
 		r.mu.Unlock()
 		r.persistMu.Unlock()
-		return nil
+		return false, nil
 	}
 	previous := r.controlPaused
 	r.controlPaused = paused
@@ -781,7 +782,7 @@ func (r *Relay) setControlPaused(paused, onlyUnnamed bool) error {
 	if clearGoal {
 		go r.dispatchGoalClear(clearSeq)
 	}
-	return err
+	return err == nil, err
 }
 
 func (r *Relay) Configure(trustRaw []byte, ports []uint16, memStats MemoryStatsFunc) error {

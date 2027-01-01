@@ -238,11 +238,14 @@ final class FlowBridge: @unchecked Sendable {
         RouteEngineSetMacControlPaused(paused ? 1 : 0) == 0
     }
 
-    func stopMacControl(turn: String) -> Bool {
+    func stopMacControl(turn: String) -> Bool? {
         var turnChars = Array(turn.utf8CString)
-        return turnChars.withUnsafeMutableBufferPointer { buf -> Bool in
-            guard let ptr = buf.baseAddress else { return false }
-            return RouteEngineStopMacControl(ptr) == 0
+        return turnChars.withUnsafeMutableBufferPointer { buf in
+            switch RouteEngineStopMacControl(buf.baseAddress) {
+            case 0: true
+            case 3: false
+            default: nil
+            }
         }
     }
 

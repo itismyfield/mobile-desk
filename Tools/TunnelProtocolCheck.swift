@@ -212,7 +212,7 @@ enum TunnelProtocolCheck {
             .setTaildropEnabled(false), .listReceivedFiles, .clearReceivedFile(id: "file-1")
         ]
         let replies: [TunnelReply] = [
-            .macControlUpdated,
+            .macControlUpdated, .macControlStopped(true), .macControlStopped(false),
             .status(status), .loginURL(nil), .loginURL(URL(string: "about:blank")),
             .loggedOut(serverConfirmed: true), .loggedOut(serverConfirmed: false),
             .proxyConfigured, .proxyInnerOpened(proxyStatus), .proxyStatus(proxyStatus), .proxyCleared,
@@ -232,6 +232,7 @@ enum TunnelProtocolCheck {
         try expect(!TunnelPorts(client: 80, service: 49152).isValid, "low port")
         try networkPlan()
         try await combined()
+        try await stopActivities()
         try await taildropInbox()
         try await v2(grant)
         #if TUNNEL_EXTENSION_CHECK
@@ -426,6 +427,37 @@ enum TunnelProtocolCheck {
         } catch ControlRouteError.routeBusy {}
     }
 
+    private static func stopActivities() async throws {
+        var visible: Set<String> = ["first"]
+        var ended = [Set<String>]()
+        var response: TunnelReply = .macControlStopped(true)
+        let ipc = TunnelIPC(ports: { _ in nil }) { _ in
+            await Task.yield()
+            visible.insert("next")
+            return try JSONEncoder().encode(response)
+        }
+        func stop(_ turn: String) async throws {
+            try await ipc.stopMacControl(turn: turn, homeAgentIDs: { visible }) { ids in
+                ended.append(ids)
+                visible.subtract(ids)
+            }
+        }
+        try await stop("a1")
+        try expect(ended == [["first"]] && visible == ["next"], "leave activities that arrived during stop")
+        response = .macControlStopped(false)
+        try await stop("a1")
+        response = .rejected(.unavailable)
+        do {
+            try await stop("a2")
+            throw Failure(check: "missing stop rejection")
+        } catch ControlRouteError.tunnelUnavailable {}
+        response = .macControlStopped(true)
+        try await stop("")
+        try expect(ended.count == 1 && visible == ["next"], "stale, failed and call stops leave the goal alone")
+        try await stop("unnamed")
+        try expect(ended == [["first"], ["next"]] && visible.isEmpty, "stop unnamed program immediately")
+    }
+
     private static func combined() async throws {
         let id = UUID()
         let deadline = ControlConsentGuard.noDeadline
@@ -439,7 +471,8 @@ enum TunnelProtocolCheck {
             switch command {
             case .capabilities: reply = .rejected(.unsupportedVersion)
             case .reflection: throw Failure(check: "missing capabilities")
-            case .setMacControlPaused, .stopMacControl: reply = .macControlUpdated
+            case .setMacControlPaused: reply = .macControlUpdated
+            case .stopMacControl: reply = .macControlStopped(true)
             case .setCallActive: reply = .callStateUpdated
             case .setActivityPushTokens: reply = .activityPushTokensUpdated
             case .status: reply = .status(status)

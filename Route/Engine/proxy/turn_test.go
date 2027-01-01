@@ -242,8 +242,8 @@ func TestStopEndsOnlyTheTurnOfTheAgentInControl(t *testing.T) {
 	_, br, line := desk.attach()
 	requireAttached(t, line)
 	mail.requireBusy("desk")
-	if err := relay.StopControl(relay.Status().Turn.Key); err != nil {
-		t.Fatal(err)
+	if stopped, err := relay.StopControl(relay.Status().Turn.Key); err != nil || !stopped {
+		t.Fatalf("expected a confirmed stop: %v", err)
 	}
 	if _, err := br.ReadByte(); err == nil {
 		t.Fatal("expected the connection of the stopped agent to close")
@@ -277,18 +277,18 @@ func TestPauseStaysOnAfterARestart(t *testing.T) {
 	_, _, line := startAttach(t, relay.handleConn, firstMac, desk.token)
 	requireAttached(t, line)
 	failing = true
-	if err := relay.StopControl("unnamed"); !errors.Is(err, ErrStateNotSaved) || relay.Status().ControlPaused {
+	if stopped, err := relay.StopControl("unnamed"); stopped || !errors.Is(err, ErrStateNotSaved) || relay.Status().ControlPaused {
 		t.Fatalf("a pause that was not saved must not look on: %v", err)
 	}
 	waitDetached(t, relay)
 	failing = false
-	if err := relay.StopControl("unnamed"); err != nil || relay.Status().ControlPaused {
+	if stopped, err := relay.StopControl("unnamed"); err != nil || stopped || relay.Status().ControlPaused {
 		t.Fatalf("a late stop must not block all agents: %v", err)
 	}
 	_, _, line = startAttach(t, relay.handleConn, firstMac, desk.token)
 	requireAttached(t, line)
-	if err := relay.StopControl("unnamed"); err != nil {
-		t.Fatal(err)
+	if stopped, err := relay.StopControl("unnamed"); err != nil || !stopped {
+		t.Fatalf("expected a confirmed stop for an unnamed program: %v", err)
 	}
 	desk.requireRefused("control_paused")
 
@@ -355,7 +355,7 @@ func TestCallMarkCountsOnlyDuringACall(t *testing.T) {
 	if tokens := fetchActivityTokens(relay, mail.ip, mail.token); strings.Contains(tokens, `"error"`) {
 		t.Fatalf("a call must keep its connection while control is paused: %s", tokens)
 	}
-	if err := relay.StopControl(""); err != nil {
+	if _, err := relay.StopControl(""); err != nil {
 		t.Fatal(err)
 	}
 	mail.requireTurn()
@@ -366,20 +366,23 @@ func TestStopReachesOnlyTheTurnThatWasShown(t *testing.T) {
 		relay, _, desk, mail := twoAgents(t, secondIP)
 		desk.requireTurn()
 		shown := relay.Status().Turn.Key
-		stop := func(key string) {
+		stop := func(key string, want bool) {
 			t.Helper()
-			if err := relay.StopControl(key); err != nil || relay.Status().ControlPaused {
-				t.Fatalf("a stop for one agent must not block every agent: %v", err)
+			stopped, err := relay.StopControl(key)
+			if err != nil || stopped != want || relay.Status().ControlPaused {
+				t.Fatalf("stop returned %v, %v, want %v with all agents still allowed", stopped, err, want)
 			}
 		}
 		desk.post("release")
-		stop(shown)
+		stop(shown, false)
 		mail.requireTurn()
-		stop(shown)
-		stop("unnamed")
-		stop("")
+		stop(shown, false)
+		stop("unnamed", false)
+		stop("", false)
 		mail.requireTurn()
-		stop(relay.Status().Turn.Key)
+		key := relay.Status().Turn.Key
+		stop(key, true)
+		stop(key, false)
 		mail.requireRefused("turn_stopped")
 		desk.requireTurn()
 	}
@@ -396,8 +399,8 @@ func TestStoppingACallKeepsTheTurnThatWaitsForIt(t *testing.T) {
 		if shown {
 			key = relay.Status().Turn.Key
 		}
-		for range 2 {
-			if err := relay.StopControl(key); err != nil || relay.Status().ControlPaused {
+		for _, want := range []bool{true, false} {
+			if stopped, err := relay.StopControl(key); err != nil || stopped != want || relay.Status().ControlPaused {
 				t.Fatalf("stopping the call failed: %v", err)
 			}
 		}
@@ -418,8 +421,8 @@ func TestStaleStopDoesNotEndTheTurnParkedByACall(t *testing.T) {
 	relay.SetCallActive(true)
 	mail.call = true
 	mail.requireTurn()
-	if err := relay.StopControl(shown); err != nil {
-		t.Fatal(err)
+	if stopped, err := relay.StopControl(shown); err != nil || stopped {
+		t.Fatalf("a parked turn must not report a stop: %v", err)
 	}
 	mail.requireTurn()
 	mail.post("release")
@@ -433,7 +436,7 @@ func TestCallStopCannotEndAnAgentCommand(t *testing.T) {
 	requireAttached(t, line)
 	for _, active := range []bool{true, false} {
 		relay.SetCallActive(active)
-		if err := relay.StopControl(""); err != nil {
+		if _, err := relay.StopControl(""); err != nil {
 			t.Fatal(err)
 		}
 		requireEcho(t, conn, br, "still in control")
@@ -446,12 +449,12 @@ func TestStoppingControlInACallDoesNotBlockEveryAgent(t *testing.T) {
 	relay.SetCallActive(true)
 	app, _, line := attachApp(t, relay)
 	requireAttached(t, line)
-	if err := relay.StopControl(""); err != nil || relay.Status().ControlPaused {
+	if _, err := relay.StopControl(""); err != nil || relay.Status().ControlPaused {
 		t.Fatalf("only the call was in control: %v", err)
 	}
 	_ = app.Close()
 	waitDetached(t, relay)
-	if err := relay.StopControl(""); err != nil || relay.Status().ControlPaused {
+	if _, err := relay.StopControl(""); err != nil || relay.Status().ControlPaused {
 		t.Fatalf("the call already let go of the phone: %v", err)
 	}
 	relay.SetCallActive(false)
@@ -571,8 +574,8 @@ func TestTurnWireFormatIsSharedWithTheMac(t *testing.T) {
 	if got["ok"] != true {
 		t.Fatalf("expected the turn, got %v", got)
 	}
-	if err := relay.StopControl(relay.Status().Turn.Key); err != nil {
-		t.Fatal(err)
+	if stopped, err := relay.StopControl(relay.Status().Turn.Key); err != nil || !stopped {
+		t.Fatalf("expected a confirmed stop: %v", err)
 	}
 	expect("take", "stopped")
 }

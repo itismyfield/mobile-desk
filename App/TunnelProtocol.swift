@@ -600,6 +600,7 @@ enum TunnelReply: Codable, Sendable, Equatable {
     case loginURL(URL?)
     case loggedOut(serverConfirmed: Bool)
     case macControlUpdated
+    case macControlStopped(Bool)
     case callStateUpdated
     case activityPushTokensUpdated
     case rejected(TunnelRejection)

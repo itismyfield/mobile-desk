@@ -373,8 +373,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             guard bridge?.setMacControlPaused(paused) == true else { return .rejected(.unavailable) }
             return .macControlUpdated
         case .stopMacControl(let turn):
-            guard bridge?.stopMacControl(turn: turn) == true else { return .rejected(.unavailable) }
-            return .macControlUpdated
+            guard let stopped = bridge?.stopMacControl(turn: turn) else { return .rejected(.unavailable) }
+            return .macControlStopped(stopped)
         case .setCallActive(let active):
             guard bridge?.setCallActive(active) == true else { return .rejected(.unavailable) }
             return .callStateUpdated

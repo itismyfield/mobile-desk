@@ -149,7 +149,7 @@ private final class DeviceEngine: @unchecked Sendable {
         switch command {
         case .stopMacControl(let turn):
             record("stopMac" + turn)
-            return .macControlUpdated
+            return .macControlStopped(true)
         case .status:
             return .status(.init(state: "ready", tailscaleIPs: tailscaleIPs, peers: 0, ready: true, armed: false,
                                  subnetConflict: false, txPackets: 0, rxPackets: 0, reflectedPackets: 0,

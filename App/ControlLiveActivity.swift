@@ -469,10 +469,14 @@ final class ControlLiveActivityManager {
         await endHomeAgentImmediate { _ in true }
     }
 
+    static var homeAgentIDs: Set<String> {
+        Set(Activity<ControlActivityAttributes>.activities.compactMap { item in
+            item.content.state.source == .homeAgent ? item.id : nil
+        })
+    }
+
     static func endHomeAgentImmediate(where matches: (String) -> Bool) async {
-        let ids = Activity<ControlActivityAttributes>.activities.compactMap { item -> String? in
-            item.content.state.source == .homeAgent && matches(item.id) ? item.id : nil
-        }
+        let ids = homeAgentIDs.filter(matches)
         guard !ids.isEmpty else { return }
         let content = ActivityContent(
             state: ControlActivityAttributes.ContentState(active: false, goalText: String(localized: "goalStopped", defaultValue: "중지됨"), source: .homeAgent),

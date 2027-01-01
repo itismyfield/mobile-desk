@@ -335,7 +335,7 @@ func (r *Relay) releaseTurn(id string) bool {
 	return released
 }
 
-func (r *Relay) StopControl(key string) error {
+func (r *Relay) StopControl(key string) (bool, error) {
 	if key == "unnamed" {
 		return r.setControlPaused(true, true)
 	}
@@ -346,7 +346,7 @@ func (r *Relay) StopControl(key string) error {
 	if !r.turnLiveLocked(now) || target.owner != OwnerMac ||
 		(key == "" && !target.call) || (key != "" && key != target.key()) {
 		r.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	if !target.call {
 		r.stoppedTurns = append(r.stoppedTurns, target.id)
@@ -361,7 +361,7 @@ func (r *Relay) StopControl(key string) error {
 		client.close()
 	}
 	go r.refreshDisplay(clearSeq, clearGoal)
-	return nil
+	return true, nil
 }
 
 func (r *Relay) shownTurnLocked() *controlTurn {
