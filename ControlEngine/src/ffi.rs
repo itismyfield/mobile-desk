@@ -296,11 +296,14 @@ struct Active {
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 
 async fn close_session(binding: Binding, limit: Deadline, stop: &Cancel) -> Result<()> {
-    let active = ACTIVE
+    let mut active = ACTIVE
         .lock()
         .map_err(|_| Internal)?
         .take_if(|active| active.binding == binding)
         .ok_or(Blocked)?;
+    if let Some(session) = &mut active.session {
+        session.close_screen_text().await;
+    }
     let revoked = active.retire();
     limit
         .run(stop, async {

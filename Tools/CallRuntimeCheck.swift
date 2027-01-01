@@ -75,14 +75,12 @@ private final class Capture: ScreenShareSession {
         callbacks?.ready(layout)
     }
 
-    var timestamps: [ContinuousClock.Instant] = []
-    var currentFrameInfo: ScreenFrameInfo? {
-        guard let layout else { return nil }
-        return .init(layout: layout, capturedAt: timestamps.isEmpty ? .now : timestamps.removeFirst())
-    }
-    private(set) var snapshots = 0
+    var currentFrameInfo: ScreenFrameInfo? { layout.map { .init(layout: $0, capturedAt: .now) } }
+    var shade: UInt8 = 20
+    var currentPicture: ScreenPicture? { .init(cells: Array(repeating: shade, count: 100)) }
+    private(set) var encoded: [UInt8] = []
     func currentJPEG() -> Data? {
-        snapshots += 1
+        encoded.append(shade)
         return Data([1, 2, 3])
     }
     func discardFrames() { layout = nil }
@@ -101,6 +99,18 @@ private final class DeviceEngine: @unchecked Sendable {
     var seedCloseCount: Int { lock.withLock { releasedSeeds } }
     private var requests = [ControlEngineBridge.Request]()
     private let generation = UUID()
+    private var heldFrontApp: (@Sendable () -> Void)?
+    private var holdsFrontApp = false
+    var isHoldingFrontApp: Bool { lock.withLock { heldFrontApp != nil } }
+    func holdFrontApp() { lock.withLock { holdsFrontApp = true } }
+    func releaseFrontApp() {
+        let answer = lock.withLock {
+            holdsFrontApp = false
+            defer { heldFrontApp = nil }
+            return heldFrontApp
+        }
+        answer?()
+    }
 
     var events: [String] { lock.withLock { log } }
     var steps: [Data] { lock.withLock { requests.filter { $0.kind == .runStep }.map(\.input) } }
@@ -199,6 +209,16 @@ private final class DeviceEngine: @unchecked Sendable {
             guard fd == 50000, trust == Data([1]) else { return .failure(.invalidRequest) }
             record("connect")
             callback(.followUp(operationID: request.operationID, generation: generation, port: 51000))
+        case .observe where request.input == Data(#"{"query":"front_app"}"#.utf8):
+            let answer = { @Sendable in
+                callback(.completed(.init(operationID: request.operationID, stepID: request.stepID, status: .ok,
+                                          delivery: .notSent, acceptedCount: 0, payload: Data(#"{"pid":70}"#.utf8))))
+            }
+            let held = lock.withLock {
+                if holdsFrontApp { heldFrontApp = answer }
+                return holdsFrontApp
+            }
+            if !held { answer() }
         case .observe:
             let apps = Data(#"[{"bundle_id":"com.apple.mobilesafari","name":"Safari","path":"/Applications/Safari.app"},{"bundle_id":"com.apple.calculator","name":"Calculator","path":"/Applications/Calculator.app"}]"#.utf8)
             callback(.completed(.init(operationID: request.operationID, stepID: request.stepID, status: .ok,
@@ -214,7 +234,7 @@ private final class DeviceEngine: @unchecked Sendable {
             guard generation == id, port == 51000, fd == 51000 else { return .invalidRequest }
             finish(.notSent)
             return .ok
-        }, cancel: {}, release: {}))
+        }, cancel: { [self] in record("cancel") }, release: {}))
     }
 }
 
@@ -531,6 +551,7 @@ private enum CallRuntimeCheck {
         try await onDemandRecall()
         try await injectedMemoriesTracking()
         try await liveControlDriverDDI()
+        try await liveControlDriverFrontApp()
         try await idleAutoHangup()
         try await questionWaitsForOwner()
         try await notificationTextReply()
@@ -539,6 +560,38 @@ private enum CallRuntimeCheck {
         #endif
         try await failures()
         print("CallRuntimeCheck passed \(count) scenarios")
+    }
+
+    private static func liveControlDriverFrontApp() async throws {
+        let engine = DeviceEngine()
+        let grant = UUID()
+        let deadline = ContinuousClock.now + .seconds(30)
+        let channel = engine.ipc { _ in TunnelPorts(client: 49162, service: 49152) }
+        try await channel.open(grantID: grant, expiresAt: deadline, purpose: .deviceControl)
+        let driver = LiveControlDriver(ddi: .init(
+            cachedPath: { nil }, fetchFresh: { _ in nil }, invalidateForRetry: {},
+            recordFailure: { _ in }, recordSuccess: {}
+        )) { _, _, _ in nil }
+        driver.bind(channel: channel, grantID: grant, discover: engine.discover)
+        try check(await driver.frontAppPID() == nil, "the front app is unknown before control connects")
+        func tap() async -> ControlDeliveryOutcome {
+            await driver.execute(.tap(x: 0.5, y: 0.5), stepID: UUID(), screenRevision: 1, deadline: deadline).outcome
+        }
+        try check(await tap() == .accepted, "control connects")
+        try check(await driver.frontAppPID() == 70, "the front app comes from the control connection")
+        engine.holdFrontApp()
+        let query = Task { await driver.frontAppPID() }
+        try await eventually("front app query") { engine.isHoldingFrontApp }
+        query.cancel()
+        let next = Task { await tap() }
+        try await Task.sleep(for: .milliseconds(20))
+        try check(engine.steps.count == 1, "a step waits for the front app query")
+        engine.releaseFrontApp()
+        try check(await next.value == .accepted && engine.steps.count == 2, "the step runs after the query")
+        try check(!engine.events.contains("cancel") && engine.events.filter { $0 == "connect" }.count == 1,
+                  "a cancelled query keeps the control connection")
+        await driver.close()
+        await channel.disarm(grantID: grant)
     }
 
     private static func chatGPTScreenControl() async throws {
@@ -578,20 +631,22 @@ private enum CallRuntimeCheck {
         await gate.waitUntilStarted()
         await gate.resolve([.init(text: "late approved", approved: true), .init(text: "unapproved note", approved: false)])
         try await eventually("ScreenControl late memories") { runtime.injectedMemoryState == .loaded(1) }
-        let stale = ContinuousClock.now
-        capture.timestamps = [stale, stale, stale]
+        devices.duringInput = {
+            await runtime.enteredBackground()
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(300))
+                capture.shade = 200
+            }
+        }
         voice.emit?(.final("go home"))
         try await eventually("ScreenControl response") { !voice.spoken.isEmpty }
         try check(voice.spoken == ["Done"] && runtime.liveActivityText == "Open home", "goal and TTS")
-        try check(capture.snapshots == 2 && devices.actions == [.home], "capture, control, recapture")
-        try check(capture.timestamps.isEmpty, "ScreenControl waits past stale frames before encoding")
-        let cutoff = ContinuousClock.now
-        capture.timestamps = [cutoff, cutoff + .seconds(1)]
-        let fresh = try await capture.snapshot(after: cutoff)
-        try check(fresh.info.capturedAt > cutoff && capture.timestamps.isEmpty, "equal timestamps are stale")
-        capture.timestamps = [cutoff]
-        let fallback = try await capture.snapshot(after: cutoff, timeout: .zero)
-        try check(fallback.info.capturedAt == cutoff, "static screen returns latest frame at deadline")
+        try check(devices.actions == [.home] && capture.encoded == [20, 200], "ScreenControl waits for the new app before encoding")
+        #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+        try check(runtime.diagnostics.screenControlSteps.allSatisfy { $0.contains(" still front=app ") }, "steps log how the screen was read")
+        #endif
+        devices.duringInput = nil
+        runtime.enteredForeground()
         runtime.bridgeSpeechPlaybackDidFinish()
         voice.emit?(.final("open settings"))
         try await eventually("delayed SSE") { voice.release != nil }

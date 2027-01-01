@@ -1,5 +1,41 @@
 import Foundation
 
+@MainActor
+private final class MovingScreen: ScreenShareSession {
+    static let cells = 1000
+    let start = ContinuousClock.now
+    private(set) var elapsed = Duration.zero
+    private(set) var asked = 0
+    var firstDelay = Duration.milliseconds(10)
+    let picture: (Int) -> ScreenPicture
+    let front: (Int) -> FrontApp
+    var layout: ScreenVideoLayout? { .init(screenWidth: 1024, screenHeight: 768) }
+    var currentFrameInfo: ScreenFrameInfo? { .init(layout: layout!, capturedAt: start + elapsed) }
+    var currentPicture: ScreenPicture? { picture(milliseconds) }
+    private var milliseconds: Int { Int(elapsed / .milliseconds(1)) }
+
+    init(front: @escaping (Int) -> FrontApp, picture: @escaping (Int) -> ScreenPicture) {
+        self.front = front
+        self.picture = picture
+    }
+
+    func currentJPEG() -> Data? { Data(picture(milliseconds).cells) }
+    func discardFrames() {}
+    func stop() {}
+
+    func take(after action: LastAction?) async throws -> ScreenSnapshot {
+        try await snapshot(after: action, frontApp: {
+            self.asked += 1
+            self.elapsed += self.asked == 1 ? self.firstDelay : .milliseconds(10)
+            return self.front(self.milliseconds)
+        }, now: { self.start + self.elapsed }, sleep: { self.elapsed += $0 })
+    }
+
+    static func screen(_ shade: UInt8, changing count: Int = 0, to other: UInt8 = 200) -> ScreenPicture {
+        .init(cells: Array(repeating: other, count: count) + Array(repeating: shade, count: cells - count))
+    }
+}
+
 @main
 @MainActor
 private enum ScreenShareCaptureCheck {
@@ -14,12 +50,110 @@ private enum ScreenShareCaptureCheck {
         count += 1
     }
 
-    static func main() throws {
+    static func main() async throws {
         try layoutChecks()
+        try pictureChecks()
+        try await settleChecks()
         try bufferChecks()
         try streamChecks()
         try peerChecks()
         print("ScreenShareCaptureCheck passed \(count) offline checks")
+    }
+
+    private static func pictureChecks() throws {
+        let width = 70, height = 40, stride = width * 4 + 16
+        var pixels = [UInt8](repeating: 0, count: stride * height)
+        func picture() -> ScreenPicture? {
+            pixels.withUnsafeBytes { ScreenPicture(bgra: $0.baseAddress!, width: width, height: height, bytesPerRow: stride) }
+        }
+        let black = picture()!
+        try check(black.cells.count == 6 && black.isAllBlack)
+        for y in 0..<32 { for x in 32..<64 { for byte in 0..<3 { pixels[y * stride + x * 4 + byte] = 90 } } }
+        let lit = picture()!
+        try check(lit.cells == [0, 90, 0, 0, 0, 0] && !lit.isAllBlack && lit.changedCells(from: black) == 1)
+        try check(ScreenPicture(cells: [8]).changedCells(from: .init(cells: [0])) == 0)
+        try check(ScreenPicture(cells: [9]).changedCells(from: .init(cells: [0])) == 1)
+        try check(lit.changedCells(from: .init(cells: [1])) == 6)
+    }
+
+    private static func settleChecks() async throws {
+        typealias Screen = MovingScreen
+        let desk = Screen.screen(20), calculator = Screen.screen(120)
+        func action(_ screen: Screen, _ front: FrontApp, _ picture: ScreenPicture, opensApp: Bool) -> LastAction {
+            .init(before: .init(front: front, picture: picture), opensApp: opensApp, completed: screen.start)
+        }
+        func ends(_ screen: Screen, from low: Int, to high: Int, line: Int = #line) throws {
+            try check(screen.elapsed >= .milliseconds(low) && screen.elapsed <= .milliseconds(high), line: line)
+        }
+        func sees(_ shot: ScreenSnapshot, _ picture: ScreenPicture, line: Int = #line) throws {
+            try check(shot.settled && shot.look.picture == picture && shot.bytes == Data(picture.cells), line: line)
+        }
+
+        for knowsPID in [true, false] {
+            let home = FrontApp(pid: knowsPID ? 10 : nil, isMobileDesk: true)
+            let other = FrontApp(pid: knowsPID ? 20 : nil, isMobileDesk: false)
+            func lateSwitch(_ time: Int) -> ScreenPicture {
+                switch time {
+                case ..<100: desk
+                case ..<800: Screen.screen(20, changing: 20)
+                case ..<1200: Screen.screen(UInt8(20 + (time - 800) / 4))
+                default: calculator
+                }
+            }
+            let late = Screen(front: { $0 < 900 ? home : other }, picture: lateSwitch)
+            try sees(try await late.take(after: action(late, home, desk, opensApp: true)), calculator)
+            try ends(late, from: 1200, to: 1700)
+
+            for opensApp in [true, false] {
+                let early = Screen(front: { $0 < 100 ? home : other }, picture: { $0 < 700 ? desk : calculator })
+                try sees(try await early.take(after: action(early, home, desk, opensApp: opensApp)), calculator)
+                try ends(early, from: 700, to: 1200)
+            }
+
+            let ready = Screen(front: { _ in other }, picture: { _ in calculator })
+            try sees(try await ready.take(after: action(ready, home, desk, opensApp: true)), calculator)
+            try ends(ready, from: 200, to: 300)
+
+            let stuck = Screen(front: { _ in home }, picture: { _ in desk })
+            try sees(try await stuck.take(after: action(stuck, home, desk, opensApp: true)), desk)
+            try ends(stuck, from: 2500, to: 2710)
+        }
+
+        let app = FrontApp(pid: 20, isMobileDesk: false)
+        let moving = Screen(front: { _ in app }, picture: { Screen.screen(UInt8($0 / 10 % 250)) })
+        let video = try await moving.take(after: action(moving, app, desk, opensApp: false))
+        try check(!video.settled && video.look.picture == moving.currentPicture)
+        try ends(moving, from: 1000, to: 1210)
+        let slow = Screen(front: { _ in app }, picture: { Screen.screen(UInt8($0 / 10 % 250)) })
+        slow.firstDelay = .milliseconds(180)
+        try check(!(try await slow.take(after: action(slow, app, calculator, opensApp: false))).settled)
+        try ends(slow, from: 1000, to: 1210)
+        let opened = Screen(front: { _ in app }, picture: { Screen.screen(UInt8($0 / 10 % 250)) })
+        try check(!(try await opened.take(after: action(opened, .init(pid: 10, isMobileDesk: true), desk, opensApp: true))).settled)
+        try ends(opened, from: 2500, to: 2710)
+
+        let cursor = Screen(front: { _ in app }, picture: { Screen.screen(120, changing: $0 / 100 % 2 == 0 ? 0 : 4) })
+        try check(try await cursor.take(after: action(cursor, app, desk, opensApp: false)).settled)
+        try ends(cursor, from: 200, to: 300)
+
+        let animating = Screen(front: { _ in app }, picture: { $0 < 500 ? Screen.screen(UInt8(20 + $0 / 5)) : calculator })
+        try sees(try await animating.take(after: action(animating, app, desk, opensApp: false)), calculator)
+        try ends(animating, from: 500, to: 1000)
+
+        let unchanged = Screen(front: { _ in app }, picture: { _ in desk })
+        try sees(try await unchanged.take(after: action(unchanged, app, desk, opensApp: false)), desk)
+        try ends(unchanged, from: 1000, to: 1210)
+        let waited = Screen(front: { _ in app }, picture: { _ in desk })
+        let old = LastAction(before: .init(front: app, picture: desk), opensApp: true, completed: waited.start - .seconds(3))
+        try sees(try await waited.take(after: old), desk)
+        try ends(waited, from: 200, to: 300)
+
+        let first = Screen(front: { _ in app }, picture: { _ in desk })
+        try sees(try await first.take(after: nil), desk)
+        try check(first.asked == 1 && first.elapsed == .milliseconds(10))
+        let waitOnly = Screen(front: { _ in app }, picture: { _ in desk })
+        try sees(try await waitOnly.take(after: .init(before: nil, opensApp: false, completed: waitOnly.start)), desk)
+        try ends(waitOnly, from: 200, to: 300)
     }
 
     private static func layoutChecks() throws {

@@ -42,6 +42,7 @@ final class LiveControlDriver: ControlActionDriver {
     private var resolver: InstalledAppResolver?
     private(set) var closed = false
     private var preparing = false
+    private var frontQuery: Task<Int?, Never>?
     var isConnected: Bool { pinned != nil && !closed }
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
     static var lastAttachDiag = "none"
@@ -229,12 +230,22 @@ final class LiveControlDriver: ControlActionDriver {
         }
     }
 
+    func frontAppPID() async -> Int? {
+        if let frontQuery { return await frontQuery.value }
+        guard isConnected, let transport else { return nil }
+        let query = Task { await transport.observeFrontAppPID() }
+        frontQuery = query
+        defer { frontQuery = nil }
+        return await query.value
+    }
+
     func execute(
         _ step: ControlStep, stepID: UUID, screenRevision: Int, deadline: ContinuousClock.Instant
     ) async -> ControlStepDelivery {
         func reject(_ reason: ControlBlockReason) -> ControlStepDelivery {
             .init(stepID: stepID, outcome: .notSent, reason: reason)
         }
+        _ = await frontQuery?.value
         guard !closed, !Task.isCancelled else { return reject(.cancelled) }
         guard binding != nil else { return reject(.unsupported) }
         guard ContinuousClock.now < deadline else { return reject(.expired) }

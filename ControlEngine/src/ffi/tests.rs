@@ -1,6 +1,7 @@
 use super::*;
 use crate::device::tests::{DeviceState, PANEL, ipad_pro_13, iphone_pro_1206x2622, surface};
 use crate::input::{self, Event as InputEvent};
+use crate::screen_text;
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
@@ -1098,6 +1099,59 @@ fn close_input_session(binding: Binding) {
     assert_eq!(rx.recv_timeout(Duration::from_secs(4)).unwrap().0, 0);
     release(op);
     assert!(ACTIVE.lock().unwrap().is_none());
+}
+
+fn front_app(binding: Binding) -> Value {
+    let mut query = request();
+    query.kind = 4;
+    query.connection_generation = binding.0.into_bytes();
+    query.grant_id = binding.1.into_bytes();
+    query.input = Bytes::new(br#"{"query":"front_app"}"#);
+    let (tx, rx) = mpsc::channel();
+    let (status, op) = begin(&query, &tx);
+    assert_eq!(status, Success as i32);
+    let reply = rx.recv_timeout(Duration::from_secs(4)).unwrap();
+    release(op);
+    assert_eq!(reply.0, Success as i32);
+    serde_json::from_slice(&reply.5).unwrap()
+}
+
+#[test]
+fn front_app_is_read_on_one_connection_and_close_says_goodbye() {
+    let _guard = SESSION_TEST.lock().unwrap();
+    let device = prepared_hid();
+    let (wire, phone) = screen_text::tests::phone();
+    device.state.lock().unwrap().screen_text.push_back(wire);
+    let served = runtime().unwrap().spawn(phone.serve());
+    for _ in 0..2 {
+        assert_eq!(
+            front_app(device.binding),
+            json!({"pid": screen_text::tests::APP})
+        );
+    }
+    device.assert_tap(257, 1);
+    let phone = runtime().unwrap().block_on(served).unwrap();
+    assert_eq!((phone.requests, phone.goodbye), (2, true));
+}
+
+#[test]
+fn front_app_without_an_answer_keeps_control_and_stops_asking() {
+    let _guard = SESSION_TEST.lock().unwrap();
+    let device = prepared_hid();
+    for _ in 0..4 {
+        let (wire, mut phone) = screen_text::tests::phone();
+        phone.mute = true;
+        device.state.lock().unwrap().screen_text.push_back(wire);
+        runtime().unwrap().spawn(phone.serve());
+    }
+    for _ in 0..3 {
+        assert_eq!(front_app(device.binding), json!({"pid": null}));
+    }
+    let asked = std::time::Instant::now();
+    assert_eq!(front_app(device.binding), json!({"pid": null}));
+    assert!(asked.elapsed() < Duration::from_millis(500));
+    assert_eq!(device.state.lock().unwrap().screen_text.len(), 1);
+    device.assert_tap(257, 1);
 }
 
 #[test]

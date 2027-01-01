@@ -5,6 +5,8 @@ struct ScreenControlFrame: Sendable {
     let format: Format
     let bytes: Data
     let layout: ScreenVideoLayout
+    let look: ScreenLook
+    let settled: Bool
 
     func normalized(_ step: ControlStep) throws -> ControlStep {
         func point(_ x: Double, _ y: Double) throws -> (x: Double, y: Double) {
@@ -57,6 +59,7 @@ struct ScreenControlTurn: Sendable {
             lines.append("Actions already dispatched: " + completed.map(\.screenControlSummary).joined(separator: ", "))
         }
         if let failure { lines.append("Previous batch stopped: " + failure) }
+        if !frame.settled { lines.append("The screen was still moving when this was captured.") }
         return lines.joined(separator: "\n")
     }
 }
@@ -67,6 +70,20 @@ extension ControlStep {
         case .typeText: "type"
         case .openURL: "open_url"
         default: String(describing: self)
+        }
+    }
+
+    var opensApp: Bool {
+        switch self {
+        case .openApp, .openURL, .openSetting, .home: true
+        default: false
+        }
+    }
+
+    var usesCoordinates: Bool {
+        switch self {
+        case .tap, .longPress, .swipe, .drag: true
+        default: false
         }
     }
 }

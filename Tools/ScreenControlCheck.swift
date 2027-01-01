@@ -3,6 +3,8 @@ import Foundation
 import Synchronization
 
 private let fullScreen = ScreenVideoLayout(screenWidth: 100, screenHeight: 100)!
+private let desk = ScreenLook(front: .init(pid: 10, isMobileDesk: true), picture: nil)
+private let calculator = ScreenLook(front: .init(pid: 20, isMobileDesk: false), picture: nil)
 private let checks = Mutex(0)
 
 private func check(_ passed: Bool, line: UInt = #line) {
@@ -17,6 +19,12 @@ private func arriving(_ commands: [ScreenControlCommand]) -> Events {
         for command in commands { stream.yield(.command(command)) }
         stream.yield(.completed(.now))
         stream.finish()
+    }
+}
+
+private extension ScreenControlFrame {
+    init(format: Format, bytes: Data, layout: ScreenVideoLayout) {
+        self.init(format: format, bytes: bytes, layout: layout, look: desk, settled: true)
     }
 }
 
@@ -108,7 +116,7 @@ private final class Recorder: Sendable {
         .init(capture: { _ in
             self.add("frame")
             return .init(format: .png, bytes: Data([UInt8(truncatingIfNeeded: self.frozen ? 0 : self.entries.count)]), layout: fullScreen)
-        }, dispatch: { step in
+        }, look: { desk }, dispatch: { step in
             self.add(step.screenControlSummary)
             return step != self.failing
         }, speak: { self.add("say " + $0) }, goal: { self.add("goal " + $0) },
@@ -376,7 +384,7 @@ struct ScreenControlCheck {
         check((try? frame.normalized(.drag(fromX: 0.5, fromY: 0.5, toX: 0.5, toY: 0.9, durationMilliseconds: 300))) == nil)
         let model = ScriptedModel([[.act(tap), .act(bar), .act(.home)], [.answer("done")]])
         let dispatched = Mutex<[ControlStep]>([])
-        let hooks = ScreenControlCallLoop.Hooks(capture: { _ in frame }, dispatch: { step in
+        let hooks = ScreenControlCallLoop.Hooks(capture: { _ in frame }, look: { desk }, dispatch: { step in
             dispatched.withLock { $0.append(step) }
             return true
         }, speak: { _ in }, goal: { _ in }, hardStop: {}, teardown: {})
@@ -538,7 +546,7 @@ struct ScreenControlCheck {
 
         let partial = Recorder(), base = partial.hooks
         let entered = AsyncStream<Void>.makeStream()
-        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, dispatch: { _ in
+        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, look: base.look, dispatch: { _ in
             entered.continuation.yield()
             try await Task.sleep(for: .seconds(30))
             return true
@@ -579,7 +587,7 @@ struct ScreenControlCheck {
         let gate = AsyncStream<Void>.makeStream()
         let entered = AsyncStream<Void>.makeStream()
         let base = recorder.hooks
-        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, dispatch: { step in
+        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, look: base.look, dispatch: { step in
             entered.continuation.yield()
             for await _ in gate.stream { break }
             check(!Task.isCancelled)
@@ -742,7 +750,7 @@ struct ScreenControlCheck {
 
         let entered = AsyncStream<Void>.makeStream()
         let live = Live(), base = Recorder().hooks
-        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, dispatch: { _ in
+        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, look: base.look, dispatch: { _ in
             entered.continuation.yield()
             try await Task.sleep(for: .seconds(30))
             return true
@@ -785,7 +793,7 @@ struct ScreenControlCheck {
 
         let gate = AsyncStream<Void>.makeStream(), entered = AsyncStream<Void>.makeStream()
         let live = Live(), recorder = Recorder(), base = recorder.hooks
-        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, dispatch: { step in
+        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, look: base.look, dispatch: { step in
             let result = try await base.dispatch(step)
             entered.continuation.yield()
             let wait = Task { for await _ in gate.stream { break } }
@@ -864,14 +872,80 @@ struct ScreenControlCheck {
         check(recorder.entries == ["frame", "home", "say done"])
     }
 
+    static func appChangeDuringResponse() async throws {
+        let first = #"{"type":"tap","x":0.1,"y":0.1}"#, second = #"{"type":"tap","x":0.9,"y":0.9}"#
+        func play(
+            line: UInt = #line, _ front: @escaping @Sendable (Int) -> ScreenLook
+        ) async throws -> (recorder: Recorder, messages: [String], actions: [LastAction?]) {
+            let live = Live(), recorder = Recorder(), base = recorder.hooks
+            let actions = Mutex<[LastAction?]>([])
+            let hooks = ScreenControlCallLoop.Hooks(capture: { action in
+                actions.withLock { $0.append(action) }
+                return try await base.capture(action)
+            }, look: { front(recorder.entries.count) }, dispatch: base.dispatch, speak: base.speak, goal: base.goal,
+               hardStop: base.hardStop, teardown: base.teardown, onAsk: { recorder.add("ask " + $0) }, onFail: base.onFail)
+            let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: hooks)
+            let turn = Task { try await loop.receive(.final("go")) }
+            try await eventually(line: line) { live.requests.count == 1 }
+            try live.delta("{\"commands\":[" + first)
+            try await eventually(line: line) { recorder.entries.count == 2 }
+            try live.delta("," + second)
+            try await eventually(line: line) { recorder.entries.count == 3 }
+            if live.requests.count == 1 { try live.complete("{\"commands\":[" + first + "," + second + "]}") }
+            try await eventually(line: line) { live.requests.count == 2 }
+            try live.complete(#"{"commands":[{"type":"answer","text":"done"}]}"#)
+            try await turn.value
+            return (recorder, try [live.message(0), live.message(1)], actions.withLock { $0 })
+        }
+        let sent = ["tap(x: 0.1, y: 0.1)", "tap(x: 0.9, y: 0.9)"]
+        let changed = try await play { $0 < 2 ? desk : calculator }
+        check(changed.recorder.entries == ["frame", sent[0], "frame", "say done"])
+        check(changed.messages[1].contains(sent[1] + " was not sent because another app came to the front."))
+        check(changed.messages[1].contains("Actions already dispatched: " + sent[0] + "\n"))
+        check(changed.actions[0] == nil && changed.actions[1]?.opensApp == true && changed.actions[1]?.before == desk)
+        let same = try await play { _ in desk }
+        check(same.recorder.entries == ["frame"] + sent + ["frame", "say done"])
+        check(!same.messages[1].contains("Previous batch stopped") && same.actions[1]?.opensApp == false)
+        let unknown = ScreenLook(front: .init(pid: nil, isMobileDesk: true), picture: nil)
+        check(try await play { _ in unknown }.recorder.entries == same.recorder.entries)
+        let left = ScreenLook(front: .init(pid: nil, isMobileDesk: false), picture: nil)
+        check(try await play { $0 < 2 ? unknown : left }.recorder.entries == changed.recorder.entries)
+    }
+
+    static func lastActions() async throws {
+        let seen = Mutex<[LastAction?]>([])
+        let wait = ControlStep.wait(milliseconds: 1)
+        let model = ScriptedModel([[.act(.key(.escape)), .act(wait)], [.act(wait)], [.act(.home)], [.answer("done")]])
+        let base = Recorder().hooks
+        let hooks = ScreenControlCallLoop.Hooks(capture: { action in
+            seen.withLock { $0.append(action) }
+            return try await base.capture(action)
+        }, look: base.look, dispatch: base.dispatch, speak: base.speak, goal: base.goal,
+           hardStop: base.hardStop, teardown: base.teardown)
+        try await ScreenControlCallLoop(model: model, instructions: "", hooks: hooks).receive(.final("go"))
+        let actions = seen.withLock { $0 }
+        check(actions.count == 4 && actions[0] == nil)
+        check(actions[1]?.before == desk && actions[1]?.opensApp == false)
+        check(actions[2] != nil && actions[2]?.before == nil && actions[2]?.opensApp == false)
+        check(actions[3]?.before == desk && actions[3]?.opensApp == true)
+        let steps: [ControlStep] = [.openApp(name: "Maps", bundleID: nil), .openSetting(.wifi), .home,
+                                    .openURL(url: "https://example.com", receiverName: "Safari", receiverBundleID: nil)]
+        check(steps.allSatisfy(\.opensApp) && !ControlStep.tap(x: 0, y: 0).opensApp)
+        for settled in [true, false] {
+            let frame = ScreenControlFrame(format: .jpeg, bytes: Data([1]), layout: fullScreen, look: desk, settled: settled)
+            let message = ScreenControlTurn(instructions: "", prompt: "go", frame: frame).message
+            check(message.contains("The screen was still moving when this was captured.") == !settled)
+        }
+    }
+
     static func stepLog() async throws {
-        check(ScreenControlStepLog(step: 1, captureMs: 120, firstMs: 900, fullMs: 2100, dispatchMs: 1500, summary: "goal,tap,tap").line
-            == "T1 cap=120ms first=900ms full=2100ms disp=1500ms goal,tap,tap")
-        check(ScreenControlStepLog(step: 2, captureMs: 1, firstMs: nil, fullMs: nil, dispatchMs: 0, summary: "ask").line
-            == "T2 cap=1ms first=- full=- disp=0ms ask")
+        check(ScreenControlStepLog(step: 1, captureMs: 120, settled: true, knowsFrontApp: true, firstMs: 900, fullMs: 2100, dispatchMs: 1500, summary: "goal,tap,tap").line
+            == "T1 cap=120ms still front=pid first=900ms full=2100ms disp=1500ms goal,tap,tap")
+        check(ScreenControlStepLog(step: 2, captureMs: 1, settled: false, knowsFrontApp: false, firstMs: nil, fullMs: nil, dispatchMs: 0, summary: "ask").line
+            == "T2 cap=1ms moving front=app first=- full=- disp=0ms ask")
         let logs = Mutex<[ScreenControlStepLog]>([])
         let live = Live(), recorder = Recorder(), base = recorder.hooks
-        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, dispatch: { step in
+        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, look: base.look, dispatch: { step in
             if step == .key(.escape) { try await Task.sleep(for: .milliseconds(400)) }
             return try await base.dispatch(step)
         }, speak: base.speak, goal: base.goal, hardStop: base.hardStop, teardown: base.teardown,
@@ -969,6 +1043,8 @@ struct ScreenControlCheck {
         try await stoppingDuringResponse()
         try await repeatedWhileArriving()
         try await heldAnswers()
+        try await appChangeDuringResponse()
+        try await lastActions()
         try await stepLog()
         let vault = Vault()
         let unauthorized = ScreenControlHTTPResponse(status: 401, data: Data())
@@ -1019,7 +1095,7 @@ struct ScreenControlCheck {
         let hooks = ScreenControlCallLoop.Hooks(capture: { _ in
             let count = events.withLock { $0.append("frame"); return $0.count }
             return .init(format: .png, bytes: Data([UInt8(count)]), layout: fullScreen)
-        }, dispatch: { step in
+        }, look: { desk }, dispatch: { step in
             events.withLock { log in
                 switch step {
                 case .openSetting(.wifi): log.append("wifi")
