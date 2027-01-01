@@ -1,7 +1,7 @@
 use crate::control::clock::only_time_passed;
 use crate::control::coords::{CoordsError, DisplayMetrics};
-use crate::control::typing::type_text;
 use mobile_desk_control::input::{Point, SETTINGS_BUNDLE, SETTINGS_SCREENS, settings_url};
+use mobile_desk_control::typing::{self, Stopped, Typist};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::future::Future;
@@ -57,12 +57,7 @@ pub struct ScreenElement {
 
 impl ScreenElement {
     fn matches_text(&self, needle_lower: &str, exact: bool) -> bool {
-        let candidates = [
-            Some(self.label.as_str()),
-            self.text.as_deref(),
-            self.value.as_deref(),
-        ];
-        for candidate in candidates.into_iter().flatten() {
+        for candidate in typing::Element::content(self) {
             if candidate.is_empty() {
                 continue;
             }
@@ -100,6 +95,30 @@ impl ScreenElement {
     }
 }
 
+impl typing::Element for ScreenElement {
+    fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    fn focused(&self) -> bool {
+        self.focused
+    }
+
+    fn center(&self) -> Option<(f64, f64)> {
+        Some((self.x?, self.y?))
+    }
+
+    fn content(&self) -> impl Iterator<Item = &str> {
+        [
+            Some(self.label.as_str()),
+            self.text.as_deref(),
+            self.value.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct ScreenSnapshot {
     pub elements: Vec<ScreenElement>,
@@ -107,6 +126,12 @@ pub struct ScreenSnapshot {
     pub screenshot_path: Option<String>,
     #[serde(skip)]
     pub app: Option<i64>,
+}
+
+impl AsRef<[ScreenElement]> for ScreenSnapshot {
+    fn as_ref(&self) -> &[ScreenElement] {
+        &self.elements
+    }
 }
 
 impl ScreenSnapshot {
@@ -853,7 +878,7 @@ pub trait ControlDriver {
     }
 }
 
-pub(crate) fn resolve_point(
+fn resolve_point(
     display: &DisplayMetrics,
     x: f64,
     y: f64,
@@ -1251,7 +1276,7 @@ fn prepare_action<'a>(
     }
 }
 
-pub(crate) async fn dispatch_prepared<D: ControlDriver>(
+async fn dispatch_prepared<D: ControlDriver>(
     driver: &mut D,
     prepared: PreparedAction<'_>,
 ) -> Result<(), BatchError> {
@@ -1650,7 +1675,7 @@ fn action_channel(action: &BatchAction) -> Option<ActionChannel> {
     }
 }
 
-pub(crate) async fn prepare_action_channel<D: ControlDriver>(
+async fn prepare_action_channel<D: ControlDriver>(
     driver: &mut D,
     channel: ActionChannel,
 ) -> Result<(), BatchError> {
@@ -1662,6 +1687,74 @@ pub(crate) async fn prepare_action_channel<D: ControlDriver>(
         }
         Err(err) => Err(err),
     }
+}
+
+struct DriverTypist<'a, D> {
+    driver: &'a mut D,
+    text: &'a str,
+    keyboard_connected: bool,
+}
+
+impl<D: ControlDriver> Typist for DriverTypist<'_, D> {
+    type Element = ScreenElement;
+    type Screen = ScreenSnapshot;
+    type Error = BatchError;
+
+    async fn read_screen(&mut self) -> Result<ScreenSnapshot, BatchError> {
+        if !self.driver.has_screen_reader() {
+            return Err(BatchError::InvalidAction(
+                "screen reader unavailable".into(),
+            ));
+        }
+        self.driver.read_screen(false).await
+    }
+
+    async fn connect_keyboard(&mut self) -> Result<bool, BatchError> {
+        prepare_action_channel(self.driver, ActionChannel::Paste).await?;
+        Ok(!self.keyboard_connected)
+    }
+
+    async fn tap(&mut self, _: &ScreenSnapshot, (x, y): (f64, f64)) -> Result<(), BatchError> {
+        prepare_action_channel(self.driver, ActionChannel::Touch).await?;
+        let tap = PreparedAction::Tap {
+            point: resolve_point(self.driver.display(), x, y, false)?,
+            hold_ms: TAP_HOLD_MS,
+        };
+        dispatch_prepared(self.driver, tap).await
+    }
+
+    async fn paste(&mut self) -> Result<(), BatchError> {
+        dispatch_prepared(self.driver, PreparedAction::Paste { text: self.text }).await
+    }
+
+    async fn wait_ms(&mut self, ms: u64) -> Result<(), BatchError> {
+        self.driver.sleep_ms(ms).await
+    }
+}
+
+async fn type_text<D: ControlDriver>(
+    driver: &mut D,
+    text: &str,
+    keyboard_connected: bool,
+    executed: usize,
+) -> Result<(), BatchError> {
+    let mut typist = DriverTypist {
+        driver,
+        text,
+        keyboard_connected,
+    };
+    typing::type_text(&mut typist, text)
+        .await
+        .map_err(|stopped| match stopped {
+            Stopped::BeforeSending(err) => err.at_action(executed, false),
+            Stopped::FocusLost => BatchError::NotSent(
+                "the text field lost its focus when the keyboard connected; tap the field and type again"
+                    .into(),
+            )
+            .at_action(executed, false),
+            Stopped::AfterSending(err) => err.at_action(executed, true),
+            Stopped::Unconfirmed(screen) => BatchError::TextUnconfirmed { screen, executed },
+        })
 }
 
 pub async fn execute_batch_with_options<D: ControlDriver>(

@@ -44,6 +44,16 @@ pub struct Received {
     pub input: Input,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seen {
+    KeyboardConnected,
+    Touch { x: u16, y: u16, down: bool },
+    Keys(Vec<u8>),
+    Pasteboard(String),
+}
+
+type Watcher = Arc<dyn Fn(Seen) + Send + Sync>;
+
 #[derive(Default)]
 struct Log {
     opened: usize,
@@ -56,9 +66,17 @@ struct Log {
 pub struct HidPeer {
     log: Arc<Mutex<Log>>,
     lines: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    watcher: Option<Watcher>,
 }
 
 impl HidPeer {
+    pub fn watched_by(watcher: impl Fn(Seen) + Send + Sync + 'static) -> Self {
+        Self {
+            watcher: Some(Arc::new(watcher)),
+            ..Self::default()
+        }
+    }
+
     pub fn dial(&self) -> DuplexStream {
         let (client, device) = tokio::io::duplex(1 << 20);
         let connection = {
@@ -68,6 +86,7 @@ impl HidPeer {
         };
         let line = Line {
             log: self.log.clone(),
+            watcher: self.watcher.clone(),
             connection,
             opened: Instant::now(),
             keyboard: None,
@@ -109,6 +128,7 @@ impl HidPeer {
 
 struct Line {
     log: Arc<Mutex<Log>>,
+    watcher: Option<Watcher>,
     connection: usize,
     opened: Instant,
     keyboard: Option<Dictionary>,
@@ -131,10 +151,14 @@ impl Line {
             while let Ok(message) = XPCMessage::decode(&pending) {
                 let length = u64::from_le_bytes(pending[8..16].try_into().unwrap()) as usize;
                 pending.drain(..XPC_HEADER_LEN + length);
+                let message = message.message.as_ref().and_then(XPCObject::as_dictionary);
+                if let Some(text) = message.and_then(pasteboard_text) {
+                    self.saw(|| Seen::Pasteboard(text));
+                    let done = reply("command", XPCObject::String("SET_REPLY".into()));
+                    wire.write_all(&data_frame(done)).await?;
+                    continue;
+                }
                 let request = message
-                    .message
-                    .as_ref()
-                    .and_then(XPCObject::as_dictionary)
                     .and_then(|message| message.get("payload"))
                     .and_then(XPCObject::as_dictionary)
                     .and_then(|payload| payload.first());
@@ -144,6 +168,12 @@ impl Line {
                     wire.write_all(&data_frame(reply)).await?;
                 }
             }
+        }
+    }
+
+    fn saw(&self, seen: impl FnOnce() -> Seen) {
+        if let Some(watcher) = &self.watcher {
+            watcher(seen());
         }
     }
 
@@ -167,12 +197,21 @@ impl Line {
                     storage.insert("_ServiceID".into(), id);
                 }
                 self.keyboard = Some(keyboard);
+                self.saw(|| Seen::KeyboardConnected);
                 Some(reply("serviceID", XPCObject::UInt64(KEYBOARD_ID)))
             }
             "send" => {
                 let Some(XPCObject::Data(report)) = first else {
                     panic!("an input without a report")
                 };
+                self.saw(|| match report[0] {
+                    TOUCH_REPORT => Seen::Touch {
+                        x: u16::from_le_bytes([report[4], report[5]]),
+                        y: u16::from_le_bytes([report[6], report[7]]),
+                        down: report[3] == CONTACT,
+                    },
+                    _ => Seen::Keys(pressed(&report[1..30])),
+                });
                 self.log.lock().unwrap().received.push(Received {
                     connection: self.connection,
                     after_open: self.opened.elapsed(),
@@ -197,6 +236,28 @@ impl Line {
             other => panic!("unexpected request {other}"),
         }
     }
+}
+
+fn pressed(bitmap: &[u8]) -> Vec<u8> {
+    (0..=u8::MAX)
+        .filter(|code| {
+            bitmap
+                .get(usize::from(code / 8))
+                .is_some_and(|byte| byte & (1 << (code % 8)) != 0)
+        })
+        .collect()
+}
+
+fn pasteboard_text(message: &Dictionary) -> Option<String> {
+    let XPCObject::Array(items) = message.get("items")? else {
+        return None;
+    };
+    let data = items.first()?.as_dictionary()?.get("data")?;
+    let text = data.as_dictionary()?.get("public.utf8-plain-text")?;
+    let XPCObject::Data(bytes) = text.as_dictionary()?.get("data")? else {
+        return None;
+    };
+    String::from_utf8(bytes.clone()).ok()
 }
 
 fn reply(key: &str, value: XPCObject) -> XPCObject {

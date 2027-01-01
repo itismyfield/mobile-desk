@@ -88,6 +88,17 @@ extension ControlStep {
     }
 }
 
+extension ControlExecutionResult {
+    func deliveredToScreen() throws -> Bool {
+        switch self {
+        case .completed: return true
+        case .blocked(.textUnconfirmed, let report):
+            throw ScreenControlError.textUnconfirmed(sent: report.lastDelivery?.outcome != .notSent)
+        case .blocked: return false
+        }
+    }
+}
+
 enum ScreenControlEvent: Sendable, Equatable {
     case command(ScreenControlCommand)
     case completed(ContinuousClock.Instant)
