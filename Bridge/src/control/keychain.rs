@@ -301,6 +301,12 @@ pub enum NotifyKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifyOption {
+    pub ordinal: u32,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyNotifyPayload {
     pub id: String,
     pub kind: NotifyKind,
@@ -310,6 +316,8 @@ pub struct ProxyNotifyPayload {
     pub channel_id: String,
     pub title: String,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<NotifyOption>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -647,6 +655,7 @@ mod tests {
             channel_id: "111222333444555666".to_owned(),
             title: "Decision".to_owned(),
             body: "Approve rollout?".to_owned(),
+            options: Vec::new(),
         };
 
         let delivered = send_proxy_notification(&addr, secret, &payload)
@@ -688,6 +697,7 @@ mod tests {
             channel_id: String::new(),
             title: "Big".to_owned(),
             body: "x".repeat(MAX_NOTIFY_BODY_BYTES + 10),
+            options: Vec::new(),
         };
         let err_big = send_proxy_notification(&addr, secret, &oversized)
             .await

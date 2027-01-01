@@ -1,5 +1,5 @@
 use crate::bridge::adk::AdkClient;
-use crate::control::keychain::{NotifyKind, ProxyNotifyPayload};
+use crate::control::keychain::{NotifyKind, NotifyOption, ProxyNotifyPayload};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -37,6 +37,10 @@ pub struct TaskFinishedEvent {
     pub turn_id: Option<String>,
     pub title: String,
     pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notification_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<NotifyOption>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -287,6 +291,7 @@ impl TaskEventHub {
         &self,
         payload: &ProxyNotifyPayload,
         agent_name: Option<&str>,
+        notification_body: Option<&str>,
     ) -> Option<TaskFinishedEvent> {
         let kind = match payload.kind {
             NotifyKind::Completed => "completed",
@@ -315,6 +320,8 @@ impl TaskEventHub {
             None,
             payload.title.clone(),
             payload.body.clone(),
+            notification_body.map(str::to_owned),
+            payload.options.clone(),
         )
     }
 
@@ -330,6 +337,8 @@ impl TaskEventHub {
         turn_id: Option<String>,
         title: String,
         summary: String,
+        notification_body: Option<String>,
+        options: Vec<NotifyOption>,
     ) -> Option<TaskFinishedEvent> {
         let ev = {
             let mut inner = self.inner.lock().ok()?;
@@ -352,6 +361,8 @@ impl TaskEventHub {
                 turn_id,
                 title,
                 summary,
+                notification_body,
+                options,
             };
             if inner.history.len() >= MAX_HISTORY_EVENTS {
                 inner.history.pop_front();
@@ -467,6 +478,8 @@ impl TaskEventHub {
                         watched_turn,
                         agent_name.clone(),
                         String::new(),
+                        None,
+                        Vec::new(),
                     );
                 }
             }
@@ -843,11 +856,15 @@ mod tests {
             channel_id: String::new(),
             title: "Alpha: Build".to_owned(),
             body: "Done".to_owned(),
+            options: Vec::new(),
         };
         let first = hub
-            .publish_notifier_item(&payload, Some("Alpha"))
+            .publish_notifier_item(&payload, Some("Alpha"), None)
             .expect("first publish");
-        assert!(hub.publish_notifier_item(&payload, Some("Alpha")).is_none());
+        assert!(
+            hub.publish_notifier_item(&payload, Some("Alpha"), None)
+                .is_none()
+        );
         assert_eq!(hub.event_agent_id("routine:r-1").as_deref(), Some("alpha"));
 
         let (replay, _rx, guard_a) = hub.subscribe("dev-a", Some(0), true);

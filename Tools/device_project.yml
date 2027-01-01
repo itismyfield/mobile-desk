@@ -106,6 +106,7 @@ targets:
         excludes: ["._*"]
       - path: ../App/TunnelProtocol.swift
       - path: ../App/SharedWidgetStore.swift
+      - path: ../App/DecisionNotification.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "$(MOBILE_DESK_ROUTE_ID)"

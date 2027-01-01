@@ -6,7 +6,8 @@ use crate::bridge::server::Clock;
 use crate::bridge::state::atomic_write_private;
 use crate::bridge::task_events::TaskEventHub;
 use crate::control::keychain::{
-    NotifyError, NotifyKind, ProxyNotifyPayload, load_proxy_token, send_proxy_notification,
+    NotifyError, NotifyKind, NotifyOption, ProxyNotifyPayload, load_proxy_token,
+    send_proxy_notification,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -18,6 +19,8 @@ use tokio::task::JoinHandle;
 
 const DEFAULT_MAX_SEEN_IDS: usize = 8192;
 const MAX_BODY_CHARS: usize = 1000;
+const MAX_NOTIFICATION_ACTIONS: usize = 4;
+const DECISION_BODY: &str = "Decision waiting for your reply";
 
 pub fn catchup_item_to_notify_payload(
     item: &CatchUpItem,
@@ -44,7 +47,7 @@ pub fn catchup_item_to_notify_payload(
     };
 
     let fallback_body = match kind {
-        NotifyKind::Decision => "Decision waiting for your reply",
+        NotifyKind::Decision => DECISION_BODY,
         NotifyKind::Completed => "Routine completed",
         NotifyKind::Failed => "Routine failed",
     };
@@ -64,7 +67,30 @@ pub fn catchup_item_to_notify_payload(
         channel_id: item.thread_id.clone().unwrap_or_default(),
         title,
         body,
+        options: answerable_options(item),
     })
+}
+
+fn answerable_options(item: &CatchUpItem) -> Vec<NotifyOption> {
+    if item.kind != "needs_reply" || item.multiple || item.options.len() > MAX_NOTIFICATION_ACTIONS
+    {
+        return Vec::new();
+    }
+    item.options
+        .iter()
+        .map(|option| NotifyOption {
+            ordinal: option.ordinal,
+            label: option.label.clone(),
+        })
+        .collect()
+}
+
+fn decision_body(item: &CatchUpItem) -> String {
+    if item.options.is_empty() {
+        return String::new();
+    }
+    let labels: Vec<&str> = item.options.iter().map(|o| o.label.as_str()).collect();
+    labels.join("\n")
 }
 
 #[derive(Serialize, Deserialize)]
@@ -389,9 +415,25 @@ async fn poll_and_push_once(
             && !decision_is_shared(adk, &item.id).await
         {
             item.body.clear();
+            item.options.clear();
         }
         let agent_name = catalog.get(&item.agent_id).map(|info| info.display_name());
-        let _ = hub.publish_notifier_item(&item, agent_name);
+        let notification_body = if item.kind == NotifyKind::Decision && !item.body.is_empty() {
+            catchup
+                .items
+                .iter()
+                .find(|source| source.id == item.id)
+                .map(decision_body)
+        } else {
+            None
+        };
+        let fallback = notification_body
+            .as_deref()
+            .filter(|body| item.options.is_empty() && !body.is_empty());
+        let _ = hub.publish_notifier_item(&item, agent_name, fallback);
+        if let Some(body) = notification_body {
+            item.body = body;
+        }
         if !tracker.deferred.iter().any(|p| p.id == item.id) {
             tracker.deferred.push(item);
             tracker.dirty = true;
@@ -1299,6 +1341,7 @@ mod tests {
                 channel_id: String::new(),
                 title: "done".into(),
                 body: String::new(),
+                options: Vec::new(),
             });
             let hub = TaskEventHub::default();
             let sent = push_deferred(address, Some("test-token"), &mut tracker, &hub, || {
@@ -1566,7 +1609,13 @@ mod tests {
                                 "request_id": id, "agent_id": "alpha", "title": format!("Title {id}"),
                                 "context": format!("Description {id}"), "lifecycle": "open",
                                 "selectable": true, "created_at": "2026-12-31T02:00:00Z",
-                                "options": [{"ordinal": 1, "label": "Label", "detail": "Detail"}],
+                                "multiple": id == "multiple",
+                                "options": (1..=match id { "five" => 5, "posting" => 4, _ => 2 })
+                                    .map(|n| json!({
+                                        "ordinal": n, "label": format!("Label {id} {n}"),
+                                        "detail": format!("Detail {id}")
+                                    }))
+                                    .collect::<Vec<_>>(),
                                 "discord": {"thread_id": thread}
                             })
                         };
@@ -1574,6 +1623,8 @@ mod tests {
                         if asked.load(Ordering::SeqCst) {
                             decisions.push(decision("posted", json!("999")));
                             decisions.push(decision("posting", Value::Null));
+                            decisions.push(decision("five", json!("999")));
+                            decisions.push(decision("multiple", json!("999")));
                             if owner(&headers) {
                                 decisions.push(decision("direct", Value::Null));
                                 decisions.push(decision("unclear", Value::Null));
@@ -1624,7 +1675,7 @@ mod tests {
         let adk = AdkClient::from_config(&config);
         let catalog = test_catalog();
         let mut tracker = NotifyTracker::default();
-        let hub = TaskEventHub::default();
+        let hub = Arc::new(TaskEventHub::default());
         let answers = RoutineAnswers::default();
         let poll = async |tracker: &mut NotifyTracker, delivery: fn() -> Delivery| {
             poll_and_push_once(
@@ -1644,13 +1695,20 @@ mod tests {
         assert_eq!(poll(&mut tracker, || Delivery::Send).await, 0);
         asked.store(true, Ordering::SeqCst);
         assert_eq!(poll(&mut tracker, || Delivery::Defer).await, 0);
-        assert_eq!(tracker.deferred.len(), 4);
+        assert_eq!(tracker.deferred.len(), 6);
         let path = tmp.path().join("queue.json");
         tracker.save(&path).unwrap();
         let kept = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(poll(&mut tracker, || Delivery::Send).await, 4);
+        assert_eq!(poll(&mut tracker, || Delivery::Send).await, 6);
         adk_server.abort();
         phone_server.abort();
+        let (events, _rx, _guard) = hub.subscribe("phone", Some(0), false);
+        let spoken = |id: &str| {
+            let event = events
+                .iter()
+                .find(|event| event.event_id == format!("decision:{id}"));
+            serde_json::to_value(event.unwrap()).unwrap()
+        };
 
         let pushed = pushed.lock().unwrap();
         let sent = |id: &str| {
@@ -1661,13 +1719,38 @@ mod tests {
                 .unwrap()
         };
         for id in ["posted", "posting"] {
-            assert_eq!(sent(id)["body"], format!("Description {id}"));
-            assert!(kept.contains(&format!("Description {id}")));
+            let count = if id == "posting" { 4 } else { 2 };
+            let labels: Vec<_> = (1..=count).map(|n| format!("Label {id} {n}")).collect();
+            let options = json!(
+                labels
+                    .iter()
+                    .enumerate()
+                    .map(|(n, label)| { json!({"ordinal": n + 1, "label": label}) })
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(sent(id)["body"], labels.join("\n"));
+            assert_eq!(sent(id)["options"], options);
+            assert_eq!(spoken(id)["summary"], format!("Description {id}"));
+            assert_eq!(spoken(id)["options"], options);
+            assert!(kept.contains(&format!("Label {id} 1")));
         }
+        for (id, last) in [("five", 5), ("multiple", 2)] {
+            assert!(sent(id).get("options").is_none());
+            assert!(spoken(id).get("options").is_none());
+            let body = sent(id)["body"].as_str().unwrap();
+            assert_eq!(spoken(id)["notification_body"], body);
+            assert!(body.ends_with(&format!("\nLabel {id} {last}")), "{body}");
+        }
+        assert!(!kept.contains("Description") && !kept.contains("Detail"));
         for id in ["direct", "unclear"] {
             let title = sent(id)["title"].as_str().unwrap();
             assert!(title.ends_with(&format!("Title {id}")), "{title}");
             assert_eq!(sent(id)["body"], "");
+            assert!(spoken(id).get("notification_body").is_none());
+            assert!(sent(id).get("options").is_none());
+            assert_eq!(spoken(id)["summary"], "");
+            assert!(spoken(id).get("options").is_none());
+            assert!(!kept.contains(&format!("Label {id}")));
             assert!(!kept.contains(&format!("Description {id}")));
             let sent = sent(id).to_string();
             assert!(

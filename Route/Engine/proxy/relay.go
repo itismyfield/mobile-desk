@@ -115,13 +115,19 @@ type DialInnerFunc func(ctx context.Context, port uint16) (net.Conn, error)
 type MemoryStatsFunc func() (uint64, uint64)
 type NotifyHandlerFunc func(req NotifyRequest) error
 
+type NotifyOption struct {
+	Ordinal uint32 `json:"ordinal"`
+	Label   string `json:"label"`
+}
+
 type NotifyRequest struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	AgentID   string `json:"agent_id"`
-	ChannelID string `json:"channel_id"`
-	Title     string `json:"title"`
-	Body      string `json:"body"`
+	ID        string         `json:"id"`
+	Kind      string         `json:"kind"`
+	AgentID   string         `json:"agent_id"`
+	ChannelID string         `json:"channel_id"`
+	Title     string         `json:"title"`
+	Body      string         `json:"body"`
+	Options   []NotifyOption `json:"options,omitempty"`
 }
 
 type notifySuccessResponse struct {
@@ -1353,6 +1359,9 @@ func sanitizeNotifyRequest(req NotifyRequest) (NotifyRequest, error) {
 		ChannelID: sanitizeSingleLine(req.ChannelID),
 		Title:     sanitizeSingleLine(req.Title),
 		Body:      sanitizeMultiline(req.Body),
+	}
+	for _, option := range req.Options {
+		out.Options = append(out.Options, NotifyOption{Ordinal: option.Ordinal, Label: sanitizeSingleLine(option.Label)})
 	}
 	if out.Title == "" && out.Body == "" {
 		return NotifyRequest{}, errors.New("empty_notification")

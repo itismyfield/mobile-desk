@@ -1895,6 +1895,16 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         }
     }
 
+    mutating func bringToFront(_ cardID: String) {
+        guard card(for: cardID)?.isUnansweredQuestion == true else { return }
+        if let index = activeOrder.firstIndex(of: cardID) {
+            activeOrder.remove(at: index)
+        } else {
+            passTotal += 1
+        }
+        activeOrder.insert(cardID, at: 0)
+    }
+
     mutating func reopenRemaining() {
         let remaining = Self.orderedQueueIDs(from: cards)
         activeOrder = remaining

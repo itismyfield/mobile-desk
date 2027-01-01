@@ -66,6 +66,8 @@ final class AgentActions: AgentActionHost {
 
     private let conversations: Conversations
     private let catchUp: CatchUpStore
+    @TaskLocal static var waitsForWidgets = false
+
     private let updateWidgets: @MainActor () async -> Void
     private var requestIDs: [String: String] = [:]
 
@@ -262,7 +264,8 @@ final class AgentActions: AgentActionHost {
     private func change(_ work: @escaping @MainActor () async throws -> [String]) async -> CallActionResult {
         await Task {
             let result = await self.result(work)
-            Task { await self.updateWidgets() }
+            let refresh = Task { await self.updateWidgets() }
+            if Self.waitsForWidgets { await refresh.value }
             return result
         }.value
     }

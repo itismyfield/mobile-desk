@@ -395,7 +395,7 @@ def call_runtime_check():
         "App/CallTaskStatusController.swift", "App/CallTaskCoordinator.swift",
         "App/AppHaptics.swift", "App/CallTextDraft.swift", "App/CallRuntime.swift",
         "App/CallScreenShareCoordinator.swift", "App/CallMemoryCoordinator.swift",
-        "App/CallFeedbackCoordinator.swift", "App/CallBridgeCoordinator.swift", "App/CallRuntimeTestHarness.swift",
+        "App/CallFeedbackCoordinator.swift", "App/DecisionNotification.swift", "App/CallBridgeCoordinator.swift", "App/CallRuntimeTestHarness.swift",
         "App/ScreenShareCapture.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift",
     )
     for flags, suffix in [((), ""), (("-D", "MOBILE_DESK_LOCAL_TUNNEL_TEST"), "-local")]:
@@ -486,17 +486,21 @@ def bridge_event_check():
 
 
 def agent_actions_check():
-    check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors", "-D", "CATCHUP_CARD_CHECK",
-          *BRIDGE_SOURCES, *CHAT_MODEL_SOURCES, *CARD_SOURCES, "App/SharedWidgetStore.swift", "App/TunnelProtocol.swift",
-          "App/CatchUpCard.swift", "App/CatchUpSampleData.swift", "App/CatchUpStore.swift",
-          "App/AppHaptics.swift", "App/AppMotion.swift", "App/AppStrings.swift",
-          "App/CallAction.swift", "App/AgentActions.swift", "App/BridgeCallSession.swift", "App/CallSessionCore.swift",
-          "App/CallInstructionAssembler.swift", "App/CallTransport.swift", "App/ControlConsentGuard.swift", "App/DictationEvent.swift",
-          "App/SkydiveHistory.swift", "App/ScreenShareCapture.swift", "App/SkydiveChannelCodec.swift", "App/InstalledAppResolver.swift",
-          "App/SkydiveCommandAdapter.swift", "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift",
-          "App/ScreenControlAuth.swift", "App/ScreenControlClient.swift",
-          "Tools/AgentActionsCheck.swift", "-o", "build/agent-actions-check")
-    check("build/agent-actions-check")
+    sources = (
+        *BRIDGE_SOURCES, *CHAT_MODEL_SOURCES, *CARD_SOURCES, "App/SharedWidgetStore.swift", "App/TunnelProtocol.swift",
+        "App/CatchUpCard.swift", "App/CatchUpSampleData.swift", "App/CatchUpStore.swift",
+        "App/AppHaptics.swift", "App/AppMotion.swift", "App/AppStrings.swift",
+        "App/CallAction.swift", "App/AgentActions.swift", "App/BridgeCallSession.swift", "App/CallSessionCore.swift",
+        "App/CallInstructionAssembler.swift", "App/CallTransport.swift", "App/ControlConsentGuard.swift", "App/DictationEvent.swift",
+        "App/SkydiveHistory.swift", "App/ScreenShareCapture.swift", "App/SkydiveChannelCodec.swift", "App/InstalledAppResolver.swift",
+        "App/SkydiveCommandAdapter.swift", "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift",
+        "App/ScreenControlAuth.swift", "App/ScreenControlClient.swift",
+    )
+    for tool_name, extra in (("AgentActions", ()), ("AgentIntents", ("App/AgentIntents.swift", "App/DecisionNotification.swift"))):
+        binary = f"build/{tool_name}-check"
+        check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors", "-D", "CATCHUP_CARD_CHECK",
+              *sources, *extra, f"Tools/{tool_name}Check.swift", "-o", binary)
+        check(binary)
 
 
 def chat_model_check():
@@ -661,7 +665,7 @@ def portable_swift_checks():
               "App/SkydiveHistory.swift", "App/DeviceControlRoute.swift", "App/TunnelProtocol.swift",
               "App/TunnelIPC.swift", "Route/Extension/LocalPacketReflector.swift", "Route/Extension/Reflect.swift",
               "Route/Extension/NetworkPlan.swift", "Route/Extension/TunnelMemory.swift",
-              "Route/Extension/MacGoalPresenter.swift",
+              "Route/Extension/MacGoalPresenter.swift", "App/DecisionNotification.swift",
               "Tools/TunnelProtocolCheck.swift", "-o", "build/tunnel-extension-check")
         check("build/tunnel-extension-check")
     else:

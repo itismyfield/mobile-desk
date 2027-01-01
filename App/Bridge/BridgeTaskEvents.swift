@@ -11,6 +11,12 @@ struct BridgeTaskFinishedEvent: Codable, Sendable, Equatable {
     let turnID: String?
     let title: String
     let summary: String
+    let options: [NotificationOption]?
+    private let notificationBody: String?
+
+    var decisionNotificationBody: String {
+        notificationBody ?? (options ?? []).map(\.label).joined(separator: "\n")
+    }
 
     private enum CodingKeys: String, CodingKey {
         case seq
@@ -23,6 +29,8 @@ struct BridgeTaskFinishedEvent: Codable, Sendable, Equatable {
         case turnID = "turn_id"
         case title
         case summary
+        case options
+        case notificationBody = "notification_body"
     }
 
     init(
@@ -35,7 +43,8 @@ struct BridgeTaskFinishedEvent: Codable, Sendable, Equatable {
         channelID: String? = nil,
         turnID: String? = nil,
         title: String = "",
-        summary: String = ""
+        summary: String = "",
+        options: [NotificationOption]? = nil
     ) {
         self.seq = seq
         self.eventID = eventID
@@ -47,6 +56,8 @@ struct BridgeTaskFinishedEvent: Codable, Sendable, Equatable {
         self.turnID = turnID
         self.title = title
         self.summary = summary
+        self.options = options
+        self.notificationBody = nil
     }
 
     static func sanitizeField(_ raw: String, maxUTF8Bytes: Int = 180) -> String {
