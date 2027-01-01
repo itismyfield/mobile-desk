@@ -223,6 +223,10 @@ extension CallRuntime {
             }
             #endif
             _ = await self.sendText(text)
+            while !Task.isCancelled, self.connectionID == expected, let active = self.activeBridgeCall,
+                  active.screenControl != nil, active.hasActiveTurn {
+                try? await Task.sleep(for: .milliseconds(300))
+            }
             if mode == .button2 || mode == .payAsk {
                 let deadline = ContinuousClock.now + .seconds(26)
                 while !Task.isCancelled && ContinuousClock.now < deadline {

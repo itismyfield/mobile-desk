@@ -1098,6 +1098,22 @@ final class CallRuntime: SkydiveCommandHost {
         return sent
     }
 
+    private var unsentTextNotice: String {
+        CallLocalization.text(
+            ko: "보내지 못했습니다. 쓴 글은 입력칸에 다시 넣었습니다.",
+            en: "Couldn’t send. Your message is back in the text field.",
+            defaults: defaults
+        )
+    }
+
+    func noticeUnsentText() {
+        if setupNotice == nil || (activeBridgeCall == nil && hasSession) { setupNotice = unsentTextNotice }
+    }
+
+    func clearUnsentTextNotice() {
+        if setupNotice == unsentTextNotice { setupNotice = nil }
+    }
+
     private func handleIdleTimeout(connectionID expected: Int) async {
         guard self.connectionID == expected, case .live = coordinator.state, !stopping else { return }
         endedForInactivity = true

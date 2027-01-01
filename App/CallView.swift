@@ -10,9 +10,8 @@ struct CallView: View {
     @State private var errorMessage: LocalizedStringKey?
     @State private var errorCode: DiagnosticErrorCode?
     @State private var dialing: Task<Void, Never>?
-    @State private var draftText = ""
+    @State private var draft = CallTextDraft()
     @FocusState private var draftFocused: Bool
-    @State private var sendingText = false
     @State private var showingInjectedMemories = false
     @State private var showingCallAISelector = false
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
@@ -85,9 +84,7 @@ struct CallView: View {
                         }
                         Spacer()
                         Button(profileText("다시 보내기", "Retry", locale: locale)) {
-                            Task {
-                                AppHaptics.shared.finished(await runtime.retryFailedPCAgentUtterance())
-                            }
+                            Task { await draft.retry(with: runtime) }
                         }
                         .buttonStyle(TouchTargetButtonStyle(.bordered))
                         .controlSize(.small)
@@ -485,7 +482,7 @@ struct CallView: View {
                         if case .live = runtime.state {
                             if dynamicTypeSize.isAccessibilitySize {
                                 VStack(spacing: 8) {
-                                    TextField(profileText("통화 중 글 입력", "Type a message in call", locale: locale), text: $draftText)
+                                    TextField(profileText("통화 중 글 입력", "Type a message in call", locale: locale), text: $draft.text)
                                         .textFieldStyle(.roundedBorder)
                                         .multilineTextAlignment(.leading)
                                         .focused($draftFocused)
@@ -496,7 +493,7 @@ struct CallView: View {
                                                 .contentShape(Rectangle())
                                                 .onTapGesture { draftFocused = true }
                                         }
-                                        .disabled(!interactive || sendingText)
+                                        .disabled(!interactive)
                                     Button {
                                         submitText()
                                     } label: {
@@ -505,11 +502,11 @@ struct CallView: View {
                                     .buttonStyle(TouchTargetButtonStyle(.bordered))
                                     .controlSize(.regular)
                                     .accessibilityIdentifier("callTextSendButton")
-                                    .disabled(!interactive || sendingText || SkydiveChannelCodec.sanitizedTextInput(draftText) == nil)
+                                    .disabled(!interactive || !draft.canSend)
                                 }
                             } else {
                                 HStack(spacing: 8) {
-                                    TextField(profileText("통화 중 글 입력", "Type a message in call", locale: locale), text: $draftText)
+                                    TextField(profileText("통화 중 글 입력", "Type a message in call", locale: locale), text: $draft.text)
                                         .textFieldStyle(.roundedBorder)
                                         .multilineTextAlignment(.leading)
                                         .focused($draftFocused)
@@ -520,12 +517,12 @@ struct CallView: View {
                                                 .contentShape(Rectangle())
                                                 .onTapGesture { draftFocused = true }
                                         }
-                                        .disabled(!interactive || sendingText)
+                                        .disabled(!interactive)
                                     Button(profileText("보내기", "Send", locale: locale)) { submitText() }
                                         .buttonStyle(TouchTargetButtonStyle(.bordered))
                                         .controlSize(.regular)
                                         .accessibilityIdentifier("callTextSendButton")
-                                        .disabled(!interactive || sendingText || SkydiveChannelCodec.sanitizedTextInput(draftText) == nil)
+                                        .disabled(!interactive || !draft.canSend)
                                 }
                             }
                         }
@@ -757,15 +754,8 @@ struct CallView: View {
     }
 
     private func submitText() {
-        guard interactive, !sendingText,
-              let text = SkydiveChannelCodec.sanitizedTextInput(draftText) else { return }
-        sendingText = true
-        Task {
-            defer { sendingText = false }
-            let sent = await runtime.sendText(text)
-            if sent { draftText = "" }
-            AppHaptics.shared.finished(sent)
-        }
+        guard interactive else { return }
+        Task { await draft.send(with: runtime) }
     }
 
     private func stop() {
@@ -773,7 +763,7 @@ struct CallView: View {
         dialing = nil
         errorMessage = nil
         errorCode = nil
-        draftText = ""
+        draft.discard()
         Task { await AppHaptics.shared.reporting { await runtime.stop() } }
     }
 
