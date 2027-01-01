@@ -327,10 +327,15 @@ def check(*command):
     PLAN[tuple(map(str, command))] = None
 
 
-def run_plan():
+def run_plan(only=()):
     builds = [command for command in PLAN if command[0] == "swiftc"]
-    programs = [command for command in PLAN if command[0] != "swiftc"]
+    for name in only:
+        if not any(name in part for command in builds for part in command[1:]):
+            raise SystemExit(f"no check uses {name}")
+    if only:
+        builds = [command for command in builds if any(name in part for name in only for part in command[1:])]
     outputs = [command[command.index("-o") + 1] for command in builds if "-o" in command]
+    programs = [command for command in PLAN if command[0] != "swiftc" and (not only or command[0] in outputs)]
     if sorted(outputs) != sorted(program[0] for program in programs):
         raise SystemExit("every check must be built once and run once")
     for output in outputs:
@@ -695,6 +700,8 @@ def portable_swift_checks():
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--quick", action="store_true", help="Run only the non-debug Swift CLI check.")
+    parser.add_argument("--only", action="append", default=[], metavar="NAME",
+                        help="Run only the Swift checks that compile a file or have a name containing NAME. Can be repeated.")
     args = parser.parse_args()
     os.chdir(Path(__file__).resolve().parents[1])
     Path("build").mkdir(exist_ok=True)
@@ -702,9 +709,10 @@ def main():
     if args.quick:
         swift_check()
         return run_plan()
-    tool(sys.executable, "-B", "Tools/test_device_checks.py", output=None)
-    tool(sys.executable, "-B", "Tools/test_device_packaging.py", output=None)
-    tool(sys.executable, "-B", "Tools/check_release_contents.py", output=None)
+    if not args.only:
+        tool(sys.executable, "-B", "Tools/test_device_checks.py", output=None)
+        tool(sys.executable, "-B", "Tools/test_device_packaging.py", output=None)
+        tool(sys.executable, "-B", "Tools/check_release_contents.py", output=None)
     swift_check()
     if sys.platform == "darwin":
         check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
@@ -716,7 +724,7 @@ def main():
               "App/ScreenControlClient.swift", "App/ScreenControlLoop.swift", "Tools/ScreenControlCheck.swift", "-o", "build/screen-control-check")
         check("build/screen-control-check")
     swift_check(debug=True)
-    run_plan()
+    run_plan(args.only)
 
 
 if __name__ == "__main__":

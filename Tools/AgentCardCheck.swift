@@ -134,6 +134,8 @@ import Foundation
         try await answering()
         try await uncertain()
         try await elsewhere()
+        try await permission()
+        prose()
         try summaries()
         print("AgentCardCheck passed")
     }
@@ -293,6 +295,91 @@ import Foundation
         quiet.readings = [.gone]
         await idle.press(idle.surface.components["form"]!, inputs: ["cost": "1"], choices: ["size": ["s"]])
         precondition(idle.phase == .withdrawn && quiet.sent.count == 1)
+    }
+
+    @MainActor fileprivate static func asking(state: AgentCard.State = .open) throws -> Server {
+        let surface = try json(#"""
+        {"version":"1.0","createSurface":{"catalogId":"https://openui.com/catalogs/channels","surfaceId":"ask","components":[
+        {"id":"root","component":"Card","children":["command","row"]},
+        {"id":"command","component":"Text","text":"```\nls *a* *b*\n```"},
+        {"id":"row","component":"Row","children":["allow","deny"]},
+        {"id":"allow","component":"Button","label":"Allow","action":{"event":{"name":"allow"}}},
+        {"id":"deny","component":"Button","label":"Deny","action":{"event":{"name":"deny"}}}]}}
+        """#)
+        return Server(AgentCard(id: "card", agentID: "alpha", channelID: "42", parentChannelID: "42", kind: "permission",
+                                createdAt: "2027-01-01T00:00:00Z", surface: surface, revision: 3, state: state))
+    }
+
+    @MainActor static func permission() async throws {
+        let allowed = #"{"action":{"sourceComponentId":"allow"}}"#, denied = #"{"action":{"sourceComponentId":"deny"}}"#
+        for (button, answer, shown) in [("allow", allowed, "Allow"), ("deny", denied, "Deny")] {
+            let server = try asking(), other = try asking(), session = try server.session(), untouched = try other.session()
+            precondition(session.phase == .live && session.ending == nil && server.sent.isEmpty)
+            server.replies = [.taken(try server.next(.answered, by: "app", answer: answer))]
+            await session.press(session.surface.components[button]!)
+            precondition(server.sent.map { String(decoding: $0, as: UTF8.self) } == [
+                #"{"channel_id":"42","component_id":"\#(button)","kind":"button","revision":3}"#
+            ])
+            precondition(session.ending == .sent && session.answer == shown)
+            await session.press(session.surface.components["deny"]!)
+            precondition(server.sent.count == 1 && other.sent.isEmpty && untouched.phase == .live)
+            let reopened = try server.session()
+            precondition(reopened.ending == .answered)
+        }
+
+        for (by, ending) in [("discord", AgentCardSession.Ending.discord), ("app", .device)] {
+            let server = try asking(), session = try server.session(), deny = session.surface.components["deny"]!
+            server.replies = [.refused]
+            server.readings = [.card(try server.next(.answered, by: by, answer: allowed))]
+            await session.press(deny)
+            precondition(session.ending == ending && session.answer == "Allow")
+            await session.press(deny)
+            await session.retry()
+            precondition(server.sent.count == 1)
+            let watched = try asking(), watching = try watched.session()
+            let answered = try watched.next(.answered, by: by, answer: allowed)
+            precondition(watching.update(answered))
+            precondition(watching.ending == (by == "discord" ? .discord : .answered))
+            await watching.press(deny)
+            precondition(watched.sent.isEmpty)
+        }
+
+        for (state, ending) in [(AgentCard.State.expired, AgentCardSession.Ending.timedOut), (.withdrawn, .ended)] {
+            let server = try asking(), session = try server.session(), allow = session.surface.components["allow"]!
+            server.replies = [.refused]
+            server.readings = [.card(try server.next(state))]
+            await session.press(allow)
+            precondition(session.ending == ending && server.sent.count == 1)
+            await session.press(allow)
+            await session.retry()
+            precondition(server.sent.count == 1)
+            let watched = try asking(), watching = try watched.session()
+            let closed = try watched.next(state)
+            precondition(watching.update(closed) && watching.ending == ending)
+        }
+
+        let server = try asking(), session = try server.session()
+        session.remove()
+        precondition(session.phase == .withdrawn && session.ending == .withdrawn)
+        let plain = try Self.server(state: .expired).session()
+        precondition(plain.ending == .expired)
+    }
+
+    static func prose() {
+        let long = "make " + (1...2_000).map { "target\($0)" }.joined(separator: " ")
+        for (source, parts) in [
+            ("rm *a* _b_ [c](https://example.org)", [CardProse(text: "rm *a* _b_ [c](https://example.org)", code: false)]),
+            ("Run this?\n```sh\n# all\n- x\n\nend\n```\nIn /tmp", [
+                CardProse(text: "Run this?", code: false), CardProse(text: "# all\n- x\n\nend", code: true), CardProse(text: "In /tmp", code: false)]),
+            ("````\ncat <<E\n```\nhi\n```\nE\n````", [CardProse(text: "cat <<E\n```\nhi\n```\nE", code: true)]),
+            ("```\ncut off", [CardProse(text: "cut off", code: true)])
+        ] {
+            precondition(CardProse.parts(source) == parts, source)
+        }
+        let pieces = CardProse.parts("```\n\(long)\n```").flatMap(\.pieces)
+        precondition(pieces.joined() == long && pieces.count > 1 && pieces.allSatisfy { $0.count <= CardProse.pieceLength })
+        let lines = (1...400).map { "echo \($0)" }.joined(separator: "\n")
+        precondition(CardProse(text: lines, code: true).pieces.joined(separator: "\n") == lines)
     }
 
     @MainActor static func summaries() throws {

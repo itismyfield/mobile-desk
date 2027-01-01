@@ -36,6 +36,26 @@ struct CardDisclosureStyle: DisclosureGroupStyle {
     }
 }
 
+struct CardProseText: View {
+    let source: String
+
+    var body: some View {
+        let parts = CardProse.parts(source)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(parts.indices, id: \.self) { i in
+                let pieces = parts[i].pieces
+                let lines = VStack(alignment: .leading, spacing: 0) {
+                    ForEach(pieces.indices, id: \.self) { Text(verbatim: pieces[$0].isEmpty ? " " : pieces[$0]) }
+                }
+                if parts[i].code {
+                    lines.font(CardFont.body.monospaced()).frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                } else { lines }
+            }
+        }
+    }
+}
+
 struct AgentCardView: View {
     let session: AgentCardSession
     var question: String?
@@ -102,23 +122,35 @@ struct AgentCardView: View {
             case .invalid: Text("card.invalid").foregroundStyle(.secondary)
             case .changed: Label("card.changed", systemImage: "arrow.triangle.2.circlepath")
             case .off: Text("card.off").foregroundStyle(.secondary)
-            case nil: if session.card.answer != nil { result }
+            case nil: ending
             }
         case .sending: HStack { ProgressView(); Text("card.sending") }
-        case .answered: result
         case .unknown:
             Text("card.unknown")
             action("card.recheck") { await session.recheck() }
-        case .expired: Label("card.expired", systemImage: "clock")
-        case .withdrawn: Label("card.withdrawn", systemImage: "xmark.circle")
+        case .answered, .expired, .withdrawn: ending
         case .failed:
             Text("card.failed")
             action("retry") { await session.retry() }
         }
     }
 
-    private var result: some View {
-        let title = Text(session.card.answeredBy == "discord" ? "card.answeredDiscord" : "card.sent")
+    @ViewBuilder private var ending: some View {
+        switch session.ending {
+        case .sent: result("card.sent")
+        case .discord: result("card.answeredDiscord")
+        case .device: result("card.answeredDevice")
+        case .answered: result("card.answered")
+        case .expired: Label("card.expired", systemImage: "clock")
+        case .timedOut: Label("card.permissionExpired", systemImage: "clock")
+        case .ended: Label("card.permissionEnded", systemImage: "xmark.circle")
+        case .withdrawn: Label("card.withdrawn", systemImage: "xmark.circle")
+        case nil: EmptyView()
+        }
+    }
+
+    private func result(_ key: LocalizedStringKey) -> some View {
+        let title = Text(key)
         return Label {
             if let answer = session.answer { Text("\(title) · \(answer)") } else { title }
         } icon: { Image(systemName: "checkmark.circle.fill") }
@@ -127,6 +159,10 @@ struct AgentCardView: View {
     private func action(_ title: LocalizedStringKey, _ run: @escaping () async -> Void) -> some View {
         Button(title) { Task { await run() } }
             .buttonStyle(TouchTargetButtonStyle(.automatic)).frame(minHeight: 44).disabled(session.busy)
+    }
+
+    private func prose(_ text: String) -> AnyView {
+        session.permission ? AnyView(CardProseText(source: text)) : markdown(text)
     }
 
     private var fallback: some View { Text("card.unsupported").foregroundStyle(.secondary) }
@@ -155,17 +191,17 @@ struct AgentCardView: View {
             }
         case "Row":
             ViewThatFits(in: .horizontal) {
-                HStack { children(node, path) }.fixedSize(horizontal: true, vertical: false)
+                HStack(spacing: session.permission ? 40 : nil) { children(node, path) }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading) { children(node, path) }
             }
         case "Header":
             Text(verbatim: text).font(node["size"].text == "1" ? .title3.weight(.semibold) : node["size"].text == "3" ? CardFont.label : CardFont.title).accessibilityAddTraits(.isHeader)
             if node["separator"] == .bool(true) { Divider() }
-        case "Text": markdown(text).textSelection(.enabled)
+        case "Text": prose(text).textSelection(.enabled)
         case "Context": Text(verbatim: text).font(CardFont.note).foregroundStyle(.secondary)
         case "Section":
             layout {
-                markdown(text).frame(maxWidth: .infinity, alignment: .leading)
+                prose(text).frame(maxWidth: .infinity, alignment: .leading)
                 image(card.resolve(node["image"]), alt: "").frame(width: 72)
             }
         case "Image": image(card.resolve(node["url"]), alt: card.resolve(node["description"]).text)
@@ -175,7 +211,7 @@ struct AgentCardView: View {
                 layout {
                     Text(verbatim: card.resolve(field["label"]).text).foregroundStyle(.secondary)
                     if !size.isAccessibilitySize { Spacer(minLength: 4) }
-                    markdown(card.resolve(field["value"]).text)
+                    prose(card.resolve(field["value"]).text)
                 }.accessibilityElement(children: .combine)
             }
         case "Table":
@@ -191,7 +227,7 @@ struct AgentCardView: View {
                         Text(verbatim: ordered ? number : "•").hidden()
                             .overlay(alignment: .trailing) { Text(verbatim: ordered ? "\(i + 1)." : "•") }
                             .monospacedDigit().foregroundStyle(.secondary).accessibilityHidden(true)
-                        markdown(card.resolve(item.fields["text"] ?? item).text)
+                        prose(card.resolve(item.fields["text"] ?? item).text)
                     }
                     if let action = item.fields["action"] { component(action.text, path) }
                 }.frame(minHeight: actions ? 44 : nil, alignment: .leading)
@@ -201,7 +237,7 @@ struct AgentCardView: View {
                 expanded[node.id] = value
             })) {
                 VStack(alignment: .leading, spacing: 10) {
-                    if !text.isEmpty { markdown(text) }
+                    if !text.isEmpty { prose(text) }
                     children(node, path)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             } label: { Text(verbatim: card.resolve(node["summary"]).text) }
@@ -211,9 +247,11 @@ struct AgentCardView: View {
             let button = Button { Task { await session.press(node) } } label: {
                 Text(verbatim: card.label(node)).font(CardFont.label).frame(minWidth: 24, minHeight: 30)
             }.disabled(locked)
-            if ["primary", "success", "danger"].contains(style) {
-                button.buttonStyle(.borderedProminent).tint(style == "danger" ? .red : style == "success" ? .green : .accentColor)
-            } else { button.buttonStyle(.bordered) }
+            Group {
+                if ["primary", "success", "danger"].contains(style) {
+                    button.buttonStyle(.borderedProminent).tint(style == "danger" ? .red : style == "success" ? .green : .accentColor)
+                } else { button.buttonStyle(.bordered) }
+            }.padding(.vertical, session.permission ? 8 : 0)
         case "LinkButton":
             if let url = card.resolve(node["url"]).https {
                 Link(destination: url) { Label(card.label(node), systemImage: "arrow.up.right").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }.disabled(session.phase == .sending)

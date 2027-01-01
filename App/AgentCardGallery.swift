@@ -45,9 +45,22 @@ private struct Gallery: View {
                     }
                 }.padding(16).frame(maxWidth: 1190)
             }
+            .defaultScrollAnchor(UserDefaults.standard.bool(forKey: "card-end") ? .bottom : .top)
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("card.gallery").navigationBarTitleDisplayMode(.inline)
         }
+    }
+
+    private static func permission(_ command: String) -> String {
+        #"""
+        {"id":"root","component":"Card","children":["title","command","place","answers"]},
+        {"id":"title","component":"Header","text":"이 명령을 실행할까요?"},
+        {"id":"command","component":"Text","text":"```\n\#(command)\n```"},
+        {"id":"place","component":"Fields","fields":[{"label":"폴더","value":"~/album_2027"}]},
+        {"id":"answers","component":"Row","children":["allow","deny"]},
+        {"id":"allow","component":"Button","label":"허용","variant":"success","action":{"event":{"name":"allow"}}},
+        {"id":"deny","component":"Button","label":"거절","variant":"danger","action":{"event":{"name":"deny"}}}
+        """#
     }
 
     private static func makeSamples() -> [(session: AgentCardSession, transport: AgentCardSample)] {
@@ -99,11 +112,15 @@ private struct Gallery: View {
             {"id":"header","component":"Header","text":"여행 사진 48장"},
             {"id":"unknown","component":"Panorama"},
             {"id":"context","component":"Context","text":"원본은 모두 보관했어요."}
-            """#
+            """#,
+            permission(#"rm -rf build/*cache* && git clean -fd"#),
+            permission((1...60).map { "ffmpeg -i album/photo_\($0).png -vf scale=1600:-1 -q:v 3 export/2027/photo_\($0).jpg" }.joined(separator: #" && \\\n  "#) + " && echo finished")
         ]
         let start = UserDefaults.standard.integer(forKey: "start-card")
         let mode = GalleryMode.current
-        let index = ["sending": 3, "sent": 3, "expired": 3, "failed": 3, "discord": 3, "unknown-result": 3, "withdrawn": 3, "changed": 3, "sheet": 4, "required": 4,
+        let asking = mode.hasPrefix("permission")
+        let state = asking ? String(mode.dropFirst("permission-".count)) : mode
+        let index = asking ? [mode: state == "long" ? 9 : 8] : ["sending": 3, "sent": 3, "expired": 3, "failed": 3, "discord": 3, "unknown-result": 3, "withdrawn": 3, "changed": 3, "sheet": 4, "required": 4,
                      "expanded": 0, "value": 1, "table": 1, "bar": 1, "stackedBar": 1, "pie": 1, "area": 1, "scatter": 1, "unknown": 7]
         return examples.enumerated().dropFirst(index[mode] ?? start).prefix(index[mode] == nil ? examples.count : 1).map { i, raw in
             var nodes = raw
@@ -122,7 +139,7 @@ private struct Gallery: View {
             }
             let source = #"{"version":"1.0","createSurface":{"surfaceId":"sample-\#(i)","catalogId":"https://openui.com/catalogs/channels","dataModel":{"selected":["raw"]},"components":[\#(nodes)]}}"#
             let envelope = try! JSONDecoder().decode(CardValue.self, from: Data(source.utf8))
-            let state: AgentCard.State = switch mode {
+            let cardState: AgentCard.State = switch state {
             case "sending": .sending
             case "sent", "discord": .answered
             case "unknown-result": .unknown
@@ -131,10 +148,10 @@ private struct Gallery: View {
             default: .open
             }
             var card = AgentCard(id: "sample-\(i)", agentID: "alpha", channelID: "1", parentChannelID: mode == "changed" ? "2" : "1",
-                                 kind: "card", createdAt: "", surface: envelope, revision: 0, state: state)
-            if ["sent", "discord"].contains(mode) {
-                card.answeredBy = mode == "sent" ? "app" : "discord"
-                card.answer = "원본"
+                                 kind: i >= 8 ? AgentCard.permission : "card", createdAt: "", surface: envelope, revision: 0, state: cardState)
+            if ["sent", "discord"].contains(state) {
+                card.answeredBy = state == "sent" ? "app" : "discord"
+                card.answer = asking ? "허용" : "원본"
             }
             let transport = AgentCardSample(card, fails: mode == "failed" || CommandLine.arguments.contains("-fail-once"))
             let session = try! AgentCardSession(card, transport: transport)

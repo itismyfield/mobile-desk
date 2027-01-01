@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   rust:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -31,20 +31,6 @@ jobs:
       - run: cargo fmt --check
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
-
-  go:
-    runs-on: macos-15
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: Route/Engine/go.mod
-          cache-dependency-path: Route/Engine/go.sum
-      - run: go test -race ./...
-        working-directory: Route/Engine
 
   swift-offline:
     runs-on: xcode-27
@@ -85,7 +71,7 @@ jobs:
       - run: xcrun simctl bootstatus booted
       - run: xcodebuild test-without-building -scheme MobileDesk -only-testing:MobileDeskVoiceTests -destination "$DESTINATION" -parallel-testing-enabled NO -collect-test-diagnostics never
 
-  release-contents:
+  release-contents-and-go:
     runs-on: xcode-27
     timeout-minutes: 15
     steps:
@@ -96,9 +82,18 @@ jobs:
       - run: xcodegen generate
       - run: xcodebuild build -scheme MobileDesk -configuration Release -destination "generic/platform=iOS Simulator" -derivedDataPath build/release ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
       - run: python3 -B Tools/check_release_contents.py --app build/release/Build/Products/Release-iphonesimulator/MobileDesk.app
+      - if: ${{ !cancelled() }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: Route/Engine/go.mod
+          cache-dependency-path: Route/Engine/go.sum
+      - if: ${{ !cancelled() }}
+        name: go test (TestTaildropBetweenNodes needs macOS)
+        run: go test -race ./...
+        working-directory: Route/Engine
 
   secret-scan:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -109,10 +104,10 @@ jobs:
   required:
     name: CI required
     if: always()
-    needs: [rust, go, swift-offline, ios-simulator, ios-simulator-tests, release-contents, secret-scan]
+    needs: [rust, swift-offline, ios-simulator, ios-simulator-tests, release-contents-and-go, secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "$RESULTS" = "success success success success success success success"
+      - run: test "$RESULTS" = "success success success success success success"
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}

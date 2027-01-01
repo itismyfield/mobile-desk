@@ -135,7 +135,7 @@ extension CallRuntime {
     }
 
     func flushTaskAnnouncementsIfReady() {
-        guard hasSession else { return }
+        guard hasSession, !isCallAudioPaused else { return }
         guard case .live = state else { return }
         if activeBridgeCall == nil, let skydiveTransport = transport as? SkydiveTransport {
             handTaskResultsToSkydive(skydiveTransport)

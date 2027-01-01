@@ -142,6 +142,7 @@ private final class CardServer {
     var pressed: [Data] = []
     var queries: [(known: [String: String], after: String?)] = []
     var reply: CrateDeviceSession.Delivery = .lost
+    var denied: CrateDeviceSession.Delivery?
     var reachable = true
     var page = 20
 
@@ -152,6 +153,7 @@ private final class CardServer {
             pressed.append(body)
             return reply
         case .cards(let body):
+            if let denied { return denied }
             guard let query = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return .lost }
             let known = query["known"] as? [String: String] ?? [:], after = query["after"] as? String
             queries.append((known, after))
@@ -170,12 +172,14 @@ private final class CardServer {
 
 @MainActor
 private final class Fixture {
-    let server = Server()
+    let server: Server
     let model: ChatModel
+    private let directory: URL
     private(set) var events: [String] = []
 
-    init(_ folder: URL, paired: Bool = true, inbox: CardInbox = CardInbox(), prepare: @escaping @Sendable (inout BridgeCacheSnapshot) -> Void = { _ in }) async throws {
-        let store = BridgeLocalStore(directory: folder.appendingPathComponent(UUID().uuidString))
+    convenience init(_ folder: URL, paired: Bool = true, inbox: CardInbox = CardInbox(), prepare: @escaping @Sendable (inout BridgeCacheSnapshot) -> Void = { _ in }) async throws {
+        let directory = folder.appendingPathComponent(UUID().uuidString)
+        let store = BridgeLocalStore(directory: directory)
         try await store.update {
             $0.bridgeURL = "https://bridge.example"
             if paired {
@@ -185,7 +189,17 @@ private final class Fixture {
             }
             prepare(&$0)
         }
-        let server = server
+        self.init(directory: directory, store: store, server: Server(), inbox: inbox)
+    }
+
+    func restarted() -> Fixture {
+        model.stop()
+        return Fixture(directory: directory, store: BridgeLocalStore(directory: directory), server: server, inbox: CardInbox())
+    }
+
+    private init(directory: URL, store: BridgeLocalStore, server: Server, inbox: CardInbox) {
+        self.directory = directory
+        self.server = server
         let client = BridgeClient(
             store: store, keyStore: InMemoryBridgeKeyStore(), now: { 1_798_761_600 },
             retryDelay: .milliseconds(1), transport: { try await server.respond(to: $0) }
@@ -222,6 +236,9 @@ private enum ChatModelCheck {
         try await opening(folder)
         try await switching(folder)
         try await sending(folder)
+        try await leavingWhileWaiting(folder)
+        try await restartingWhileWaiting(folder)
+        try await waitsThatCannotEnd(folder)
         try await failedSends(folder)
         try await failures(folder)
         try await readingPosition(folder)
@@ -232,6 +249,7 @@ private enum ChatModelCheck {
         try await conversationControls(folder)
         try cardPlaces()
         try await cardInbox()
+        try await revokedDevice(folder)
         try await cardPageEdges()
         try await cardsInChat(folder)
         print("ChatModelCheck passed (\(checks) checks)")
@@ -316,6 +334,36 @@ private enum ChatModelCheck {
         server.cards = Array(server.cards.prefix(50).dropFirst(2))
         await inbox.refresh(back: nil)
         try expect(inbox.sessions["c1"] == nil && pressed.phase == .withdrawn, "a card gone from the server leaves unless it was being answered")
+    }
+
+    private static func revokedDevice(_ folder: URL) async throws {
+        for reason in ["device_revoked", "device_expired", "device_unknown"] {
+            for pressing in [true, false] {
+                let server = CardServer(), inbox = CardInbox(post: server.post), f = try await Fixture(folder, inbox: inbox)
+                try await f.open()
+                server.cards = [("ask", cardJSON("ask", at: "2027-01-01T00:05:00Z", kind: "permission"))]
+                await inbox.refresh(back: nil)
+                try expect(f.model.conversationCards.count == 1 && f.model.cardWatch.hurried, "an open permission request shows and speeds up checks")
+                let card = inbox.sessions["ask"]!
+                server.reply = .answered(401, Data(#"{"error":"no","context":{"reason":"\#(reason)"}}"#.utf8))
+                server.denied = server.reply
+                if pressing { await card.press(card.surface.components["root"]!) } else { await inbox.refresh(back: nil) }
+                try expect(f.model.conversationCards.isEmpty && f.model.notice == "deviceRevoked", "\(reason) hides the request and says why")
+                await inbox.refresh(back: nil)
+                try expect(f.model.conversationCards.isEmpty && server.pressed.count == (pressing ? 1 : 0), "\(reason) keeps the request hidden and unanswered")
+            }
+        }
+        let server = CardServer(), inbox = CardInbox(post: server.post), f = try await Fixture(folder, inbox: inbox)
+        try await f.open()
+        server.cards = [("ask", cardJSON("ask", at: "2027-01-01T00:05:00Z", kind: "permission"))]
+        await inbox.refresh(back: nil)
+        server.denied = .answered(401, Data(#"{"error":"no","context":{"reason":"clock_skew"}}"#.utf8))
+        await inbox.refresh(back: nil)
+        try expect(f.model.conversationCards.count == 1 && f.model.notice == nil, "another refusal does not hide the request")
+        server.denied = nil
+        server.cards[0].json = cardJSON("ask", at: "2027-01-01T00:05:00Z", revision: 2, state: "answered", kind: "permission")
+        await inbox.refresh(back: nil)
+        try expect(f.model.conversationCards.first?.phase == .answered && !f.model.cardWatch.hurried, "an answered request stays and checks slow down")
     }
 
     private static func cardPageEdges() async throws {
@@ -437,7 +485,7 @@ private enum ChatModelCheck {
         await f.server.setMessages([message("turn-new", "user", "question", minute: 3), message("turn-new", "assistant", "answer", minute: 4)], for: "alpha")
         await f.server.release("alpha")
         try await eventually("the reply arrives") { !f.model.waitingForReply }
-        try expect(f.model.messages.map(\.text) == ["question", "answer"] && f.model.pendingTurns.isEmpty, "the reply replaces the waiting state without a duplicate question")
+        try expect(f.model.messages.map(\.text) == ["question", "answer"] && f.model.cachedSnapshot.pendingTurns.isEmpty, "the reply replaces the waiting state without a duplicate question")
         try expect(f.events.contains("reply:answer"), "the reply is announced once")
         let requests = await f.server.requests
         try expect(requests == ["POST messages": 1, "GET events": 1, "GET messages": 1], "waiting for a reply uses the shared signal and reads messages once when finished")
@@ -482,6 +530,108 @@ private enum ChatModelCheck {
         try expect(falseSignalRequests["GET events"] == 1 && falseSignalRequests["GET messages"] == 4,
                    "early false signal continues polling past 2 reads until the reply appears")
         await f.server.setNextTurnID("turn-new")
+    }
+
+    private static let question = message("turn-new", "user", "question", minute: 3)
+    private static let answer = message("turn-new", "assistant", "answer", minute: 4)
+
+    private static func sendAndWait(_ f: Fixture) async throws {
+        try await f.open()
+        await f.server.hold("alpha")
+        f.model.draft = "question"
+        f.model.sendDraft()
+        try await eventually("the message is delivered") { f.model.waitingForReply && !f.model.isSendingCurrentConversation }
+    }
+
+    private static func leavingWhileWaiting(_ folder: URL) async throws {
+        let f = try await Fixture(folder)
+        try await sendAndWait(f)
+        f.model.stop()
+        await f.server.setDelayedReply([question, answer], afterEmptyPolls: 3, for: "alpha")
+        await f.model.load()
+        try expect(f.model.waitingForReply && f.model.messages.map(\.text) == ["question"], "coming back shows the sent message and keeps waiting")
+        await f.server.release("alpha")
+        try await eventually("the reply arrives after coming back") { !f.model.waitingForReply }
+        try expect(f.model.messages.map(\.text) == ["question", "answer"] && f.count("reply:answer") == 1, "the reply ends the wait and is announced once")
+
+        let refreshed = try await Fixture(folder)
+        try await sendAndWait(refreshed)
+        await refreshed.server.setMessages([question, answer], for: "alpha")
+        for _ in 0..<5 { refreshed.model.refreshAll() }
+        await refreshed.server.release("alpha")
+        for _ in 0..<5 {
+            refreshed.model.refreshAll()
+            try await Task.sleep(for: .milliseconds(3))
+        }
+        try await eventually("the wait ends while refreshing") { !refreshed.model.waitingForReply && !refreshed.model.busy }
+        try expect(refreshed.model.messages.map(\.text) == ["question", "answer"] && refreshed.count("reply:answer") <= 1, "refreshing while waiting never announces a reply twice")
+
+        let away = try await Fixture(folder)
+        try await sendAndWait(away)
+        away.model.stop()
+        await away.server.setMessages([question, answer], for: "alpha")
+        await away.server.release("alpha")
+        try await away.open()
+        try await eventually("the wait ends for a reply that came while away") { !away.model.waitingForReply }
+        try expect(away.model.messages.map(\.text) == ["question", "answer"], "a reply that came while away shows once")
+
+        let background = try await Fixture(folder)
+        try await sendAndWait(background)
+        await background.server.setOffline(true)
+        await background.server.release("alpha")
+        try await eventually("losing the network ends the wait") { !background.model.waitingForReply }
+        await background.server.setOffline(false)
+        await background.server.setDelayedReply([question, answer], afterEmptyPolls: 3, for: "alpha")
+        background.model.refreshAll(force: false)
+        try await eventually("the reply arrives after the network returns") { background.model.messages.map(\.text) == ["question", "answer"] }
+        try await eventually("the wait ends after the network returns") { !background.model.waitingForReply }
+    }
+
+    private static func restartingWhileWaiting(_ folder: URL) async throws {
+        let first = try await Fixture(folder)
+        try await sendAndWait(first)
+        let second = first.restarted()
+        await second.model.load()
+        try expect(second.model.messages.map(\.text) == ["question"] && second.model.waitingForReply, "a restart shows the sent message and waits before the server answers")
+        await second.server.setDelayedReply([question, answer], afterEmptyPolls: 3, for: "alpha")
+        await second.server.release("alpha")
+        try await eventually("a page without the sent message arrives") { !second.model.busy }
+        try expect(second.model.messages.map(\.text) == ["question"] && second.model.waitingForReply, "a page without the sent message keeps it and the wait")
+        try await eventually("the reply arrives after a restart") { !second.model.waitingForReply }
+        try expect(second.model.messages.map(\.text) == ["question", "answer"] && second.count("reply:answer") == 1, "the reply after a restart shows once")
+
+        let third = second.restarted()
+        try await third.open()
+        try expect(!third.model.waitingForReply && third.model.messages.map(\.text) == ["question", "answer"], "an answered message is not waited for again")
+    }
+
+    private static func waitsThatCannotEnd(_ folder: URL) async throws {
+        func pending(_ id: String, minute: Int) -> BridgePendingTurn {
+            BridgePendingTurn(
+                agentID: "alpha", channelID: nil, originID: "origin-\(id)", turnID: id,
+                userMessage: message(id, "user", id, minute: minute), priorAssistantIDs: []
+            )
+        }
+        let lost = pending("lost", minute: 1), next = pending("next", minute: 2)
+        let passed = try await Fixture(folder) { $0.pendingTurns = [lost, next] }
+        await passed.server.setMessages([next.userMessage, message("next", "assistant", "answer", minute: 3)], for: "alpha")
+        try await passed.open()
+        try expect(!passed.model.waitingForReply && passed.model.messages.map(\.text) == ["lost", "next", "answer"], "an answer to a later message ends the wait for earlier ones and keeps them in order")
+
+        let busy = try await Fixture(folder) { $0.pendingTurns = [lost] }
+        await busy.server.setMessages([message("t9", "assistant", "much later", minute: 9)], for: "alpha")
+        await busy.server.setOlder([lost.userMessage, message("lost", "assistant", "answer", minute: 1)], for: "alpha")
+        try await busy.open()
+        try expect(!busy.model.waitingForReply, "a message older than the newest page is not waited for")
+        busy.model.loadOlderMessages { _ in }
+        try await eventually("older messages load") { !busy.model.loadingOlder }
+        try expect(busy.model.messages.map(\.text) == ["lost", "answer", "much later"], "a message and its reply on an older page show once")
+
+        let other = try await Fixture(folder) { $0.pendingTurns = [lost] }
+        await other.server.hold("alpha")
+        await other.model.load()
+        await other.model.client.clearLocalSession()
+        try expect(other.model.cachedSnapshot.pendingTurns.isEmpty, "disconnecting forgets what was waited for")
     }
 
     private static func failedSends(_ folder: URL) async throws {

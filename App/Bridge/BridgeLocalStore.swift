@@ -21,6 +21,7 @@ struct BridgeCacheSnapshot: Codable, Sendable, Equatable {
     var messagesByAgent: [String: [BridgeMessage]] = [:]
     var draftsByConversation: [String: String] = [:]
     var pendingRetriesByConversation: [String: BridgePendingRetry] = [:]
+    var pendingTurns: [BridgePendingTurn] = []
     var scrollAnchorByConversation: [String: String] = [:]
     var lastReadMessageIDByConversation: [String: String] = [:]
     var latestMessageByAgent: [String: BridgeMessage] = [:]
@@ -75,6 +76,7 @@ struct BridgeCacheSnapshot: Codable, Sendable, Equatable {
         self.messagesByAgent = try container.decodeIfPresent([String: [BridgeMessage]].self, forKey: .messagesByAgent) ?? [:]
         self.draftsByConversation = try container.decodeIfPresent([String: String].self, forKey: .draftsByConversation) ?? [:]
         self.pendingRetriesByConversation = try container.decodeIfPresent([String: BridgePendingRetry].self, forKey: .pendingRetriesByConversation) ?? [:]
+        self.pendingTurns = try container.decodeIfPresent([BridgePendingTurn].self, forKey: .pendingTurns) ?? []
         self.scrollAnchorByConversation = try container.decodeIfPresent([String: String].self, forKey: .scrollAnchorByConversation) ?? [:]
         self.lastReadMessageIDByConversation = try container.decodeIfPresent([String: String].self, forKey: .lastReadMessageIDByConversation) ?? [:]
         self.latestMessageByAgent = try container.decodeIfPresent([String: BridgeMessage].self, forKey: .latestMessageByAgent) ?? [:]
@@ -89,6 +91,7 @@ struct BridgeCacheSnapshot: Codable, Sendable, Equatable {
         selectedChannelID = nil
         catchUp = nil
         messagesByAgent = [:]
+        pendingTurns = []
         scrollAnchorByConversation = [:]
         lastReadMessageIDByConversation = [:]
         latestMessageByAgent = [:]

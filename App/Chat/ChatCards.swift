@@ -113,7 +113,7 @@ extension ChatModel {
     var cardWatch: ChatCardWatch {
         ChatCardWatch(
             conversation: currentConversationKey, first: messages.first?.id, last: messages.last?.id,
-            hurried: isSelectedAgentWorking || conversationCards.contains { $0.phase == .sending }
+            hurried: isSelectedAgentWorking || conversationCards.contains { $0.phase == .sending || ($0.permission && $0.phase == .live) }
         )
     }
 

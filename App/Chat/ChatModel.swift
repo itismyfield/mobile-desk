@@ -12,15 +12,6 @@ final class ChatModel {
         }
     }
 
-    struct PendingTurn: Equatable {
-        let agentID: String
-        let channelID: String?
-        let originID: String
-        let turnID: String?
-        let userMessage: BridgeMessage
-        let priorAssistantIDs: Set<String>
-    }
-
     enum Event {
         case closeSearch
         case stopVoice
@@ -49,7 +40,6 @@ final class ChatModel {
     var pairing: BridgePairing?
     var draft = ""
     var pendingAttachments: [BridgeAttachmentPayload] = []
-    var pendingTurns: [PendingTurn] = []
     var inFlightSendsByConversation: Set<String> = []
     var busy = false
     var waitingForReply = false
@@ -90,9 +80,15 @@ final class ChatModel {
         self.isDemo = isDemo
         self.inbox = inbox
         self.replyPollInterval = replyPollInterval
+        inbox.onRevoked = { [weak self] in self?.notice = "deviceRevoked" }
     }
 
     var cachedSnapshot: BridgeCacheSnapshot { demoSnapshot ?? client.store.state.snapshot }
+
+    func pendingTurns(agentID: String, channelID: String?) -> [BridgePendingTurn] {
+        let key = BridgeClient.conversationKey(agentID: agentID, channelID: channelID)
+        return cachedSnapshot.pendingTurns.filter { $0.conversationKey == key }
+    }
 
     private var access: BridgeAccess { demoSnapshot.map(BridgeAccess.init) ?? client.store.state.access }
     var grantVersion: String? { access.grantVersion }
@@ -158,13 +154,7 @@ final class ChatModel {
     }
 
     var activeTurnAgentID: String? {
-        if waitingForReply, let pendingAgent = pendingTurns.last?.agentID {
-            return pendingAgent
-        }
-        if serverTurnActive {
-            return selectedAgentID
-        }
-        return nil
+        isSelectedAgentWorking ? selectedAgentID : nil
     }
 
     var serverTurnActive: Bool {
@@ -181,8 +171,8 @@ final class ChatModel {
 
     var isSelectedAgentWorking: Bool {
         if serverTurnActive { return true }
-        guard waitingForReply, let selectedAgentID else { return false }
-        return pendingTurns.contains { $0.agentID == selectedAgentID }
+        guard waitingForReply, let ids = activeConversationIDs else { return false }
+        return !pendingTurns(agentID: ids.agentID, channelID: ids.channelID).isEmpty
     }
 
     var currentConversationModel: String? {
@@ -229,7 +219,7 @@ final class ChatModel {
             selectedAgentID = agentID
             selectedChannelID = channelID
             let key = BridgeClient.conversationKey(agentID: agentID, channelID: channelID)
-            messages = snapshot.messagesByAgent[key] ?? []
+            messages = mergeMessages(snapshot.messagesByAgent[key] ?? [], agentID: agentID, channelID: channelID)
             draft = snapshot.draftsByConversation[key] ?? ""
             pendingAttachments = attachmentsByConversation[key] ?? []
             if let savedAnchor = snapshot.scrollAnchorByConversation[key],
@@ -263,6 +253,9 @@ final class ChatModel {
             onEvent(.closeSearch)
         }
 
+        waitingForReply = activeConversationIDs.map {
+            !pendingTurns(agentID: $0.agentID, channelID: $0.channelID).isEmpty
+        } ?? false
         initialLoaded = true
 
         if navigationRouter.pendingTarget != nil {
@@ -376,15 +369,12 @@ final class ChatModel {
                 scroll.isNearBottom = true
                 scroll.request(to: ChatScroll.bottomID, anchor: .bottom, animated: false)
             }
-            if !isDemo,
-               let activePending = pendingTurns.last(where: { $0.agentID == nextAgentID && $0.channelID == nextChannelID }) {
-                startReplyPolling(agentID: nextAgentID, channelID: nextChannelID, pending: activePending)
-            }
         } else {
             switchToken = conversationSwitchToken
         }
 
         guard !isDemo, case .ready(let readyAgentID, let readyChannelID) = selectionState else { return }
+        waitForPendingReply(agentID: readyAgentID, channelID: readyChannelID)
         await fetchRemoteMessages(
             agentID: readyAgentID,
             channelID: readyChannelID,
@@ -453,12 +443,10 @@ final class ChatModel {
                         channelID: channelID
                     )
                     applyUpdatedMessages(merged, preserveReadingPosition: true)
-                    if !pendingTurns.contains(where: { $0.agentID == agentID && $0.channelID == channelID }) {
-                        pollTask?.cancel()
-                        pollTask = nil
+                    if pendingTurns(agentID: agentID, channelID: channelID).isEmpty {
                         scroll.resetGeometry()
-                        waitingForReply = false
                     }
+                    waitForPendingReply(agentID: agentID, channelID: channelID)
                 case .missingAgent(let agentID):
                     selectedAgentID = agentID
                     clearInaccessibleConversation(agentID: agentID, channelID: nil)
@@ -485,6 +473,9 @@ final class ChatModel {
                 } else {
                     offlineCache = false
                     notice = Self.noticeForHTTPError(error)
+                }
+                if conversationSwitchToken == token, let ids = activeConversationIDs {
+                    waitForPendingReply(agentID: ids.agentID, channelID: ids.channelID)
                 }
             }
         }
@@ -559,10 +550,10 @@ final class ChatModel {
                       selectedChannelID == ids.channelID,
                       conversationSwitchToken == token else { return }
                 let existingIDs = Set(messages.map(\.id))
-                let uniqueOlder = page.messages.filter { !existingIDs.contains($0.id) }
+                let olderIDs = Set(page.messages.map(\.id))
                 nextBefore = page.nextBefore
-                if !uniqueOlder.isEmpty {
-                    messages = uniqueOlder + messages
+                if !olderIDs.isSubset(of: existingIDs) {
+                    messages = page.messages + messages.filter { !olderIDs.contains($0.id) }
                     if let anchorID {
                         restorePosition(anchorID)
                     }
@@ -612,7 +603,6 @@ final class ChatModel {
                     Self.removeStagedFileIfNeeded(item.fileURL)
                 }
             }
-            pendingTurns.removeAll { $0.agentID == agentID && (channelID == nil || $0.channelID == channelID) }
         }
         onEvent(.closeSearch)
     }
@@ -644,7 +634,6 @@ final class ChatModel {
         inbox.clear()
         cardsFollowed = nil
         nextBefore = nil
-        pendingTurns = []
         inFlightSendsByConversation = []
         for item in pendingAttachments {
             Self.removeStagedFileIfNeeded(item.fileURL)
@@ -718,13 +707,6 @@ final class ChatModel {
         }
     }
 
-    func findNewAssistantReply(in fetched: [BridgeMessage], pending: PendingTurn) -> BridgeMessage? {
-        if let turnID = pending.turnID, !turnID.isEmpty {
-            return fetched.last(where: { $0.role == "assistant" && $0.turnID == turnID })
-        }
-        return fetched.last(where: { $0.role == "assistant" && !pending.priorAssistantIDs.contains($0.id) })
-    }
-
     func mergeMessages(
         _ fetched: [BridgeMessage],
         preservingOlderFrom existing: [BridgeMessage] = [],
@@ -747,16 +729,7 @@ final class ChatModel {
             combined = older + fetched
         }
 
-        var remaining: [PendingTurn] = []
-        for pending in pendingTurns {
-            guard pending.agentID == agentID, pending.channelID == channelID else {
-                remaining.append(pending)
-                continue
-            }
-            if findNewAssistantReply(in: combined, pending: pending) != nil {
-                continue
-            }
-            remaining.append(pending)
+        for pending in pendingTurns(agentID: agentID, channelID: channelID) {
             let hasUser = combined.contains { msg in
                 msg.role == "user" && (msg.id == pending.userMessage.id
                     || (pending.turnID != nil && msg.turnID == pending.turnID))
@@ -765,7 +738,6 @@ final class ChatModel {
                 combined.append(pending.userMessage)
             }
         }
-        pendingTurns = remaining
         return combined
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 #if os(iOS)
 import AVFAudio
 import Speech
@@ -15,6 +16,7 @@ struct PendingBridgeConnect: Sendable {
 }
 
 @MainActor
+@Observable
 final class ActiveBridgeCallState {
     let connectionID: Int
     enum Backend {
@@ -48,6 +50,8 @@ final class ActiveBridgeCallState {
     var spokenSteerTurns = Set<String>()
     var spokenInterimTurns = Set<String>()
     var heardSpeechInCycle = false
+    var audioPause: UUID?
+    var unreadResults: [String] = []
 
     init(
         connectionID: Int,
@@ -185,11 +189,16 @@ extension CallRuntime {
     }
     #endif
 
-    func bridgeSpeechPlaybackDidFinish() {
+    func bridgeSpeechPlaybackDidFinish(finished: Bool = true) {
         #if os(iOS)
         if inkSpeaker.isSpeaking { return }
         #endif
         activeBridgeCall?.endSpeaking()
+        if finished, let active = activeBridgeCall, !active.unreadResults.isEmpty {
+            active.unreadResults.removeFirst()
+            speakNextBridgeResult(active)
+            if active.isSpeaking { return }
+        }
         if !taskStatus.pendingAnnouncements.isEmpty {
             flushTaskAnnouncementsIfReady()
         }
@@ -285,54 +294,43 @@ extension CallRuntime {
         }
     }
 
-    func resumePCAgentCall(
-        audioMode: CallAudioRouteMode = .a2dpMediaCoexistence,
-        canInteract: @MainActor () -> Bool = { true }
-    ) async throws {
-        guard !screenSharePending, !connecting, !changingAccount, !stopping, canInteract() else {
-            throw Failure.busy
-        }
-        guard case .reconnecting(let live, _) = state,
-              live.request.route == .agentDesk,
-              connectionID == nil else {
-            throw Failure.busy
-        }
-        guard let agentID = callAISelection.pcAgentID, !agentID.isEmpty else {
-            throw Failure.pcAgentNotSelected
-        }
-        let id = beginBridgeDial()
-        setupNotice = nil
-        defer {
-            pendingBridgeConnect = nil
-            endBridgeDial(id: id)
-            publish()
-        }
+    func pauseBridgeAudio(_ active: ActiveBridgeCallState) {
+        active.audioPause = UUID()
+        stopBridgeDictation(active)
+        active.heardSpeechInCycle = false
+        stopInkSpeech()
+    }
 
-        guard await microphone() else {
-            throw Failure.microphoneDenied
+    @discardableResult
+    func resumeBridgeAudio() async -> Bool {
+        guard let active = activeBridgeCall, let pause = active.audioPause else { return false }
+        do {
+            try await bridgeAudioActivator?.activate(policy: active.audioPolicy)
+        } catch {
+            return false
         }
-        guard isCurrentBridgeDial(id), canInteract(), !Task.isCancelled else {
-            throw CancellationError()
+        guard activeBridgeCall === active else {
+            if coordinator.connectionID == nil { await bridgeAudioActivator?.deactivate(policy: active.audioPolicy) }
+            return false
         }
-
-        setActiveAudioModeForBridge(audioMode)
-        pendingBridgeConnect = PendingBridgeConnect(
-            agentID: agentID,
-            model: callAISelection.pcModel,
-            effort: callAISelection.pcEffort,
-            audioMode: audioMode
-        )
-
-        try await coordinator.ownerResume()
-
-        let initialGoal = CallLocalization.text(ko: "요청 대기 중", en: "Listening", defaults: defaults)
-        goalText = initialGoal
-        liveActivityText = initialGoal
-        publish()
-
-        if let active = activeBridgeCall {
-            await beginBridgeDictationIfPermitted(for: active)
+        guard active.audioPause == pause else { return active.audioPause == nil }
+        active.audioPause = nil
+        if active.consecutiveDictationFailures > 0 {
+            active.consecutiveDictationFailures = 0
+            active.dictationStoppedByError = false
         }
+        speakNextBridgeResult(active)
+        if !active.dictationStoppedByError { await beginBridgeDictationIfPermitted(for: active) }
+        flushTaskAnnouncementsIfReady()
+        return true
+    }
+
+    private func stopBridgeDictation(_ active: ActiveBridgeCallState) {
+        active.dictationRestartTask?.cancel()
+        active.dictationRestartTask = nil
+        active.dictationCycleID = nil
+        active.dictationSession?.cancel()
+        active.dictationSession = nil
     }
 
     func connectScreenControl(request: CallStartRequest, connectionID id: Int) async throws {
@@ -496,13 +494,9 @@ extension CallRuntime {
             activeBridgeCall = nil
             _ = reconnect.setStreamReconnecting(false)
         }
-        active.dictationRestartTask?.cancel()
-        active.dictationRestartTask = nil
+        stopBridgeDictation(active)
         active.pendingStopTask?.cancel()
         active.pendingStopTask = nil
-        active.dictationCycleID = nil
-        active.dictationSession?.cancel()
-        active.dictationSession = nil
         active.eventTask?.cancel()
         active.eventTask = nil
         stopInkSpeech()
@@ -618,6 +612,7 @@ extension CallRuntime {
             guard activeBridgeCall === active else { return false }
         }
 
+        if active.audioPause == nil { active.unreadResults.removeAll() }
         let originID = explicitOriginID ?? UUID().uuidString
         let previousActiveTurn = active.hasActiveTurn
         active.hasActiveTurn = true
@@ -790,7 +785,7 @@ extension CallRuntime {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
             inkText = trimmed
-            speakBridgeText(trimmed, replace: true)
+            announceBridgeResult(trimmed, active: active)
         case .stopped(_, _, _, let reason, _):
             active.hasActiveTurn = false
             stopInkSpeech()
@@ -819,7 +814,8 @@ extension CallRuntime {
                 )
             }
             failCurrentTask(reason: display.isEmpty ? notice : display, speak: false)
-            surfaceBridgeErrorNotice(notice, speak: true)
+            surfaceBridgeErrorNotice(notice, speak: false)
+            announceBridgeResult(notice, active: active)
         }
     }
 
@@ -847,7 +843,19 @@ extension CallRuntime {
         #endif
     }
 
+    private func announceBridgeResult(_ text: String, active: ActiveBridgeCallState) {
+        active.unreadResults.append(text)
+        if active.unreadResults.count == 1 || !active.isSpeaking { speakNextBridgeResult(active) }
+    }
+
+    private func speakNextBridgeResult(_ active: ActiveBridgeCallState) {
+        guard active.audioPause == nil, let text = active.unreadResults.first else { return }
+        inkText = text
+        speakBridgeText(text, replace: true)
+    }
+
     private func speakBridgeText(_ text: String, replace: Bool) {
+        guard !isCallAudioPaused else { return }
         spokenInkText = text
         activeBridgeCall?.beginSpeaking(text, replace: replace)
         onBridgeSpeak?(text)
@@ -916,7 +924,7 @@ extension CallRuntime {
 
     private func startBridgeDictationCycle(for active: ActiveBridgeCallState) {
         guard activeBridgeCall === active,
-              !active.dictationStoppedByError,
+              !active.dictationStoppedByError, active.audioPause == nil,
               let backend = dictationBackend else { return }
         active.dictationRestartTask?.cancel()
         active.dictationRestartTask = nil
