@@ -48,6 +48,7 @@ final class ActiveBridgeCallState {
     var spokenSteerTurns = Set<String>()
     var spokenInterimTurns = Set<String>()
     var heardSpeechInCycle = false
+    var awaitsNotificationAnswer = false
 
     init(
         connectionID: Int,
@@ -549,6 +550,7 @@ extension CallRuntime {
             let isAcknowledgement = await loop.isAcknowledgementDuringWork(trimmed)
             guard activeBridgeCall === active else { return false }
             if isAcknowledgement { return true }
+            active.awaitsNotificationAnswer = false
             stopInkSpeech()
             coordinator.cancelCurrentControl()
             if taskStatus.card?.state == .needsAnswer {
@@ -617,6 +619,7 @@ extension CallRuntime {
             guard activeBridgeCall === active else { return false }
             failedBridgeUtterance = nil
             failedBridgeUtteranceOriginID = nil
+            active.awaitsNotificationAnswer = false
             if receipt.stopped {
                 active.hasActiveTurn = false
                 stopInkSpeech()
@@ -653,6 +656,22 @@ extension CallRuntime {
         guard let text = failedBridgeUtterance else { return false }
         let originID = failedBridgeUtteranceOriginID
         return await sendPCAgentUtterance(text, originID: originID)
+    }
+
+    var canSendSkippedSpeech: Bool {
+        guard case .live = state else { return false }
+        return activeBridgeCall != nil && !isReconnecting
+    }
+
+    @discardableResult
+    func sendSkippedSpeech(_ id: UUID) async -> Bool {
+        guard canSendSkippedSpeech, let index = skippedSpeech.firstIndex(where: { $0.id == id }) else { return false }
+        return await sendPCAgentUtterance(skippedSpeech.remove(at: index).text)
+    }
+
+    private func isNearbySpeechDuringWork(_ text: String, active: ActiveBridgeCallState) -> Bool {
+        active.hasActiveTurn && taskStatus.card?.state != .needsAnswer && !active.awaitsNotificationAnswer
+            && !active.sentPartialStopInCycle && NearbySpeechFilter.isNearby(text)
     }
 
     @discardableResult
@@ -973,7 +992,9 @@ extension CallRuntime {
                 active.consecutiveDictationFailures = 0
                 if shouldAcceptBridgeTranscript(trimmed, active: active) {
                     let alreadyStopped = active.sentPartialStopInCycle && BridgeCallStopDetector.isStopUtterance(trimmed)
-                    if !alreadyStopped {
+                    if isNearbySpeechDuringWork(trimmed, active: active) {
+                        skippedSpeech.append(SkippedSpeech(text: trimmed))
+                    } else if !alreadyStopped {
                         if active.isSpeaking {
                             stopInkSpeech()
                         }

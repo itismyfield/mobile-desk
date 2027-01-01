@@ -278,6 +278,7 @@ def localization_check():
         "App/ControlTargetTestView.swift",
         "App/DictationEndpoint.swift",
         "App/EchoBargeInFilter.swift",
+        "App/NearbySpeechFilter.swift",
         "App/ScreenControlLoop.swift",
         "App/InstalledAppResolver.swift",
         "App/MementoView.swift",
@@ -365,7 +366,7 @@ def call_runtime_check():
         "App/CallTaskStatusController.swift", "App/CallTaskCoordinator.swift",
         "App/CallRuntime.swift",
         "App/CallScreenShareCoordinator.swift", "App/CallMemoryCoordinator.swift",
-        "App/CallFeedbackCoordinator.swift", "App/CallBridgeCoordinator.swift", "App/CallRuntimeTestHarness.swift",
+        "App/CallFeedbackCoordinator.swift", "App/CallBridgeCoordinator.swift", "App/NearbySpeechFilter.swift", "App/CallRuntimeTestHarness.swift",
         "App/ScreenShareCapture.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift",
     )
     for flags, suffix in [((), ""), (("-D", "MOBILE_DESK_LOCAL_TUNNEL_TEST"), "-local")]:
@@ -383,6 +384,10 @@ def call_runtime_check():
               "-D", "CALL_RUNTIME_CHECK", *runtime_sources,
               "Tools/CallRuntimeCheck.swift", "-o", binary)
         check(binary)
+    check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+          "App/NearbySpeechFilter.swift", "Tools/NearbySpeechCheck.swift",
+          "-o", "build/nearby-speech-check")
+    check("build/nearby-speech-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/CallIdleMonitor.swift", "Tools/CallIdleMonitorCheck.swift",
           "-o", "build/call-idle-monitor-check")

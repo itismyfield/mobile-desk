@@ -461,7 +461,7 @@ private final class ScreenControlVoice: DictationBackend {
             }
             return .init(status: 200, data: Data(), body: body)
         }
-        precondition(rejectsReasoning || message.contains("late approved") && !message.contains("unapproved note"))
+        precondition(rejectsReasoning || requests > 2 || message.contains("late approved") && !message.contains("unapproved note"))
         precondition(content[1]["image_url"] == "data:image/jpeg;base64,AQID")
         let effort = (body["reasoning"] as? [String: String])?["effort"]
         efforts.append(effort)
@@ -473,7 +473,7 @@ private final class ScreenControlVoice: DictationBackend {
         switch requests {
         case _ where rejectsReasoning: commands = #"{"type":"answer","text":"Done"}"#
         case 1: commands = #"{"type":"goal","text":"Open home"},{"type":"key","name":"home"}"#
-        case 2: commands = #"{"type":"answer","text":"Done"}"#
+        case 2, 4: commands = #"{"type":"answer","text":"Done"}"#
         case 3:
             await withCheckedContinuation { release = $0 }
             commands = #"{"type":"key","name":"home"}"#
@@ -581,6 +581,11 @@ private enum CallRuntimeCheck {
         try await eventually("delayed SSE") { voice.release != nil }
         try check(await runtime.sendText("그래"), "an acknowledgement is accepted during work")
         try check(voice.requests == 3 && runtime.activeBridgeCall?.hasActiveTurn == true, "an acknowledgement keeps the work running")
+        voice.emit?(.final("did you eat"))
+        voice.emit?(.final("What's for dinner?"))
+        for _ in 0..<20 { await Task.yield() }
+        try check(voice.requests == 3 && runtime.activeBridgeCall?.hasActiveTurn == true, "nearby speech keeps the work running")
+        try check(runtime.skippedSpeech.map(\.text) == ["did you eat", "What's for dinner?"], "nearby speech stays visible")
         voice.emit?(.partial("그만해"))
         try await eventually("voice stop") { runtime.activeBridgeCall?.hasActiveTurn == false }
         voice.emit?(.final("그만해"))
@@ -596,11 +601,15 @@ private enum CallRuntimeCheck {
         try await eventually("ScreenControl dictation resumes after selector change") {
             runtime.connectionID != firstID && runtime.activeBridgeCall?.screenControl != nil && voice.emit != nil
         }
+        try check(runtime.skippedSpeech.count == 2, "nearby speech stays visible after reconnecting")
+        try check(await runtime.sendSkippedSpeech(runtime.skippedSpeech[0].id), "a tap sends skipped speech")
+        try check(voice.requests == 4 && runtime.skippedSpeech.map(\.text) == ["What's for dinner?"], "skipped speech is sent once")
         guard case .completed = await runtime.execute(.home) else { throw Failure(scenario: "resumed control", line: #line) }
         await runtime.stopControl()
         try check(!runtime.canControl && runtime.hasSession && devices.disarmed == devices.armed, "stop releases ScreenControl control")
         try await runtime.signOut()
         try check(capture.stops == 1 && devices.deactivated.count == 2 && !runtime.hasSession, "ScreenControl teardown")
+        try check(runtime.skippedSpeech.isEmpty, "skipped speech is cleared when the call ends")
         try check(voice.revoked, "mid-call sign-out attempts ScreenControl revocation despite selector change")
         try check(!runtime.isSignedIn && (try? credentials.load()) == nil, "ScreenControl sign-out clears credentials")
     }

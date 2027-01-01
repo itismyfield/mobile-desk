@@ -38,6 +38,8 @@ The app itself runs on iOS 17 or later.
 
 **Control during calls:** A screen-sharing call controls the device through the connection that Mobile Desk VPN already keeps open. If that fails before any command is sent, the same call switches to a direct connection. Update the app and `control-ctl` on your Mac together.
 
+**Nearby speech:** While the AI works during a Mac agent or screen control call, the app does not send speech that is clearly meant for someone near you, such as “Did you eat?”. It stays on the call screen under **Not sent**, and tapping it sends it. Anything unclear is sent, and the AI is told to ignore it if it was not meant for the AI. Update the app and the bridge on your Mac together.
+
 **Goals without a call:** While your Mac controls the device outside a call, the Lock Screen and Dynamic Island show what it is doing, even when the app is closed. Set this up in the [device build guide](Docs/DeviceBuild.md); it needs an Apple push key. Without the key, or when iOS does not show the Live Activity within 10 seconds, the goal appears as a silent notification. In our test, iOS allowed 10 new Live Activities by push per hour. Changing the goal does not use up that limit.
 
 Tapping Stop ends control at once. On a locked device, iOS asks you to unlock first. Goal text passes through Apple's servers, so a goal that seems to contain a password, code or token is not shown, but control continues.
@@ -143,6 +145,8 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 **위젯:** 홈 화면과 잠금 화면 위젯은 앱이 마지막으로 저장한 상태를 보여 줍니다. 실시간 정보가 아닙니다. 앱을 열 때 새로 고치고, 앱을 열지 않아도 Mac에 닿고 iOS가 허용하면 백그라운드에서 빨라야 30분 간격으로 새로 고칩니다. 백그라운드 앱 새로 고침을 끄거나 앱 전환기에서 앱을 밀어 끄면 멈춥니다. Mac에 닿지 않으면 마지막 상태와 그 시각을 그대로 보여 줍니다. 새 알림이 왔다고 위젯이 바로 바뀌지는 않습니다. 잠금 화면에 결정할 일의 제목이 보일 수 있습니다.
 
 **통화 중 조작:** 화면을 공유하는 통화는 Mobile Desk VPN이 이미 열어 둔 연결로 기기를 조작합니다. 명령을 보내기 전에 이 연결이 실패하면 같은 통화에서 직접 연결로 바꿉니다. 앱과 Mac의 `control-ctl`은 함께 업데이트하세요.
+
+**주변 말소리:** Mac 에이전트 통화나 화면 조작 통화에서 AI가 일하는 동안, “밥 먹었어?”처럼 옆 사람에게 한 것이 뚜렷한 말은 보내지 않습니다. 통화 화면의 **보내지 않은 말**에 남고, 누르면 보냅니다. 애매한 말은 그대로 보내며, AI에게 한 말이 아니면 AI가 넘기도록 지시합니다. 앱과 Mac의 브리지는 함께 업데이트하세요.
 
 **통화 없이 목표 보기:** 통화하지 않을 때 Mac이 기기를 조작하면, 지금 무엇을 하는지 잠금 화면과 다이나믹 아일랜드에 표시합니다. 앱이 꺼져 있어도 됩니다. Apple 푸시 키가 필요하며 설정 방법은 [기기용 빌드 안내](Docs/DeviceBuild.md)에 있습니다. 키가 없거나 iOS가 10초 안에 실시간 현황을 띄우지 않으면 소리 없는 알림으로 보여 줍니다. 저희 시험에서 iOS는 푸시로 새로 띄우는 것을 한 시간에 10번까지 허용했습니다. 떠 있는 목표를 바꾸는 것은 이 횟수에 들어가지 않습니다.
 

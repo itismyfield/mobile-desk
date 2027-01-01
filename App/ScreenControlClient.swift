@@ -50,7 +50,8 @@ struct ScreenControlTurn: Sendable {
     var message: String {
         var lines = lateMemories + dialogue.map { exchange in
             "User: \(exchange.request)\n" + (exchange.question.map { "You asked: " + $0 }
-                ?? "You were still working on this when the user spoke again. Continue it with the change unless the user replaced it.")
+                ?? "You were still working on this when the user spoke again. Continue it with the change unless the user replaced it. "
+                + "If it was clearly said to someone nearby, ignore it and continue the original request.")
         }
         lines.append(dialogue.isEmpty ? prompt : "User now: " + prompt)
         if !completed.isEmpty {

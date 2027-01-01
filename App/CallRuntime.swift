@@ -48,6 +48,11 @@ final class CallRuntime: SkydiveCommandHost {
         let text: String
     }
 
+    struct SkippedSpeech: Identifiable, Equatable {
+        let id = UUID()
+        let text: String
+    }
+
     enum Failure: Error {
         case unavailable, microphoneDenied, busy, pcBridgeUnreachable, pcAgentNotSelected, unsupportedBackend
     }
@@ -215,8 +220,16 @@ final class CallRuntime: SkydiveCommandHost {
     var pendingBridgeConnect: PendingBridgeConnect?
     var failedBridgeUtterance: String?
     var failedBridgeUtteranceOriginID: String?
+    var skippedSpeech = [SkippedSpeech]()
     #if DEBUG
     var modelSheetDemoActive = false
+    static let skippedSpeechDemo: [SkippedSpeech] = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-call-skipped-demo") else { return [] }
+        let count = index + 1 < arguments.count ? Int(arguments[index + 1]) ?? 1 : 1
+        let samples = ["Did you eat dinner yet?", "엄마 이것 좀 봐 봐", "이따 다시 전화할게"]
+        return samples.suffix(count).map { SkippedSpeech(text: $0) }
+    }()
     #endif
     let connectedTunnel: ConnectedTunnel
     let combinedRoute: CombinedTunnelControlAdapter
@@ -1165,6 +1178,7 @@ final class CallRuntime: SkydiveCommandHost {
                 injectedMemoryState = .idle
                 failedBridgeUtterance = nil
                 failedBridgeUtteranceOriginID = nil
+                skippedSpeech = []
                 goalText = nil
                 liveActivityText = nil
                 transientNoticeTask?.cancel()

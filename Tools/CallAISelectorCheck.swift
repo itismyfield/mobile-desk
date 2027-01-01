@@ -467,6 +467,7 @@ enum CallAISelectorCheck {
         try await verifyP1StopRetryAndDeleteFailureSurfaced()
         try await verifyP1SilentFailuresSurfacedAndBoundedDictationRetry()
         try await verifyP1PartialStopAndIdleStopPhrases()
+        try await verifyNearbySpeechDuringPCAgentCall()
         try await verifyP1MemoryLoadingProfileErrorAnd400NotUnreachable()
         try await verifyP1ControlCenterStartsPCAgentWhenAccountRestoreFails()
         try await verifyAuditCoordinatorInterruptLockAndControlParity()
@@ -1416,6 +1417,90 @@ enum CallAISelectorCheck {
         )
 
         await runtime.stop()
+    }
+
+    private static func verifyNearbySpeechDuringPCAgentCall() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let dictation = MockDictationBackend()
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { try await server.openSSE($0) })
+            },
+            dictationBackend: dictation
+        )
+        try await runtime.startCall()
+
+        let nearby = "밥 먹었어?"
+        var sent = [String]()
+        func speak(_ text: String, _ message: String) async throws {
+            dictation.emit(.final(text))
+            sent.append(text)
+            try await wait { await server.recordedTurnTexts().count >= sent.count }
+            let texts = await server.recordedTurnTexts()
+            try expect(texts == sent, message)
+        }
+        func overhear(_ message: String) async throws {
+            let count = runtime.skippedSpeech.count
+            dictation.emit(.final(nearby))
+            try await Task.sleep(for: .milliseconds(30))
+            let texts = await server.recordedTurnTexts()
+            try expect(texts == sent && runtime.skippedSpeech.count == count + 1, message)
+        }
+
+        try await speak(nearby, "speech is sent when no task is running")
+        await server.pushSSE("id: 1\nevent: ack\ndata: {\"call_id\":\"call1234\",\"turn_id\":\"t1\",\"origin_id\":\"o1\",\"text\":\"확인할게요.\"}\n\n")
+        try await wait { runtime.activeBridgeCall?.isSpeaking == true }
+        try await overhear("nearby speech is held back during a task")
+        try expect(runtime.activeBridgeCall?.isSpeaking == true && runtime.activeBridgeCall?.hasActiveTurn == true,
+                   "nearby speech leaves the AI voice and the task alone")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        try await speak("아니 파란 걸로", "a short correction is sent during a task")
+        try await speak("문 좀 닫아 줄래?", "unclear speech is sent during a task")
+
+        _ = runtime.reconnect.setStreamReconnecting(true)
+        let id = runtime.skippedSpeech[0].id
+        let early = await runtime.sendSkippedSpeech(id)
+        try expect(!early && runtime.skippedSpeech.count == 1, "skipped speech waits while reconnecting")
+        _ = runtime.reconnect.setStreamReconnecting(false)
+        let tapped = await runtime.sendSkippedSpeech(id)
+        sent.append(nearby)
+        let again = await runtime.sendSkippedSpeech(id)
+        let afterTap = await server.recordedTurnTexts()
+        try expect(tapped && !again && afterTap == sent && runtime.skippedSpeech.isEmpty, "a tap sends skipped speech once")
+
+        let typed = await runtime.sendText(nearby)
+        sent.append(nearby)
+        let afterTyping = await server.recordedTurnTexts()
+        try expect(typed && afterTyping == sent, "typed text is never held back")
+
+        runtime.taskStatus.requestAnswer(question: "저녁은 드셨어요?")
+        try await speak(nearby, "speech is sent when the AI has asked a question")
+        runtime.taskStatus.clearAnswerRequest()
+        try await overhear("nearby speech is held back after the question is answered")
+
+        runtime.handleIncomingTaskEvent(BridgeTaskFinishedEvent(
+            seq: 1, eventID: "decision:1", source: "notifier", kind: "decision",
+            agentID: "beta", agentName: "Beta", title: "Dinner", summary: "저녁은 드셨어요?"
+        ))
+        try await wait { runtime.activeBridgeCall?.awaitsNotificationAnswer == true }
+        try await speak(nearby, "speech is sent after another agent's question is read aloud")
+        try await wait { runtime.activeBridgeCall?.awaitsNotificationAnswer == false }
+        try await overhear("nearby speech is held back after that question is answered")
+
+        dictation.emit(.partial("그만해"))
+        try await speak(nearby, "speech is sent after a stop word in the same sentence")
+
+        await runtime.stop()
+        try expect(runtime.skippedSpeech.isEmpty, "skipped speech is cleared when the call ends")
     }
 
     private static func verifyP1MemoryLoadingProfileErrorAnd400NotUnreachable() async throws {

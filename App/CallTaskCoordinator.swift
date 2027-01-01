@@ -154,6 +154,7 @@ extension CallRuntime {
         inkText = spoken
         spokenInkText = spoken
         isTaskAnnouncementSpeaking = true
+        if next.kind == "decision" { activeBridgeCall?.awaitsNotificationAnswer = true }
         onBridgeSpeak?(spoken)
         #if os(iOS)
         inkSpeaker.speak(spoken)

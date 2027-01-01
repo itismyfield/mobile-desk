@@ -888,6 +888,7 @@ async fn system_prompt_and_markdown_stripping_match_spec() {
     assert!(prompt.contains("agentdesk send-to-agent --from alpha --to <peer>"));
     assert!(prompt.contains("beta: Beta (베타 홈) [스마트홈, 캠핑]"));
     assert!(!prompt.contains("- alpha:"));
+    assert!(prompt.contains("an utterance can be nearby conversation"));
 
     assert_eq!(
         strip_spoken_markdown("## 제목\n**중요** `코드`입니다.\n```json\n{}\n```\n끝"),

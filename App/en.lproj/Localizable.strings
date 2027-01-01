@@ -91,6 +91,9 @@
 "callTaskStopped" = "Stopped";
 "callTaskUnknown" = "Result unknown";
 "callTaskFailedDefaultReason" = "The task could not be completed.";
+"callSkippedTitle" = "Not sent";
+"callSkippedHelp" = "This sounded like a nearby conversation. Tap to send it.";
+"callSkippedEarlier %lld" = "Earlier (%lld)";
 "callTaskFailedSpokenPrefix" = "Task failed.";
 "callAnnounceTaskCompleted" = "%@ finished a task.";
 "callAnnounceTaskFailed" = "%@ task failed.";

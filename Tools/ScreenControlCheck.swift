@@ -521,7 +521,8 @@ struct ScreenControlCheck {
         let change = ScreenControlExchange(request: "no, the blue one", question: nil)
         check(turns[2].dialogue == [original] && turns[2].completed == [.home])
         check(turns[3].dialogue == [original, change] && turns[3].completed == [.home])
-        for part in [original.request, change.request, "User now: and send it to Dad", "Actions already dispatched: home"] {
+        for part in [original.request, change.request, "User now: and send it to Dad", "Actions already dispatched: home",
+                     "If it was clearly said to someone nearby, ignore it and continue the original request."] {
             check(turns[3].message.contains(part))
         }
         check(turns[4].dialogue.isEmpty && turns[4].completed.isEmpty && turns[4].message == "something else")

@@ -91,6 +91,9 @@
 "callTaskStopped" = "중지됨";
 "callTaskUnknown" = "결과를 알 수 없음";
 "callTaskFailedDefaultReason" = "작업을 완료하지 못했습니다.";
+"callSkippedTitle" = "보내지 않은 말";
+"callSkippedHelp" = "주변 대화로 보고 보내지 않았습니다. 누르면 보냅니다.";
+"callSkippedEarlier %lld" = "이전 말 %lld개";
 "callTaskFailedSpokenPrefix" = "작업이 실패했습니다.";
 "callAnnounceTaskCompleted" = "%@ 작업이 끝났습니다.";
 "callAnnounceTaskFailed" = "%@ 작업이 실패했습니다.";

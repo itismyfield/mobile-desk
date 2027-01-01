@@ -98,6 +98,19 @@ struct CallView: View {
                         .accessibilityIdentifier("callRetryUtteranceButton")
                     }
                 }
+                if let latest = skippedSpeech.last {
+                    skippedSpeechButton(latest, showsHelp: true)
+                    if skippedSpeech.count > 1 {
+                        DisclosureGroup {
+                            ForEach(skippedSpeech.dropLast().reversed()) { skippedSpeechButton($0, showsHelp: false) }
+                        } label: {
+                            Text("callSkippedEarlier \(skippedSpeech.count - 1)")
+                                .font(.footnote)
+                                .frame(minHeight: 44)
+                        }
+                        .accessibilityIdentifier("callSkippedEarlier")
+                    }
+                }
                 if runtime.cellularControlPhase != .idle {
                     cellularGuidanceSection
                 }
@@ -232,6 +245,49 @@ struct CallView: View {
             errorMessage = "callAccountFailed"
             errorCode = .authSignInFailed
         }
+    }
+
+    private var skippedSpeech: [CallRuntime.SkippedSpeech] {
+        #if DEBUG
+        if !CallRuntime.skippedSpeechDemo.isEmpty { return CallRuntime.skippedSpeechDemo }
+        #endif
+        return runtime.skippedSpeech
+    }
+
+    private func skippedSpeechButton(_ speech: CallRuntime.SkippedSpeech, showsHelp: Bool) -> some View {
+        Button {
+            Task { await runtime.sendSkippedSpeech(speech.id) }
+        } label: {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if showsHelp {
+                        Text("callSkippedTitle")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(verbatim: speech.text)
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    if showsHelp && !dynamicTypeSize.isAccessibilitySize {
+                        Text("callSkippedHelp")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(runtime.hasSession && !runtime.canSendSkippedSpeech)
+        .accessibilityHint(dynamicTypeSize.isAccessibilitySize ? Text("callSkippedHelp") : Text(verbatim: ""))
+        .accessibilityIdentifier("callSkippedSpeechButton")
     }
 
     private var cellularGuidanceSection: some View {
