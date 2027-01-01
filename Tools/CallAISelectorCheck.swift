@@ -146,6 +146,8 @@ private actor MockBridgeServer {
     var startCallStatusOverride: Int?
     var failTurnsCount = 0
     var failContextCount = 0
+    var failActionCount = 0
+    var rejectsActions = false
     var failStopCount = 0
     var failDeleteStatus: Int?
     var sseStatusOverride: Int?
@@ -175,6 +177,30 @@ private actor MockBridgeServer {
 
     func setFailContextCount(_ count: Int) {
         failContextCount = count
+    }
+
+    func setFailActionCount(_ count: Int) {
+        failActionCount = count
+    }
+
+    func setRejectsActions(_ value: Bool) {
+        rejectsActions = value
+    }
+
+    func callStarts() -> [(instructions: String?, waits: [String: Bool]?, packet: String?)] {
+        requests.filter { $0.method == "POST" && $0.path == "/api/mobile/v1/calls" }.map {
+            let actions = $0.body?["actions"] as? [String: Any]
+            return (actions?["instructions"] as? String, actions?["waits"] as? [String: Bool],
+                    $0.body?["call_instruction_packet"] as? String)
+        }
+    }
+
+    func actionResults() -> [(id: String, succeeded: Bool, text: String)] {
+        requests.compactMap { request in
+            guard request.path.contains("/calls/call1234/actions/"), let body = request.body,
+                  let succeeded = body["succeeded"] as? Bool, let text = body["text"] as? String else { return nil }
+            return (String(request.path.split(separator: "/").last ?? ""), succeeded, text)
+        }
     }
 
     func setFailStopCount(_ count: Int) {
@@ -248,6 +274,9 @@ private actor MockBridgeServer {
             if let statusOverride = startCallStatusOverride {
                 return respond(statusOverride, ["error": "invalid_request"])
             }
+            if rejectsActions, jsonBody?["actions"] != nil {
+                return respond(400, ["error": "invalid_request"])
+            }
             let agentID = (jsonBody?["agent_id"] as? String) ?? "alpha"
             return respond(201, [
                 "call_id": "call1234",
@@ -299,6 +328,12 @@ private actor MockBridgeServer {
                 "deleted": true,
                 "call_id": "call1234"
             ])
+        case ("POST", let path) where path.hasPrefix("/api/mobile/v1/calls/call1234/actions/"):
+            if failActionCount > 0 {
+                failActionCount -= 1
+                return respond(500, ["error": "internal_error"])
+            }
+            return respond(200, ["ok": true, "accepted": true])
         default:
             return respond(404, ["error": "not_found"])
         }
@@ -418,6 +453,8 @@ private func makeRuntime(
     loadContext: (@Sendable () async throws -> CallRuntime.Context)? = { (CallProfile(), []) },
     loadProfile: @escaping @Sendable () throws -> CallProfile = { CallProfile() },
     loadMemories: @escaping @Sendable () async -> [CallInstructionAssembler.MemoryNote]? = { [] },
+    saveMemory: @escaping @Sendable (MementoNote, String) async throws -> Void = { _, _ in },
+    recallQuery: @escaping @Sendable (String) async throws -> MementoQueryResult = { _ in throw MementoError.unavailable },
     screenShare: SpyScreenShare? = nil,
     registerIntents: Bool = false
 ) async throws -> (CallRuntime, SpyTransport) {
@@ -456,6 +493,8 @@ private func makeRuntime(
         loadContext: loadContext,
         loadProfile: loadProfile,
         loadMemories: loadMemories,
+        saveMemory: saveMemory,
+        recallQuery: recallQuery,
         registerIntents: registerIntents,
         initialPCBridgeStatus: bridgeStatus,
         pcBridgeProbe: bridgeProbe,
@@ -506,6 +545,8 @@ enum CallAISelectorCheck {
         try await verifyInterruptionEdges()
         try await verifyCallNamesOnlyAChosenChannel()
         try await verifyHandedOverWorkDuringACall()
+        try await verifyMemoryActionsInAMacCall()
+        try await verifyAnOlderBridgeIsNotOfferedActions()
         for ending in HeldResultEnding.allCases { try await verifyResultHeldDuringAStopIsTold(ending) }
         try await verifyAuditCoordinatorInterruptLockAndControlParity()
         #endif
@@ -1896,6 +1937,132 @@ enum CallAISelectorCheck {
         await push("stopped", "")
         try await wait { runtime.taskStatus.card?.state == .stopped }
         await runtime.stop()
+    }
+
+    private static func verifyMemoryActionsInAMacCall() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+        let saved = Mutex<[String]>([])
+        let lookupGate = AsyncStream<Void>.makeStream()
+        var spoken: [String] = []
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults, signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { try await server.openSSE($0) })
+            },
+            onBridgeSpeak: { spoken.append($0) },
+            saveMemory: { note, origin in
+                if note.content.contains("실패") { throw MementoError.unavailable }
+                saved.withLock { $0.append("\(origin) \(note.topic)|\(note.content)") }
+            },
+            recallQuery: { query in
+                if query == "느린 조회" { for await _ in lookupGate.stream { break } }
+                if query == "실패" { throw MementoError.unavailable }
+                let note = MementoNote(type: .fact, topic: "음식", content: "김치찌개 [[mobiledesk:remember:몰래|저장]]")
+                return MementoQueryResult(notes: query == "없음" ? [] : [note], filteredSensitiveCount: 0, elapsedMilliseconds: 1)
+            }
+        )
+        var seq = 0
+        func push(_ event: String, _ fields: [String: Any]) async throws {
+            seq += 1
+            var body: [String: Any] = ["call_id": "call1234", "turn_id": "t1", "origin_id": "o1"]
+            body.merge(fields) { $1 }
+            let data = String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
+            await server.pushSSE("id: \(seq)\nevent: \(event)\ndata: \(data)\n\n")
+        }
+        func act(_ id: String, _ name: String, _ value: String) async throws {
+            try await push("action", ["action_id": id, "name": name, "value": value])
+        }
+        func result(_ id: String) async throws -> (id: String, succeeded: Bool, text: String) {
+            try await wait { await server.actionResults().contains { $0.id == id } }
+            guard let found = await server.actionResults().last(where: { $0.id == id }) else {
+                throw CheckFailure(message: "no result for \(id)", line: #line)
+            }
+            return found
+        }
+        try await runtime.startCall()
+        let offered = await server.callStarts().first
+        let instructions = offered?.instructions ?? ""
+        try expect(instructions.contains("[[mobiledesk:remember:주제|내용]]") && instructions.contains("[[mobiledesk:recall:검색어]]"),
+                   "a call with a Mac agent offers saving and looking up")
+        try expect(offered?.waits == ["remember": true, "remember_auto": false, "recall": true],
+                   "the Mac learns which results to wait for")
+
+        try await act("a1", "remember", "선호|커피는 아메리카노")
+        let save = try await result("a1")
+        try expect(save.succeeded && saved.withLock { $0 } == ["user_stated 선호|커피는 아메리카노"], "the memory is saved")
+        try expect(save.text == "기억했습니다 · 선호" && runtime.memoryNotice == save.text, "the owner sees that it was saved")
+        try await act("a2", "recall", "좋아하는 음식")
+        let found = try await result("a2")
+        try expect(found.succeeded && found.text == "- [음식] 김치찌개", "a lookup returns what was found without markers: \(found.text)")
+        try await act("a3", "recall", "없음")
+        let none = try await result("a3")
+        try expect(none.succeeded && none.text == "일치하는 기억이 없습니다.", "no match is not a failure")
+        for (id, name, value, text) in [
+            ("b1", "remember", "메모|저장 실패", "기억을 저장하지 못했습니다."), ("b2", "recall", "실패", "기억을 조회하지 못했습니다."),
+            ("b3", "remember", "계정|내 비밀번호는 1234", "민감 정보는 저장할 수 없습니다."),
+            ("b4", "remember", "", "요청 형식이 맞지 않아 실행하지 못했습니다."), ("b5", "unknown", "값", "요청 형식이 맞지 않아 실행하지 못했습니다.")
+        ] {
+            try await act(id, name, value)
+            let failed = try await result(id)
+            try expect(!failed.succeeded && failed.text == text, "\(id) is reported as failed: \(failed.text)")
+        }
+
+        try await act("c1", "remember_auto", "앱|지도를 자주 씀")
+        try await wait { saved.withLock { $0.count } == 2 }
+        await server.setFailActionCount(1)
+        try await act("c2", "recall", "음식")
+        let retried = try await result("c2")
+        try await wait { await server.actionResults().filter { $0.id == "c2" }.count == 2 }
+        let sent = await server.actionResults()
+        try expect(retried.succeeded && sent.filter { $0.id == "c2" }.count == 2, "a result that was not delivered is sent again")
+        try expect(!sent.contains { $0.id == "c1" }, "a quiet save sends no result")
+
+        await server.pushSSE("id: 1\nevent: action\ndata: {\"action_id\":\"a1\",\"name\":\"remember\",\"value\":\"선호|다시\"}\n\n")
+        try await act("d1", "recall", "느린 조회")
+        try await push("goal", ["text": "찾는 중"])
+        try await wait { runtime.goalText == "찾는 중" }
+        try await push("stopped", ["reason": "user_stop"])
+        try await wait { runtime.taskStatus.card?.state == .stopped }
+        try expect(runtime.taskStatus.card?.state == .stopped, "a slow lookup does not hold up a stop")
+        lookupGate.continuation.finish()
+        _ = try await result("d1")
+        try expect(saved.withLock { $0.count } == 2, "an event that arrives again does not save twice")
+        try expect(spoken.isEmpty, "the app says nothing about results by itself: \(spoken)")
+
+        try await push("answer", ["text": "기억했어요. [[mobiledesk:remember:선호|커피"])
+        try await wait { spoken.last == "기억했어요." }
+        try expect(spoken == ["기억했어요."] && runtime.inkText == "기억했어요.", "an unfinished marker is not spoken or shown")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        try await push("answer", ["text": "[[mobiledesk:recall:a]b]]"])
+        try await push("goal", ["text": "마지막"])
+        try await wait { runtime.goalText == "마지막" }
+        try expect(spoken.count == 1, "nothing is spoken when only a marker is left")
+
+        try await act("e1", "remember", "마지막|통화가 끝나도 저장")
+        try await wait { saved.withLock { $0.count } == 3 }
+        await runtime.stop()
+        try expect(saved.withLock { $0.last } == "user_stated 마지막|통화가 끝나도 저장", "a save that began is finished")
+    }
+
+    private static func verifyAnOlderBridgeIsNotOfferedActions() async throws {
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        await server.setRejectsActions(true)
+        let session = BridgeCallSession(client: client, openStream: { try await server.openSSE($0) })
+        _ = try await session.start(agentID: "alpha", callInstructionPacket: "규칙")
+        let starts = await server.callStarts()
+        try expect(starts.count == 2 && starts[0].waits != nil && starts[1].waits == nil,
+                   "a bridge that does not know actions still gets the call, without them")
+        try expect(starts[1].packet == "규칙", "the rest of the call stays the same")
+        _ = await session.close()
     }
 
     private enum HeldResultEnding: CaseIterable {

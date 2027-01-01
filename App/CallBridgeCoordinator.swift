@@ -389,6 +389,8 @@ extension CallRuntime {
                   !CallInstructionAssembler.containsSensitiveData(text),
                   !CallInstructionAssembler.containsSensitiveData(goal) else { return }
             self.updateGoal(goal)
+        }, act: { @MainActor [weak self] request in
+            await self?.runAction(request, callID: id) ?? .init(succeeded: false, lines: [])
         }, hardStop: {}, teardown: {}, onTurn: onTurn, onFinish: onFinish, onAsk: { @MainActor [weak self] question in
             guard let self, self.connectionID == id, !Task.isCancelled else { return }
             self.taskStatus.requestAnswer(question: question)
@@ -805,6 +807,8 @@ extension CallRuntime {
                 }
             }
             announceHeldResults(active)
+        case .action(_, _, _, let actionID, let name, let value):
+            runBridgeAction(actionID, name: name, value: value, active: active)
         case .stopped(_, _, _, let reason, _):
             active.hasActiveTurn = false
             active.awaitingAnswer = false
@@ -841,6 +845,23 @@ extension CallRuntime {
             surfaceBridgeErrorNotice(notice, speak: false)
             announceBridgeResult(notice, active: active)
             announceHeldResults(active)
+        }
+    }
+
+    private func runBridgeAction(_ actionID: String, name: String, value: String, active: ActiveBridgeCallState) {
+        let request = CallActionRequest(name: name, markerValue: value)
+        let callID = active.connectionID
+        Task {
+            let result: CallActionResult
+            if let request {
+                result = await runAction(request, callID: callID)
+            } else {
+                result = .init(succeeded: false, lines: [
+                    AppStrings.text("callActionInvalid", defaultValue: "요청 형식이 맞지 않아 실행하지 못했습니다.")
+                ])
+            }
+            guard request?.action.waits != false else { return }
+            await active.session?.finishAction(actionID, result: result)
         }
     }
 
