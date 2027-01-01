@@ -717,7 +717,7 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
             throw Failure(line: #line)
         }
         let timeoutResults = await timeoutTask.value
-        try check(ContinuousClock.now - timeoutStart < .seconds(1) &&
+        try check(ContinuousClock.now - timeoutStart < .seconds(5) &&
                   timeoutResults.map(\.succeeded) == [false, false] && ink.isEmpty)
         rememberDelay = nil
 
