@@ -158,6 +158,24 @@ impl AdkClient {
         read_cookie(&self.owner_session_file).await
     }
 
+    pub async fn owner_session(&self) -> Result<Option<String>, Failure> {
+        let Some(cookie) = self.read_owner_session_cookie().await else {
+            return Ok(None);
+        };
+        let headers = owner_headers(Some(&cookie));
+        match self
+            .send_json(Method::GET, "/api/user-session", None, &headers, true)
+            .await
+        {
+            Ok((_, body)) => Ok(
+                (body["authenticated"] == true && body["user"]["role"] == "owner")
+                    .then_some(cookie),
+            ),
+            Err(Failure::OWNER_SESSION) => Ok(None),
+            Err(failure) => Err(failure),
+        }
+    }
+
     async fn send_json(
         &self,
         method: Method,
@@ -185,6 +203,13 @@ pub(crate) async fn read_cookie(path: &std::path::Path) -> Option<String> {
     let raw = tokio::fs::read_to_string(path).await.ok()?;
     let value = raw.trim();
     (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn owner_headers(cookie: Option<&str>) -> Vec<(&'static str, String)> {
+    cookie
+        .map(|value| ("cookie", format!("adk_user_session={value}")))
+        .into_iter()
+        .collect()
 }
 
 fn lost_response_for(method: &Method) -> Failure {
@@ -269,6 +294,7 @@ impl AdkClient {
         status: &str,
         limit: usize,
         cursor: Option<&str>,
+        owner: Option<&str>,
     ) -> Result<(StatusCode, Value), Failure> {
         let mut path = format!(
             "/api/decision-inbox?status={}&limit={}",
@@ -279,19 +305,21 @@ impl AdkClient {
             path.push_str("&cursor=");
             path.push_str(&encode_query_value(cur));
         }
-        self.send_json(Method::GET, &path, None, &[], true).await
+        self.send_json(Method::GET, &path, None, &owner_headers(owner), true)
+            .await
     }
 
     pub async fn fetch_decision_inbox_all_for_status(
         &self,
         status: &str,
+        owner: Option<&str>,
     ) -> Result<Vec<Value>, Failure> {
         let mut collected = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors = HashSet::new();
         for _ in 0..MAX_DECISION_INBOX_PAGES {
             let (_, body) = self
-                .fetch_decision_inbox_page(status, 50, cursor.as_deref())
+                .fetch_decision_inbox_page(status, 50, cursor.as_deref(), owner)
                 .await?;
             if let Some(rows) = body.get("decisions").and_then(Value::as_array) {
                 collected.extend(rows.iter().cloned());
@@ -315,9 +343,11 @@ impl AdkClient {
     pub async fn fetch_decision_detail(
         &self,
         request_id: &str,
+        owner: Option<&str>,
     ) -> Result<(StatusCode, Value), Failure> {
         let path = format!("/api/decision-inbox/{}", encode_query_value(request_id));
-        self.send_json(Method::GET, &path, None, &[], true).await
+        self.send_json(Method::GET, &path, None, &owner_headers(owner), true)
+            .await
     }
 
     pub async fn fetch_routine_archive(
@@ -400,10 +430,8 @@ impl AdkClient {
             "/api/decision-inbox/{}/selection",
             encode_query_value(request_id)
         );
-        let headers = [
-            ("cookie", format!("adk_user_session={cookie}")),
-            ("origin", origin),
-        ];
+        let mut headers = owner_headers(Some(cookie));
+        headers.push(("origin", origin));
         self.send_json(Method::POST, &path, Some(payload), &headers, false)
             .await
     }
@@ -421,10 +449,8 @@ impl AdkClient {
             "/api/decision-inbox/{}/opinions",
             encode_query_value(request_id)
         );
-        let headers = [
-            ("cookie", format!("adk_user_session={cookie}")),
-            ("origin", origin),
-        ];
+        let mut headers = owner_headers(Some(cookie));
+        headers.push(("origin", origin));
         self.send_json(Method::POST, &path, Some(payload), &headers, false)
             .await
     }

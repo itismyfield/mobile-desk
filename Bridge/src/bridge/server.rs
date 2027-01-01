@@ -451,15 +451,26 @@ async fn verify_decision_access(
     adk: &AdkClient,
     request_id: &str,
     allowed_agents: &[String],
-) -> Result<(), Failure> {
-    let (_, body) = adk.fetch_decision_detail(request_id).await?;
+) -> Result<String, Failure> {
+    let cookie = adk.read_owner_session_cookie().await;
+    let (_, body) = match adk
+        .fetch_decision_detail(request_id, cookie.as_deref())
+        .await
+    {
+        Err(Failure::NOT_FOUND) if adk.owner_session().await?.is_none() => {
+            return Err(Failure::OWNER_SESSION);
+        }
+        detail => detail?,
+    };
     let agent_id = body
         .get("decision")
         .and_then(|d| d.get("agent_id"))
         .and_then(Value::as_str)
         .or_else(|| body.get("agent_id").and_then(Value::as_str));
     match agent_id {
-        Some(aid) if allowed_agents.iter().any(|allowed| allowed == aid) => Ok(()),
+        Some(aid) if allowed_agents.iter().any(|allowed| allowed == aid) => {
+            cookie.ok_or(Failure::OWNER_SESSION)
+        }
         _ => Err(Failure::NOT_FOUND),
     }
 }
@@ -527,10 +538,7 @@ async fn post_catchup_selection(
         _ => return Err(Failure::INVALID),
     };
     let adk = AdkClient::from_config(&app.config);
-    verify_decision_access(&adk, request_id, &grant.agents).await?;
-    let Some(cookie) = adk.read_owner_session_cookie().await else {
-        return Err(Failure::OWNER_SESSION);
-    };
+    let cookie = verify_decision_access(&adk, request_id, &grant.agents).await?;
     let (status, resp_body) = adk
         .submit_decision_selection(request_id, payload, &cookie)
         .await?;
@@ -570,10 +578,7 @@ async fn post_catchup_opinion(
         return Err(Failure::INVALID);
     }
     let adk = AdkClient::from_config(&app.config);
-    verify_decision_access(&adk, request_id, &grant.agents).await?;
-    let Some(cookie) = adk.read_owner_session_cookie().await else {
-        return Err(Failure::OWNER_SESSION);
-    };
+    let cookie = verify_decision_access(&adk, request_id, &grant.agents).await?;
     let payload = json!({
         "idempotency_key": req.origin_id,
         "text": req.text,

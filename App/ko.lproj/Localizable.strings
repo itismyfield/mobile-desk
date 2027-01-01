@@ -645,6 +645,7 @@
 "catchUpErrorPairingRequired" = "Mac 연결이 필요합니다.";
 "catchUpErrorLoadFailed" = "새 소식을 불러오지 못했습니다";
 "catchUpErrorPartialLoad" = "일부 소식을 불러오지 못했습니다";
+"catchUpHiddenDirectDecisions" = "DM으로만 온 결정은 숨겨져 있습니다. 보려면 Mac에서 Discord 연결이 필요합니다.";
 "catchUpBlockedSwipeNotice" = "추천이 없는 질문은 카드 안 버튼으로 고르세요.";
 "catchUpDeliveredToAgent" = "에이전트에게 전달했습니다.";
 "catchUpAlreadyApplied" = "이미 반영된 내용을 확인했습니다.";

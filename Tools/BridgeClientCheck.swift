@@ -1267,6 +1267,14 @@ struct BridgeClientCheck {
         }
         await mock.setForcedHTTPStatus(nil)
 
+        let waiting = await client.cachedSnapshot().catchUp?.items.filter { $0.kind == .needsReply }.map(\.id) ?? []
+        try expect(!waiting.isEmpty, "a cached decision must be waiting")
+        await mock.setForcedHTTPStatus((200, #"{"owner_session_ready":false,"partial_errors":[{"source":"owner_session","reason":"upstream_unavailable"}],"items":[]}"#))
+        let uncheckedFeed = try await client.fetchCatchUp()
+        try expect(Set(waiting).isSubset(of: uncheckedFeed.items.map(\.id)), "a session that could not be checked must keep cached decisions")
+        await mock.setForcedHTTPStatus(nil)
+        _ = try await client.fetchCatchUp()
+
         await mock.setPartialCatchUpMode(true)
         let partialFeed = try await client.fetchCatchUp()
         try expect(partialFeed.partialErrors.count == 2, "expected 2 partial_errors")

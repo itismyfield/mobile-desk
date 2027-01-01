@@ -25,6 +25,7 @@ GUILD, CATEGORY, FORUM, OWNER, DIRECT = "9000", "9001", "9002", "9003", "9004"
 CHANNELS = {"alpha": "9005", "beta": "9006"}
 BOTS = {"provider": "9010", "command": "9011", "notify": "9012"}
 DECISION = "Which color?"
+DIRECT_DECISION = "Which private color?"
 DEVICE_ORIGIN = "https://mobile.example.com"
 DEVICE_SOURCES = (
     "AgentCardSurface", "CardInbox", "CrateDeviceIdentity", "TunnelProtocol", "SharedWidgetStore", "Chat/ChatCards",
@@ -368,6 +369,7 @@ class Check:
             "CHECK_DEVICE_ORIGIN": DEVICE_ORIGIN,
             "CHECK_BRIDGE_URL": f"http://{local['device']}", "CHECK_STORE": f"{work}/store",
             "CHECK_APPROVER": f"{work}/bin/mobile-call-bridge", "CHECK_DECISION": DECISION,
+            "CHECK_DIRECT_DECISION": DIRECT_DECISION,
             "CHECK_CHANNEL": CHANNELS["alpha"], "CHECK_HIDDEN_CHANNEL": CHANNELS["beta"],
             "CHECK_OWNER_SESSION": f"{work}/bridge/owner-session-cookie", "CHECK_RESTART": f"{work}/restart",
         }
@@ -504,11 +506,13 @@ class Check:
         terminal = self.start("herdr-core", [work / "bin/herdr-core", "serve"])
         self.wait("herdr-core", terminal, (work / "hc.sock").exists)
         server = self.start_server()
-        self.request("POST", "/decisions", {
-            "agent_id": "alpha", "target": {"channel_id": CHANNELS["alpha"]}, "ref": "color", "title": DECISION,
-            "context": "Synthetic question.", "options": [
-                {"key": "a", "label": "Red", "detail": "Use red"},
-                {"key": "b", "label": "Blue", "detail": "Use blue"}]}, {"x-agentdesk-decision-owner": "ab" * 32})
+        for ref, title, place in (("private-color", DIRECT_DECISION, {"recipient": {"dm_only": "owner"}}),
+                                  ("color", DECISION, {})):
+            self.request("POST", "/decisions", {
+                "agent_id": "alpha", "target": {"channel_id": CHANNELS["alpha"]}, "ref": ref, "title": title,
+                "context": "Synthetic question.", **place, "options": [
+                    {"key": "a", "label": "Red", "detail": "Use red"},
+                    {"key": "b", "label": "Blue", "detail": "Use blue"}]}, {"x-agentdesk-decision-owner": "ab" * 32})
         self.wait("decision", server, lambda: self.request(
             "GET", "/decision-inbox?status=open&limit=5")["decisions"][0]["selectable"])
         self.finish("owner-login", self.start("owner-login", [
