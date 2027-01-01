@@ -20,6 +20,8 @@ pub struct Panel {
 }
 pub type Point = (u16, u16);
 
+pub const HID_READY_WAIT: Duration = Duration::from_millis(700);
+
 impl Panel {
     pub(crate) fn sides(self) -> (u16, u16) {
         (self.width.min(self.height), self.width.max(self.height))
@@ -241,13 +243,12 @@ impl Step {
             _ => None,
         }
     }
-    pub(crate) fn keyboard(&self) -> bool {
+    pub(crate) fn touch(&self) -> bool {
         match self {
-            Self::Key { name, .. } => name != "app_switcher",
-            Self::TypeText { .. }
-            | Self::Enter { .. }
-            | Self::Delete { .. }
-            | Self::Home { .. } => true,
+            Self::Key { name, .. } => name == "app_switcher",
+            Self::Tap { .. } | Self::LongPress { .. } | Self::Swipe { .. } | Self::Drag { .. } => {
+                true
+            }
             _ => false,
         }
     }

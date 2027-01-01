@@ -22,7 +22,7 @@ use idevice::{
     usbmuxd::UsbmuxdAddr,
 };
 use mobile_desk_control::Status;
-use mobile_desk_control::input::{Point, launch_url_allowed};
+use mobile_desk_control::input::{HID_READY_WAIT, Point, launch_url_allowed};
 use mobile_desk_control::screen_text::{self, Screen};
 use plist::Value;
 use serde::Deserialize;
@@ -38,6 +38,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::net::TcpStream;
 use tokio::process::Command;
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 const DEVICE_INFO_SERVICE: &str = "com.apple.coredevice.deviceinfo";
 const APP_SERVICE: &str = "com.apple.coredevice.appservice";
@@ -643,9 +644,17 @@ pub fn snapshot_of(screen: Screen, display: &DisplayMetrics) -> Result<ScreenSna
     })
 }
 
+struct ActiveTouch {
+    hid: UniversalHidServiceClient<Wire>,
+    surface_id: u64,
+    ready_at: Instant,
+    unchecked: bool,
+}
+
 struct ActiveKeyboard {
     hid: UniversalHidServiceClient<Wire>,
     service: MainKeyboardService,
+    unchecked: bool,
 }
 
 #[derive(Clone)]
@@ -668,12 +677,14 @@ pub struct LiveDeviceSession {
     transport: Option<SessionTransport>,
     display: DisplayMetrics,
     reconnect_target: Option<ReconnectTarget>,
-    touch_hid: Option<(UniversalHidServiceClient<Wire>, u64)>,
+    touch_hid: Option<ActiveTouch>,
     keyboard: Option<ActiveKeyboard>,
     pasteboard: Option<PasteboardServiceClient<Wire>>,
     app_service: Option<PreparedAppService>,
     screenshot_command: Option<ScreenshotCommand>,
     screen_text: Arc<Mutex<Option<screen_text::Session<Wire>>>>,
+    #[cfg(test)]
+    hid_peer: Option<hid_peer::HidPeer>,
 }
 
 impl LiveDeviceSession {
@@ -733,6 +744,8 @@ impl LiveDeviceSession {
             app_service: None,
             screenshot_command: None,
             screen_text: Arc::default(),
+            #[cfg(test)]
+            hid_peer: None,
         })
     }
 
@@ -851,6 +864,10 @@ impl LiveDeviceSession {
     }
 
     async fn connect_service(&mut self, name: &str) -> Result<Wire, BatchError> {
+        #[cfg(test)]
+        if let (UNIVERSAL_HID_SERVICE, Some(peer)) = (name, &self.hid_peer) {
+            return Ok(Box::new(peer.dial()));
+        }
         let transport = self
             .transport
             .as_mut()
@@ -881,22 +898,39 @@ impl LiveDeviceSession {
     }
 
     async fn ensure_touch_once(&mut self) -> Result<(), BatchError> {
+        if let Some(mut touch) = self.touch_hid.take_if(|touch| touch.unchecked)
+            && let Ok(surfaces) = touch.hid.list_connected_services().await
+        {
+            touch.surface_id = select_touch_surface(&surfaces, self.display.unique_id.as_deref());
+            touch.unchecked = false;
+            self.touch_hid = Some(touch);
+        }
         if self.touch_hid.is_none() {
             let wire = self.connect_service(UNIVERSAL_HID_SERVICE).await?;
-            let mut client = UniversalHidServiceClient::from_stream(wire)
+            let mut hid = UniversalHidServiceClient::from_stream(wire)
                 .await
                 .map_err(|err| BatchError::Driver(format!("HID init failed: {err}")))?;
-            let surfaces = client
+            let surfaces = hid
                 .list_connected_services()
                 .await
                 .map_err(|err| BatchError::Driver(format!("HID surface list failed: {err}")))?;
-            let surface_id = select_touch_surface(&surfaces, self.display.unique_id.as_deref());
-            self.touch_hid = Some((client, surface_id));
+            self.touch_hid = Some(ActiveTouch {
+                hid,
+                surface_id: select_touch_surface(&surfaces, self.display.unique_id.as_deref()),
+                ready_at: Instant::now() + HID_READY_WAIT,
+                unchecked: false,
+            });
         }
         Ok(())
     }
 
     async fn ensure_keyboard_once(&mut self) -> Result<(), BatchError> {
+        if let Some(mut kb) = self.keyboard.take_if(|kb| kb.unchecked)
+            && kb.hid.list_connected_services().await.is_ok()
+        {
+            kb.unchecked = false;
+            self.keyboard = Some(kb);
+        }
         if self.keyboard.is_none() {
             let wire = self.connect_service(UNIVERSAL_HID_SERVICE).await?;
             let mut hid = UniversalHidServiceClient::from_stream(wire)
@@ -906,8 +940,12 @@ impl LiveDeviceSession {
                 .create_main_keyboard()
                 .await
                 .map_err(|err| BatchError::Driver(format!("create_main_keyboard failed: {err}")))?;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            self.keyboard = Some(ActiveKeyboard { hid, service });
+            tokio::time::sleep(HID_READY_WAIT).await;
+            self.keyboard = Some(ActiveKeyboard {
+                hid,
+                service,
+                unchecked: false,
+            });
         }
         Ok(())
     }
@@ -1092,18 +1130,27 @@ impl Device for LiveDeviceSession {
     }
 
     async fn end_command(&mut self) {
-        if let Some(mut kb) = self.keyboard.take() {
-            let _ = kb.hid.reset_main_keyboard(&mut kb.service).await;
-            let _ = kb.hid.remove_main_keyboard(&mut kb.service).await;
+        if let Some(mut kb) = self.keyboard.take()
+            && kb.hid.reset_main_keyboard(&mut kb.service).await.is_ok()
+        {
+            kb.unchecked = true;
+            self.keyboard = Some(kb);
         }
-        self.touch_hid = None;
+        if let Some(touch) = &mut self.touch_hid {
+            touch.unchecked = true;
+        }
         self.pasteboard = None;
         self.app_service = None;
     }
 
     async fn close(&mut self) {
         self.close_reader().await;
-        self.end_command().await;
+        if let Some(mut kb) = self.keyboard.take() {
+            let _ = kb.hid.remove_main_keyboard(&mut kb.service).await;
+        }
+        self.touch_hid = None;
+        self.pasteboard = None;
+        self.app_service = None;
     }
 }
 
@@ -1175,19 +1222,20 @@ impl ControlDriver for LiveDeviceSession {
                 self.ensure_touch_once().await?;
             }
         }
-        let (client, surface_id) = self
+        let touch = self
             .touch_hid
             .as_mut()
             .ok_or_else(|| BatchError::Driver("touch HID unavailable".into()))?;
-        let surface_id = *surface_id;
+        tokio::time::sleep_until(touch.ready_at).await;
         let state = if down {
             TOUCHSCREEN_STATE_CONTACT
         } else {
             TOUCHSCREEN_STATE_RELEASE
         };
         let report = build_touchscreen_report(state, point.0, point.1, None);
-        client
-            .send_report(surface_id, report)
+        touch
+            .hid
+            .send_report(touch.surface_id, report)
             .await
             .map_err(|err| BatchError::Driver(format!("touch report failed: {err}")))
     }
@@ -1259,6 +1307,11 @@ impl ControlDriver for LiveDeviceSession {
     }
 }
 
+#[cfg(test)]
+#[path = "../../../ControlEngine/tests/support/hid_peer.rs"]
+mod hid_peer;
+#[cfg(test)]
+mod input_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
