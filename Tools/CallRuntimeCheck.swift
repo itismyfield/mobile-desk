@@ -652,6 +652,18 @@ private enum CallRuntimeCheck {
         try await eventually("delayed SSE") { voice.release != nil }
         try check(await runtime.sendText("그래"), "an acknowledgement is accepted during work")
         try check(voice.requests == 3 && runtime.activeBridgeCall?.hasActiveTurn == true, "an acknowledgement keeps the work running")
+        runtime.handleIncomingTaskEvent(BridgeTaskFinishedEvent(
+            eventID: "notifier:other", source: "notifier", kind: "completed", agentID: "beta", agentName: "Beta",
+            summary: "The weekly report is ready now."))
+        let announcement = voice.spoken.last ?? ""
+        try check(announcement.contains("weekly report"), "another task is announced during screen control")
+        let working = runtime.activeBridgeCall?.screenControlTurn
+        voice.emit?(.partial(announcement))
+        voice.emit?(.final(announcement))
+        try await Task.sleep(for: .milliseconds(40))
+        try check(working != nil && runtime.activeBridgeCall?.screenControlTurn == working && voice.requests == 3,
+                  "the announcement heard by the microphone does not interrupt screen control")
+        runtime.bridgeSpeechPlaybackDidFinish()
         voice.emit?(.partial("그만해"))
         try await eventually("voice stop") { runtime.activeBridgeCall?.hasActiveTurn == false }
         voice.emit?(.final("그만해"))
