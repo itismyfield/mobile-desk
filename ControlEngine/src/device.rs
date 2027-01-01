@@ -241,38 +241,19 @@ impl Session {
         stop: &Cancel,
         error_detail: &mut Option<String>,
     ) -> Result<()> {
-        if self.rsd.services.contains_key(INFO) && self.rsd.services.contains_key(HID) {
-            return Ok(());
-        }
-        if !self.rsd.services.contains_key(crate::ddi::CRYPTEXD)
-            && !self.rsd.services.contains_key(crate::ddi::IMAGE_MOUNTER)
-        {
-            return Ok(());
-        }
-        let mut backend = crate::ddi::LiveDdiBackend {
-            adapter: &mut self.adapter,
+        let device = crate::ddi::LiveDdiBackend {
+            provider: &mut self.adapter,
             rsd: &mut self.rsd,
             rsd_port: self.rsd_port,
             host_uuid: self.host_uuid,
         };
-        let transport = crate::ddi::HttpsTssTransport::apple().map_err(|err| {
-            *error_detail = Some(err.detail().to_owned());
-            err.status()
-        })?;
-        crate::ddi::ensure_ddi_mounted(
-            &mut backend,
-            &transport,
-            crate::ddi::APPLE_TSS_HTTPS_URL,
-            ddi_path,
-            limit,
-            stop,
-        )
-        .await
-        .map(|_| ())
-        .map_err(|err| {
-            *error_detail = Some(err.detail().to_owned());
-            err.status()
-        })
+        let source = ddi_path.map(crate::ddi::ImageSource::Cache);
+        crate::ddi::ensure_image(device, &crate::ddi::AppleTss, source, limit, stop)
+            .await
+            .map_err(|err| {
+                *error_detail = Some(err.detail().to_owned());
+                err.status()
+            })
     }
 
     fn port(&self, name: &str) -> Result<u16> {

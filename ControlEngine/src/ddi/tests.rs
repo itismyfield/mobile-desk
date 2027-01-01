@@ -668,7 +668,7 @@ async fn unmounted_ddi_uses_real_https_transport_and_chunked_encoding() {
             &mut backend,
             &transport,
             &server.url,
-            Some(&bundle_dir.path),
+            Some(ImageSource::Cache(&bundle_dir.path)),
             Deadline::after(10_000_000_000),
             &stop,
         )
@@ -716,6 +716,45 @@ async fn unmounted_ddi_uses_real_https_transport_and_chunked_encoding() {
 }
 
 #[tokio::test]
+async fn restore_folder_from_xcode_mounts_without_a_cache_index() {
+    let folder = TempDir::new("restore");
+    write_sample_bundle(&folder.path, true);
+    std::fs::remove_file(folder.path.join(CACHE_INDEX_FILE)).unwrap();
+    let server = MockHttpsTssServer::start(MockTssMode::AcceptCryptex).await;
+    let transport = server.transport();
+    let stop = Cancel::default();
+    let mount = async |backend: &mut MockDdiBackend, source| {
+        let limit = Deadline::after(10_000_000_000);
+        ensure_ddi_mounted(backend, &transport, &server.url, Some(source), limit, &stop).await
+    };
+
+    let mut backend = MockDdiBackend::new(Uuid::new_v4());
+    let result = mount(&mut backend, ImageSource::Cache(&folder.path)).await;
+    assert_eq!(result, Err(DdiError::BadBundle));
+    assert_eq!(server.calls.load(Ordering::SeqCst), 0);
+
+    let result = mount(&mut backend, ImageSource::Restore(&folder.path)).await;
+    assert_eq!(result, Ok(DdiOutcome::MountedCryptex));
+    assert_eq!(server.calls.load(Ordering::SeqCst), 1);
+    let sent = &backend.installed_requests[0];
+    assert_eq!(sent.image, b"MOCK-DDI-IMAGE-DATA");
+    assert_eq!(sent.trustcache, b"MOCK-TRUSTCACHE-DATA");
+    assert_eq!(sent.volumehash, b"MOCK-ROOT-HASH-DATA");
+
+    let mut mounter = MockDdiBackend::new(Uuid::new_v4());
+    (mounter.cryptexd, mounter.mounter) = (false, true);
+    let result = mount(&mut mounter, ImageSource::Restore(&folder.path)).await;
+    assert_eq!(result, Err(DdiError::BadBundle));
+
+    std::fs::remove_file(folder.path.join("090-00001.dmg.trustcache")).unwrap();
+    let mut backend = MockDdiBackend::new(Uuid::new_v4());
+    let result = mount(&mut backend, ImageSource::Restore(&folder.path)).await;
+    assert_eq!(result, Err(DdiError::BadBundle));
+    assert!(backend.installed_requests.is_empty());
+    assert_eq!(server.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn image_mounter_fallback_mounts_non_cryptex_bundle_when_cryptexd_absent() {
     let bundle_dir = TempDir::new("mounter");
     write_sample_bundle(&bundle_dir.path, false);
@@ -731,7 +770,7 @@ async fn image_mounter_fallback_mounts_non_cryptex_bundle_when_cryptexd_absent()
         &mut backend,
         &transport,
         &server.url,
-        Some(&bundle_dir.path),
+        Some(ImageSource::Cache(&bundle_dir.path)),
         Deadline::after(10_000_000_000),
         &stop,
     )
@@ -774,7 +813,7 @@ async fn rejects_plaintext_http_and_307_redirect_without_following() {
             &mut backend,
             &accept_server.transport(),
             bad,
-            Some(&bundle_dir.path),
+            Some(ImageSource::Cache(&bundle_dir.path)),
             Deadline::after(5_000_000_000),
             &stop,
         )
@@ -792,7 +831,7 @@ async fn rejects_plaintext_http_and_307_redirect_without_following() {
         &mut redirect_backend,
         &redirect_server.transport(),
         &redirect_server.url,
-        Some(&bundle_dir.path),
+        Some(ImageSource::Cache(&bundle_dir.path)),
         Deadline::after(5_000_000_000),
         &stop,
     )
@@ -815,7 +854,7 @@ async fn tss_rejection_tampered_digest_timeout_and_cancel_never_leak_identifiers
         &mut backend,
         &reject_server.transport(),
         &reject_server.url,
-        Some(&bundle_dir.path),
+        Some(ImageSource::Cache(&bundle_dir.path)),
         Deadline::after(5_000_000_000),
         &Cancel::default(),
     )
@@ -833,7 +872,7 @@ async fn tss_rejection_tampered_digest_timeout_and_cancel_never_leak_identifiers
         &mut timeout_backend,
         &stall_server.transport(),
         &stall_server.url,
-        Some(&bundle_dir.path),
+        Some(ImageSource::Cache(&bundle_dir.path)),
         Deadline::after(120_000_000),
         &Cancel::default(),
     )
@@ -857,7 +896,7 @@ async fn tss_rejection_tampered_digest_timeout_and_cancel_never_leak_identifiers
         &mut cancel_backend,
         &stall_server.transport(),
         &stall_server.url,
-        Some(&bundle_dir.path),
+        Some(ImageSource::Cache(&bundle_dir.path)),
         Deadline::after(5_000_000_000),
         &cancel,
     )
@@ -877,7 +916,7 @@ async fn tss_rejection_tampered_digest_timeout_and_cancel_never_leak_identifiers
         &mut tampered_backend,
         &accept_server.transport(),
         &accept_server.url,
-        Some(&tampered_dir.path),
+        Some(ImageSource::Cache(&tampered_dir.path)),
         Deadline::after(5_000_000_000),
         &Cancel::default(),
     )

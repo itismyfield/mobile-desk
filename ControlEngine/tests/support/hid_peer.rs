@@ -6,9 +6,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant};
 
-const HTTP2_MAGIC_LEN: usize = 24;
-const XPC_HEADER_LEN: usize = 24;
-const REPLY_STREAM: u8 = 3;
+pub const HTTP2_MAGIC_LEN: usize = 24;
+pub const XPC_HEADER_LEN: usize = 24;
+pub const REPLY_STREAM: u8 = 3;
 const KEYBOARD_ID: u64 = 900;
 const TOUCH_REPORT: u8 = 0x09;
 const CONTACT: u8 = 0xc2;
@@ -141,7 +141,7 @@ impl Line {
                 if let Some((operation, argument)) = request
                     && let Some(reply) = self.answer(operation, argument)
                 {
-                    wire.write_all(&data_frame(reply)).await?;
+                    wire.write_all(&data_frame(REPLY_STREAM, reply)).await?;
                 }
             }
         }
@@ -218,12 +218,12 @@ fn touchscreen() -> Dictionary {
     .collect()
 }
 
-fn data_frame(message: XPCObject) -> Vec<u8> {
+pub fn data_frame(stream: u8, message: XPCObject) -> Vec<u8> {
     let body = XPCMessage::new(None, Some(message), None)
         .encode(1)
         .unwrap();
     let mut frame = (body.len() as u32).to_be_bytes()[1..].to_vec();
-    frame.extend([0, 0, 0, 0, 0, REPLY_STREAM]);
+    frame.extend([0, 0, 0, 0, 0, stream]);
     frame.extend(body);
     frame
 }

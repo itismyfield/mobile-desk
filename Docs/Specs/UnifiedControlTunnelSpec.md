@@ -54,13 +54,13 @@ IPC 형식은 다음과 같다.
 ## 4. 프레임과 하트비트
 
 - 프레임은 4바이트 빅엔디언 길이와 IPv6 패킷 하나다. 길이는 40~65,575바이트이고 IPv6 헤더의 길이와 같아야 한다.
-- 길이가 0인 프레임은 하트비트다. ControlEngine이 10초마다 보내며, 릴레이는 소유자의 마지막 활동 시각만 갱신하고 기기로 넘기지 않는다.
+- 길이가 0인 프레임은 하트비트다. 앱과 Mac이 함께 쓰는 ControlEngine이 10초마다 보내며, 릴레이는 소유자의 마지막 활동 시각만 갱신하고 기기로 넘기지 않는다.
 - 하트비트는 프레임 사이에서만 보낸다. 보낼 데이터가 밀려 있으면 그 데이터를 먼저 내보내고, 다 나간 뒤에 하트비트를 보낸다.
-- Bridge의 Mac 클라이언트는 아직 하트비트를 보내지 않는다. 30초 넘게 조작이 없는 Mac 연결은 앱이 교체할 수 있다.
 
 ## 5. ControlEngine
 
-- `proxy::attach_proxy_stream`이 연결 요청과 응답을 처리하고 `ProxyPacketStream`을 돌려준다. 이후 RSD, DDI, 입력 단계는 직접 연결과 같은 `Session::open`을 쓴다.
+- `proxy::attach_proxy_stream`이 연결 요청과 응답을 처리하고 `ProxyPacketStream`을 돌려준다. 앱은 이후 RSD, DDI, 입력 단계에서 직접 연결과 같은 `Session::open`을 쓴다.
+- Mac(`Bridge`)도 `proxy::attach_proxy_stream`으로 붙고, RSD 다음에 앱과 같은 `ddi::ensure_image`로 개발자 이미지를 확인한다. 이미지가 이미 올라와 있으면 아무것도 보내지 않는다. 올리는 동안에는 Mac이 연결을 소유하므로 앱은 `attach_busy:mac`을 받는다.
 - 같은 내부 터널을 쓰는 앱(`ControlEngine`)과 Mac(`Bridge`)은 `shared_tunnel_host_uuid(client_address, server_address)`로 계산한 같은 `host_uuid`를 RSD 핸드셰이크에 보내, 다른 UUID로 인한 `remoted` 연결 재설정을 막는다.
 - C ABI 버전은 1 그대로이고 종류 `MD_CONTROL_ATTACH = 7`만 더했다.
 
