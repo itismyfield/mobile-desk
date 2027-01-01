@@ -3030,6 +3030,7 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
                                             "ordinal": 1,
                                             "key": "internal",
                                             "label": "내부 테스트",
+                                            "detail": "팀 기기에만 설치하고 언제든 내릴 수 있습니다.",
                                             "recommended": true,
                                             "recommendation_percent": 85
                                         },
@@ -3037,6 +3038,7 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
                                             "ordinal": 2,
                                             "key": "public",
                                             "label": "외부 공개",
+                                            "detail": "",
                                             "recommended": false,
                                             "recommendation_percent": 15
                                         }
@@ -3821,6 +3823,11 @@ async fn catchup_projects_decision_inbox_routines_and_transcript_replies() {
     assert_eq!(alpha_dec["options"][0]["label"], "내부 테스트");
     assert_eq!(alpha_dec["options"][0]["recommended"], true);
     assert_eq!(alpha_dec["options"][0]["recommendation_percent"], 85);
+    assert_eq!(
+        alpha_dec["options"][0]["detail"],
+        "팀 기기에만 설치하고 언제든 내릴 수 있습니다."
+    );
+    assert_eq!(alpha_dec["options"][1]["detail"], Value::Null);
 
     let page2_dec = items
         .iter()

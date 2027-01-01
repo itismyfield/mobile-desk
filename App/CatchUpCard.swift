@@ -518,7 +518,7 @@ struct CatchUpCard: Identifiable, Sendable, Codable, Equatable {
                     id: "\(item.id)-opt-\(opt.ordinal)",
                     ordinal: opt.ordinal,
                     label: opt.label,
-                    detail: nil,
+                    detail: opt.detail,
                     recommended: opt.recommended,
                     recommendationPercent: opt.recommendationPercent
                 )
