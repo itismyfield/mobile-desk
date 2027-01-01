@@ -78,6 +78,15 @@ enum ControlLiveActivityCheck {
         let decodedHome = try JSONDecoder().decode(ControlLiveActivitySnapshot.self, from: encodedHome)
         try check(decodedHome == homeSnapshot, "modern snapshot round-trips cleanly")
 
+        func isLate(_ showBefore: Double?, seen: String? = nil, at now: Double) -> Bool {
+            LateGoalActivity.isLate(id: "new", showBefore: showBefore, seenID: seen, now: Date(timeIntervalSince1970: now))
+        }
+        try check(!isLate(1_000, at: 999), "goal shown in time stays")
+        try check(isLate(1_000, at: 1_000), "goal shown late ends")
+        try check(isLate(1_000, seen: "old", at: 1_200), "late goal ends after another goal was seen")
+        try check(!isLate(1_000, seen: "new", at: 1_200), "goal seen in time stays after the app restarts")
+        try check(!isLate(nil, at: 1_200), "goal without a deadline stays")
+
         var delivered = [ControlLiveActivitySnapshot]()
         var firstGate: CheckedContinuation<Void, Never>?
         var gateArmed = false
