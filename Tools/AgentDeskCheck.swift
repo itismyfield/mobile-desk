@@ -2,9 +2,9 @@ import CryptoKit
 import Foundation
 
 final class DeviceKeys: CrateDeviceKeyStore, @unchecked Sendable {
-    private let key = P256.Signing.PrivateKey()
-    func loadOrCreateKey() -> CrateDeviceKey { .software(key) }
-    func resetKey() {}
+    private let store = InMemoryBridgeKeyStore()
+    func loadOrCreateKey() throws -> CrateDeviceKey { .software(try store.loadOrCreateKey()) }
+    func resetKey() throws { try store.resetKey() }
 }
 
 struct CheckFailure: Error, CustomStringConvertible {
@@ -23,31 +23,57 @@ struct AgentDeskCheck {
 
     static func main() async {
         do {
-            let client = BridgeClient(
-                store: BridgeLocalStore(directory: URL(fileURLWithPath: try setting("CHECK_STORE"))),
-                keyStore: InMemoryBridgeKeyStore()
-            )
-            let check = AgentDeskCheck(
-                client: client,
-                bridgeURL: try setting("CHECK_BRIDGE_URL"),
-                channel: try setting("CHECK_CHANNEL"),
-                hiddenChannel: try setting("CHECK_HIDDEN_CHANNEL")
-            )
-            let device = try DeviceCheck(check)
+            let check = try connection("first")
+            let device = try DeviceCheck(check, name: "first")
             try await step("device link") { try await device.link() }
-            try await step("pairing") { try await check.pairing(approver: try setting("CHECK_APPROVER")) }
+            try await step("pairing") { try await check.pairing() }
             try await step("agent list") { try await check.agentList() }
             try await step("messages") { try await check.messages() }
             try await step("catch-up") { try await check.catchUp(title: try setting("CHECK_DECISION")) }
+            try await step("direct message decision") {
+                try await check.catchUp(title: try setting("CHECK_DIRECT_DECISION"))
+            }
             try await step("cards") { try await device.cards(decision: try setting("CHECK_DECISION")) }
             try await step("card place") { try await device.place() }
             try await step("deleted card message") { try await device.deletedMessage() }
             try await step("automations") { try await check.automations() }
-            try await step("revocation") { try await check.revocation() }
+            let otherCheck = try connection("second")
+            let other = try DeviceCheck(otherCheck, name: "second")
+            try await step("second device") {
+                try await other.link()
+                try await otherCheck.pairing()
+            }
+            try await other.staysConnected {
+                try await step("revocation on the server") {
+                    try await device.revoked("owner", beside: other) { try await device.revokeAsOwner() }
+                }
+                try await step("linking and pairing again") {
+                    try await device.link()
+                    try await check.pairing()
+                }
+                try await step("revocation through the bridge") {
+                    try await device.revoked("grant", beside: other) { try await check.client.revokeGrant() }
+                }
+            }
+            try await step("revocation after a restart") {
+                try await check.restart()
+                try await other.outlasts(device.ended, name: "restart")
+            }
+            try await step("revocation by the device") { try await other.revokeItself() }
         } catch {
             report("FAIL \(error)")
             exit(1)
         }
+    }
+
+    static func connection(_ name: String) throws -> AgentDeskCheck {
+        let store = URL(fileURLWithPath: try setting("CHECK_STORE")).appendingPathComponent(name)
+        return AgentDeskCheck(
+            client: BridgeClient(store: BridgeLocalStore(directory: store), keyStore: InMemoryBridgeKeyStore()),
+            bridgeURL: try setting("CHECK_BRIDGE_URL"),
+            channel: try setting("CHECK_CHANNEL"),
+            hiddenChannel: try setting("CHECK_HIDDEN_CHANNEL")
+        )
     }
 
     static func setting(_ name: String) throws -> String {
@@ -74,8 +100,10 @@ struct AgentDeskCheck {
         if !condition { throw CheckFailure(description: "expected \(expectation)") }
     }
 
-    func wait<Value: Sendable>(for expectation: String, _ read: @Sendable () async throws -> Value?) async throws -> Value {
-        let deadline = ContinuousClock.now + .seconds(60)
+    func wait<Value: Sendable>(
+        for expectation: String, seconds: Int = 60, _ read: @Sendable () async throws -> Value?
+    ) async throws -> Value {
+        let deadline = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < deadline {
             if let value = try await read() { return value }
             try await Task.sleep(for: .milliseconds(200))
@@ -99,11 +127,11 @@ struct AgentDeskCheck {
         }
     }
 
-    func pairing(approver: String) async throws {
+    func pairing() async throws {
         let pairing = try await client.startPairing(bridgeURL: bridgeURL)
         try require(!pairing.approved, "a new pairing to wait for approval")
         let approval = Process()
-        approval.executableURL = URL(fileURLWithPath: approver)
+        approval.executableURL = URL(fileURLWithPath: try Self.setting("CHECK_APPROVER"))
         approval.arguments = ["approve", pairing.displayCode, "--agents", Self.agent]
         approval.standardOutput = FileHandle.nullDevice
         try approval.run()
@@ -205,29 +233,35 @@ struct AgentDeskCheck {
         ISO8601DateFormatter().string(from: Date().addingTimeInterval(seconds))
     }
 
-    func revocation() async throws {
-        guard let grant = await client.cachedSnapshot().grantVersion else {
-            throw CheckFailure(description: "the grant is missing before revocation")
+    func restart() async throws {
+        let request = try Self.setting("CHECK_RESTART")
+        try Data().write(to: URL(fileURLWithPath: request))
+        _ = try await wait(for: "the server and the bridge to restart", seconds: 600) {
+            FileManager.default.fileExists(atPath: request) ? nil : true
         }
-        @Sendable func send() async throws {
-            _ = try await client.sendSharedMessage(
-                bridgeURL: bridgeURL, grantVersion: grant, agentID: Self.agent, text: "marker-revoked",
-                originID: UUID().uuidString)
-        }
-        try await send()
-        try await client.revokeGrant()
-        try await requireRejection(.unauthorized, "a message with the revoked grant", send)
     }
 }
 
 @MainActor
 final class DeviceCheck {
+    struct Access {
+        let identity: CrateDeviceIdentity
+        let client: BridgeClient
+        let bridge: URL
+        let grant: String
+    }
+
     private let check: AgentDeskCheck
+    private let name: String
     private let server: String
     private let discord: String
+    private let origin: String
+    private let keys = DeviceKeys()
     private let wire: Wire
     private let device: CrateDeviceSession
     private let chat: ChatModel
+    private var watched = false
+    private(set) var ended = [Access]()
 
     @MainActor private final class Wire {
         let server: URL
@@ -253,15 +287,17 @@ final class DeviceCheck {
         }
     }
 
-    init(_ check: AgentDeskCheck) throws {
+    init(_ check: AgentDeskCheck, name: String) throws {
         self.check = check
+        self.name = name
         server = try AgentDeskCheck.setting("CHECK_AGENTDESK_URL")
         discord = try AgentDeskCheck.setting("CHECK_DISCORD_URL")
+        origin = try AgentDeskCheck.setting("CHECK_DEVICE_ORIGIN")
         let wire = Wire(server: URL(string: server)!)
         self.wire = wire
         let device = try CrateDeviceSession(
-            origin: try AgentDeskCheck.setting("CHECK_DEVICE_ORIGIN"), bridge: check.client, keys: DeviceKeys(),
-            defaults: UserDefaults(suiteName: "device-check-\(ProcessInfo.processInfo.processIdentifier)")!,
+            origin: origin, bridge: check.client, keys: keys,
+            defaults: UserDefaults(suiteName: "device-check-\(name)-\(ProcessInfo.processInfo.processIdentifier)")!,
             wait: { _ in try await Task.sleep(for: .milliseconds(200)) }, isVPNConnected: { true },
             transport: { try await wire.send($0) })
         self.device = device
@@ -272,11 +308,14 @@ final class DeviceCheck {
 
     private func require(_ condition: Bool, _ expectation: String) throws { try check.require(condition, expectation) }
 
-    private func request(_ method: String, _ address: String, body: String? = nil) async throws -> Data {
+    private func request(
+        _ method: String, _ address: String, body: String? = nil, headers: [String: String] = [:]
+    ) async throws -> Data {
         var request = URLRequest(url: URL(string: address)!)
         request.httpMethod = method
         request.httpBody = body.map { Data($0.utf8) }
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpShouldHandleCookies = false
+        request.allHTTPHeaderFields = headers.merging(["Content-Type": "application/json"]) { own, _ in own }
         let (data, response) = try await BridgeClient.session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         try require((200..<300).contains(status), "\(method) \(address) to work, got \(status) \(String(decoding: data, as: UTF8.self))")
@@ -319,8 +358,8 @@ final class DeviceCheck {
 
     func link() async throws {
         await chat.inbox.refresh(back: nil)
-        try require(wire.pressed.isEmpty && !device.cards && chat.inbox.sessions.isEmpty, "no cards before the device is connected")
-        device.begin(name: "Check")
+        try require(!device.cards && chat.inbox.sessions.isEmpty, "no cards before the device is connected")
+        device.begin(name: name)
         await device.run()
         guard case .paired(let connected) = device.state else {
             throw CheckFailure(description: "expected a connected device, got \(device.state) \(device.notice ?? "")")
@@ -377,9 +416,180 @@ final class DeviceCheck {
         try require(try await inputs("marker-deleted") == 1, "the accepted answer to be delivered once")
         await card.press(go)
         try require(wire.pressed.count == before + 1, "no new answer after the message was deleted")
-        let late = #"{"channel_id":"\#(check.channel)","component_id":"go","kind":"button","revision":\#(card.card.revision)}"#
-        guard case .answered(409, _) = await device.send(.press(card: card.id, body: Data(late.utf8))) else {
+        guard case .answered(409, _) = await device.send(press(card)) else {
             throw CheckFailure(description: "the server took an answer for a deleted card")
         }
+    }
+
+    private func press(_ card: AgentCardSession) -> CrateDeviceIdentity.Endpoint {
+        .press(card: card.id, body: Data(#"{"channel_id":"\#(check.channel)","component_id":"go","kind":"button","revision":\#(card.card.revision)}"#.utf8))
+    }
+
+    private func access() async throws -> Access {
+        let (bridge, grant) = try await check.client.requireGrant()
+        let access = Access(
+            identity: try CrateDeviceIdentity(origin: origin, keyStore: keys),
+            client: BridgeClient(keyStore: InMemoryBridgeKeyStore(key: try check.client.keyStore.loadOrCreateKey())),
+            bridge: bridge, grant: grant)
+        let direct = try await answer(.device, to: access), bridged = try await bridgeStatus(access)
+        try require(direct.status == 200 && bridged == 200, "both connections to work before the revocation, got \(direct) and \(bridged)")
+        return access
+    }
+
+    private func answer(
+        _ endpoint: CrateDeviceIdentity.Endpoint, to access: Access
+    ) async throws -> (status: Int, reason: String?) {
+        struct Refusal: Decodable {
+            struct Context: Decodable { let reason: String }
+            let context: Context
+        }
+        let (data, response) = try await wire.send(
+            access.identity.request(endpoint, timestamp: Int64(Date().timeIntervalSince1970)))
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0,
+                try? JSONDecoder().decode(Refusal.self, from: data).context.reason)
+    }
+
+    private func bridgeStatus(_ access: Access) async throws -> Int {
+        try await access.client.send(
+            base: access.bridge, method: "GET", path: "/api/mobile/v1/agents/\(AgentDeskCheck.agent)/messages",
+            grantVersion: access.grant, jsonBody: nil, retryOnServiceUnavailable: false, verifyStoreGrant: false).1
+    }
+
+    private var readCards: CrateDeviceIdentity.Endpoint { .cards(Data(#"{"known":{}}"#.utf8)) }
+
+    private func refusedWithinAMinute(
+        _ side: String, since start: ContinuousClock.Instant, _ status: () async throws -> Int
+    ) async throws {
+        while true {
+            let code = try await status()
+            let took = ContinuousClock.now - start
+            try require(took < .seconds(60), "\(side) to refuse the device within one minute")
+            if code == 401 { return report(side, took) }
+            try require(code == 200, "\(side) to remain available until revocation, got \(code)")
+            try await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    private func report(_ side: String, _ took: Duration) {
+        AgentDeskCheck.report(String(format: "     %@ refused the device after %.3f s", side, took / .seconds(1)))
+    }
+
+    private func requireRefused(
+        _ access: Access, _ endpoints: [CrateDeviceIdentity.Endpoint], marker: String
+    ) async throws {
+        for endpoint in endpoints {
+            let (status, reason) = try await answer(endpoint, to: access)
+            try require(status == 401 && reason == "device_revoked", "the direct connection to be refused, got \(status) \(reason ?? "")")
+        }
+        let status = try await bridgeStatus(access)
+        try require(status == 401, "the bridge to refuse to show messages, got \(status)")
+        try await check.requireRejection(.unauthorized, "a message with the revoked grant") {
+            _ = try await access.client.sendSharedMessage(
+                bridgeURL: access.bridge.absoluteString, grantVersion: access.grant, agentID: AgentDeskCheck.agent,
+                text: marker, originID: UUID().uuidString)
+        }
+    }
+
+    private func requireDisconnected() async throws {
+        let grant = await check.client.cachedSnapshot().grantVersion
+        try require(device.state == .unpaired && device.notice == "deviceRevoked" && !device.cards,
+                    "the app to forget the direct connection, got \(device.state) \(device.notice ?? "")")
+        try require(grant == nil, "the app to forget the bridge grant")
+    }
+
+    func revokeAsOwner() async throws {
+        struct List: Decodable {
+            struct Item: Decodable { let device_id: UUID }
+            let devices: [Item]
+        }
+        guard case .paired(let connected) = device.state else {
+            throw CheckFailure(description: "the device is not connected")
+        }
+        let session = try String(contentsOfFile: AgentDeskCheck.setting("CHECK_OWNER_SESSION"), encoding: .utf8)
+        let headers = ["Cookie": "adk_user_session=" + session.trimmingCharacters(in: .whitespacesAndNewlines), "Origin": server]
+        func listed() async throws -> Bool {
+            let data = try await request("GET", server + "/api/mobile/v2/devices", headers: headers)
+            return try JSONDecoder().decode(List.self, from: data).devices.contains { $0.device_id == connected.device_id }
+        }
+        try require(try await listed(), "the dashboard to list the device")
+        _ = try await request(
+            "DELETE", server + "/api/mobile/v2/devices/" + connected.device_id.uuidString.lowercased(), headers: headers)
+        try require(try await !listed(), "the dashboard to drop the revoked device")
+    }
+
+    func revoked(_ name: String, beside other: DeviceCheck, _ revoke: @Sendable () async throws -> Void) async throws {
+        let access = try await access()
+        let start = ContinuousClock.now
+        try await revoke()
+        try await refusedWithinAMinute("the direct connection", since: start) {
+            let reply = try await answer(readCards, to: access)
+            try require(reply.status != 401 || reply.reason == "device_revoked", "a device_revoked response")
+            return reply.status
+        }
+        try await refusedWithinAMinute("the bridge", since: start) { try await bridgeStatus(access) }
+        ended.append(access)
+        try await other.outlasts(ended, name: name)
+        await chat.inbox.refresh(back: nil)
+        try require(chat.inbox.sessions.isEmpty, "the app to drop the cards of the revoked device")
+        await device.run()
+        try await requireDisconnected()
+    }
+
+    func outlasts(_ ended: [Access], name: String) async throws {
+        let marker = "marker-\(name)"
+        _ = try await post(name, children: ["go"], parts: button(marker + "card"))
+        let card = try await card(name), press = press(card)
+        for access in ended {
+            try await requireRefused(access, [.device, readCards, press], marker: marker + "refused")
+        }
+        guard case .answered(200, _) = await device.send(press) else {
+            throw CheckFailure(description: "the card did not take the other device's answer")
+        }
+        _ = try await check.waitForReply(to: marker + "card")
+        _ = try await check.client.sendMessage(
+            agentID: AgentDeskCheck.agent, text: marker + "chat", originID: UUID().uuidString, channelID: check.channel)
+        _ = try await check.waitForReply(to: marker + "chat")
+        let answers = try await inputs(marker + "card"), refused = try await inputs(marker + "refused")
+        try require(answers == 1 && refused == 0, "only the other device to reach the agent, got \(answers) answers and \(refused) refused messages")
+    }
+
+    func staysConnected(_ body: @Sendable () async throws -> Void) async throws {
+        watched = true
+        defer { watched = false }
+        let watch = Task {
+            while watched {
+                _ = try await check.client.fetchMessages(agentID: AgentDeskCheck.agent, channelID: check.channel)
+                guard case .answered(200, _) = await device.send(.device) else {
+                    throw CheckFailure(description: "the other device lost its direct connection")
+                }
+                try await Task.sleep(for: .seconds(1))
+            }
+        }
+        try await body()
+        watched = false
+        try await watch.value
+    }
+
+    func revokeItself() async throws {
+        let access = try await access()
+        let (status, events) = try await check.client.openTaskEventStream()
+        try require(status == 200, "the bridge to stream events, got \(status)")
+        let reading = Task {
+            for try await _ in events {}
+            return ContinuousClock.now
+        }
+        let limit = Task {
+            try await Task.sleep(for: .seconds(60))
+            reading.cancel()
+        }
+        defer { limit.cancel() }
+        let start = ContinuousClock.now
+        device.revoke()
+        await device.run()
+        try await requireDisconnected()
+        let took = try await reading.value - start
+        try require(took > .zero && took < .seconds(60), "the bridge to end the open event stream within one minute, got \(took)")
+        report("without a new request, the bridge", took)
+        try await requireRefused(access, [.device, readCards], marker: "marker-itselfrefused")
     }
 }

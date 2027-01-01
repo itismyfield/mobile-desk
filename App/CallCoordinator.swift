@@ -46,10 +46,10 @@ final class CallCoordinator {
 
     func startCall(
         route: CallRoute, baseRules: String, profile: CallProfile, memories: [CallInstructionAssembler.MemoryNote],
-        computerVideoSize: (width: Int, height: Int)? = nil
+        computerVideoSize: (width: Int, height: Int)? = nil, agents: Bool = false
     ) async throws {
         let packet = try CallContextLoader.load(baseRules: baseRules, profile: profile, memories: memories,
-                                                computerVideoSize: computerVideoSize, route: route)
+                                                computerVideoSize: computerVideoSize, route: route, agents: agents)
         let request = CallStartRequest(route: route, packet: packet, computerVideoSize: computerVideoSize)
         if case .live(let live) = state, live.request.route == .skydive, live.request.computerVideoSize == nil,
            route == .skydive, computerVideoSize != nil {

@@ -68,7 +68,7 @@ struct SkydiveKeychain: SkydiveKeychainBox {
         request[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
+        if status == errSecItemNotFound || status == errSecMissingEntitlement { return nil }
         guard status == errSecSuccess, let data = result as? Data else {
             throw SkydiveAuthError.storage
         }

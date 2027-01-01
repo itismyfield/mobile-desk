@@ -54,7 +54,7 @@ struct ControlApprovalSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(TintedButtonStyle())
                 .accessibilityIdentifier("approvalDenyButton")
 
                 Button { respond(true) } label: {
@@ -63,6 +63,7 @@ struct ControlApprovalSheet: View {
                         .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(.accentFill)
                 .accessibilityIdentifier("approvalAllowButton")
             }
             .font(CardFont.label)

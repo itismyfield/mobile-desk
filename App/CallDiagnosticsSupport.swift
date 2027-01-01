@@ -12,6 +12,7 @@ import UIKit
 enum DiagnosticErrorCode: String, Sendable, Equatable, CaseIterable {
     case authRequired = "MD-AUTH-01"
     case authSignInFailed = "MD-AUTH-02"
+    case authReadFailed = "MD-AUTH-03"
     case microphoneDenied = "MD-MIC-01"
     case profileTooLong = "MD-CFG-01"
     case profileReadFailed = "MD-CFG-02"
@@ -50,6 +51,8 @@ enum DiagnosticErrorCode: String, Sendable, Equatable, CaseIterable {
             return .pcBridgeUnreachable
         case SkydiveAuthError.unauthorized, SkydiveAuthError.accountChanged, SkydiveAccountError.unauthorized:
             return .authRequired
+        case SkydiveAuthError.storage:
+            return .authReadFailed
         case is SkydiveAuthError, is SkydiveOAuthError:
             return .authSignInFailed
         case is SkydiveAccountError:
@@ -138,6 +141,14 @@ enum DiagnosticErrorCode: String, Sendable, Equatable, CaseIterable {
             ] : [
                 "Check your network connection and tap Sign in again.",
                 "If the browser window closed early, complete approval on the sign-in page."
+            ]
+        case .authReadFailed:
+            return ko ? [
+                "기기 잠금을 푼 뒤 통화 탭을 다시 여세요.",
+                "계속 읽지 못하면 아래에서 다시 로그인하세요."
+            ] : [
+                "Unlock this device, then open the Call tab again.",
+                "If it still can’t be read, sign in again below."
             ]
         case .microphoneDenied:
             return ko ? [
@@ -797,23 +808,22 @@ struct DiagnosticIssueView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.dangerText)
                     .accessibilityHidden(true)
                 Text(verbatim: code.rawValue)
                     .font(.caption.monospaced().weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.dangerText)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.red.opacity(0.12), in: Capsule())
+                    .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityIdentifier(identifierPrefix + "diagnosticErrorCode")
                 Spacer(minLength: 0)
             }
             if let summaryText, !summaryText.isEmpty {
                 Text(verbatim: summaryText)
                     .font(.footnote)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.dangerText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -821,7 +831,7 @@ struct DiagnosticIssueView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(verbatim: "\(index + 1).")
                             .font(.footnote.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                         Text(verbatim: step)
                             .font(.footnote)
                             .foregroundStyle(.primary)
@@ -844,7 +854,7 @@ struct DiagnosticIssueView: View {
                 .font(.footnote.weight(.medium))
                 .padding(.leading, -2)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(TintedButtonStyle())
             .controlSize(.small)
             .background {
                 Color.clear

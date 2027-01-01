@@ -321,6 +321,8 @@ private enum ChatModelCheck {
         try await pressResults(folder)
         try cardPlaces()
         try await cardInbox()
+        try await cardReplies()
+        try await cardAnswerLookup()
         try await revokedDevice(folder)
         try await cardPageEdges()
         try await cardsInChat(folder)
@@ -415,6 +417,58 @@ private enum ChatModelCheck {
         server.cards = Array(server.cards.prefix(50).dropFirst(2))
         await inbox.refresh(back: nil)
         try expect(inbox.sessions["c1"] == nil && pressed.phase == .withdrawn, "a card gone from the server leaves unless it was being answered")
+    }
+
+    private static func cardReplies() async throws {
+        let server = CardServer(), inbox = CardInbox(post: server.post)
+        server.cards = [("ask", cardJSON("ask", at: "2027-01-01T00:05:00Z"))]
+        await inbox.refresh(back: nil)
+        inbox.clear()
+        await inbox.refresh(back: nil)
+        try expect(inbox.sessions["ask"] != nil, "cards come back after the device connects again")
+        func reply(_ delivery: CrateDeviceSession.Delivery) async -> String {
+            server.reply = delivery
+            switch await inbox.send(Data(), to: "ask") {
+            case .taken: return "taken"
+            case .invalid: return "invalid"
+            case .off: return "off"
+            case .unsent: return "unsent"
+            case .refused: return "refused"
+            case .lost: return "lost"
+            }
+        }
+        let empty = Data("{}".utf8)
+        for (delivery, expected) in [
+            (.unsent, "unsent"), (.lost, "lost"), (.answered(200, empty), "lost"), (.answered(400, empty), "invalid"),
+            (.answered(404, empty), "refused"), (.answered(409, empty), "refused"), (.answered(429, empty), "unsent"),
+            (.answered(500, empty), "lost"), (.answered(503, empty), "lost")
+        ] as [(CrateDeviceSession.Delivery, String)] {
+            let got = await reply(delivery)
+            try expect(got == expected, "\(delivery) is \(expected), got \(got)")
+        }
+    }
+
+    private static func cardAnswerLookup() async throws {
+        let server = CardServer(), inbox = CardInbox(post: server.post)
+        func json(_ index: Int, revision: Int = 1) -> String {
+            cardJSON("c\(index)", at: "2027-01-01T00:\(59 - index):00Z", revision: revision)
+        }
+        server.cards = (0..<30).map { ("c\($0)", json($0)) }
+        await inbox.refresh(back: nil)
+        func press(_ id: String) async -> AgentCardSession {
+            let card = inbox.sessions[id]!
+            await card.press(card.surface.components["root"]!)
+            return card
+        }
+        for index in 0..<25 { server.cards[index].json = json(index, revision: 2) }
+        let found = await press("c28")
+        try expect(found.phase == .failed, "an answer is looked up past the first part of a page, got \(found.phase)")
+        server.cards.removeAll { $0.id == "c27" }
+        let gone = await press("c27")
+        try expect(gone.phase == .withdrawn, "a card the server no longer has is withdrawn, got \(gone.phase)")
+        server.reachable = false
+        let unknown = await press("c26")
+        try expect(unknown.phase == .unknown, "a card that cannot be checked is not called withdrawn, got \(unknown.phase)")
     }
 
     private static func revokedDevice(_ folder: URL) async throws {
@@ -909,6 +963,17 @@ private enum ChatModelCheck {
         let f = try await Fixture(folder, paired: false)
         await f.model.load()
         try expect(!f.model.connected && f.model.bridgeAddress == "https://bridge.example", "an unpaired app keeps the address")
+        f.model.draft = "before pairing"
+        f.model.stop()
+        await f.model.load()
+        try expect(f.model.draft == "before pairing", "coming back to the chat before pairing keeps the draft")
+        f.model.draft = ""
+        let revoked = try await Fixture(folder)
+        try await revoked.open()
+        revoked.model.draft = "for alpha"
+        await revoked.model.client.clearLocalSession()
+        await revoked.model.load()
+        try expect(!revoked.model.connected && revoked.model.draft.isEmpty, "coming back after losing access clears that conversation's draft")
         await f.server.setMessages([message("t1", "assistant", "hello", minute: 1)], for: "alpha")
         func outcomes() -> [String] { f.events.filter { $0 == "sent" || $0 == "sendFailed" } }
         let pairing = BridgePairing(pairingID: "pairing", displayCode: "123456", expiresIn: 300, approved: true)

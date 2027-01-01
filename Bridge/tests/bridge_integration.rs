@@ -3036,7 +3036,14 @@ struct MockAdkLog {
     day_of_checks: std::sync::Mutex<Option<Vec<Value>>>,
     delivery: std::sync::Mutex<Option<(StatusCode, Value)>>,
     deny_read: std::sync::atomic::AtomicBool,
+    fail_user_session: std::sync::atomic::AtomicBool,
     delivered_origins: std::sync::Mutex<std::collections::HashMap<String, String>>,
+}
+
+fn owner_session(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("cookie")
+        .is_some_and(|cookie| cookie == "adk_user_session=valid-owner-cookie")
 }
 
 async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinHandle<()>) {
@@ -3049,12 +3056,31 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
     let log = Arc::new(MockAdkLog::default());
     let router = Router::new()
         .route(
+            "/api/user-session",
+            get(
+                |AxState(log): AxState<Arc<MockAdkLog>>, headers: HeaderMap| async move {
+                    if log.fail_user_session.load(Ordering::SeqCst) {
+                        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "busy" })));
+                    }
+                    let role = match headers.get("cookie").and_then(|v| v.to_str().ok()) {
+                        Some("adk_user_session=valid-owner-cookie") => "owner",
+                        Some("adk_user_session=member-cookie") => "member",
+                        _ => return (StatusCode::OK, Json(json!({ "authenticated": false, "user": null }))),
+                    };
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "authenticated": true, "user": { "role": role } })),
+                    )
+                },
+            ),
+        )
+        .route(
             "/api/decision-inbox",
             get(
-                |AxQuery(params): AxQuery<HashMap<String, String>>| async move {
+                |AxQuery(params): AxQuery<HashMap<String, String>>, headers: HeaderMap| async move {
                     let status = params.get("status").map(String::as_str).unwrap_or("open");
                     let cursor = params.get("cursor").map(String::as_str);
-                    match (status, cursor) {
+                    let mut page = match (status, cursor) {
                         ("open", None) => Json(json!({
                             "open_count": 3,
                             "next_cursor": "open-page-2",
@@ -3187,14 +3213,34 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
                             "next_cursor": null,
                             "decisions": []
                         })),
+                    };
+                    if cursor == Some("open-page-2") && owner_session(&headers) {
+                        page["decisions"].as_array_mut().unwrap().push(json!({
+                            "request_id": "req-alpha-direct",
+                            "ref": "dec-alpha-direct",
+                            "title": "비공개 일정 확인",
+                            "context": "DM으로만 보낸 설명입니다.",
+                            "agent_id": "alpha",
+                            "multiple": false,
+                            "created_at": "2026-12-31T04:20:00Z",
+                            "lifecycle": "open",
+                            "selectable": true,
+                            "options": [
+                                { "ordinal": 1, "label": "이번 주", "detail": "금요일 오전" },
+                                { "ordinal": 2, "label": "다음 주", "detail": "월요일 오후" }
+                            ],
+                            "discord": { "publication": "published", "thread_id": null }
+                        }));
                     }
+                    page
                 },
             ),
         )
         .route(
             "/api/decision-inbox/{request_id}",
-            get(|AxPath(request_id): AxPath<String>| async move {
+            get(|AxPath(request_id): AxPath<String>, headers: HeaderMap| async move {
                 let agent = match request_id.as_str() {
+                    "req-alpha-direct" if owner_session(&headers) => Some("alpha"),
                     "req-alpha-1" | "req-alpha-page2" | "req-alpha-selecting" => Some("alpha"),
                     "req-beta-2" => Some("beta"),
                     "req-gamma-hidden" => Some("gamma"),
@@ -3527,6 +3573,7 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
                                         "channel_id": "ch-alpha",
                                         "model": "claude-sonnet-5-6",
                                         "created_at": "2026-12-31T04:12:00Z",
+                                        "origin": "decision",
                                         "user_message": "[사용자 결정 ref=dec-alpha-1] 1번 내부 테스트로 진행해",
                                         "assistant_message": "내부 테스트 채널로 배포 준비를 마쳤습니다."
                                     },
@@ -4134,6 +4181,128 @@ async fn catchup_waits_for_the_answer_of_a_run_that_only_delivered_its_input() {
     let before = lookups();
     assert_eq!(catchup().await, answered);
     assert_eq!(lookups(), before);
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn catchup_shows_and_answers_direct_message_decisions_only_with_an_owner_session() {
+    let (adk_url, log, server_handle) = start_mock_adk_server().await;
+    let h = TestHarness::with_adk(adk_url, Some("adk-secret".to_owned()), None, false);
+    let signer = DeviceSigner::generate();
+    let grant = h.pair_and_grant(&signer, &["alpha"]).await;
+    let cookie = h.state_dir.join("owner-session-cookie");
+    let catchup = || {
+        h.device_req(
+            &signer,
+            Method::GET,
+            "/api/mobile/v1/catchup",
+            Some(&grant),
+            None,
+        )
+    };
+    let answer = |action: &str, body: Value| {
+        let path = format!("/api/mobile/v1/catchup/decision:req-alpha-direct/{action}");
+        let (h, signer, grant) = (&h, &signer, &grant);
+        async move {
+            h.device_req(signer, Method::POST, &path, Some(grant), Some(body))
+                .await
+        }
+    };
+    let ids = |body: &Value| -> std::collections::BTreeSet<String> {
+        let items = body["items"].as_array().unwrap();
+        items
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .filter(|id| id.starts_with("decision:"))
+            .collect()
+    };
+    let shared = [
+        "decision:req-alpha-1",
+        "decision:req-alpha-page2",
+        "decision:req-alpha-selecting",
+    ]
+    .map(str::to_owned)
+    .into();
+
+    for stored in [
+        None,
+        Some("expired-cookie"),
+        Some("revoked-cookie"),
+        Some("member-cookie"),
+    ] {
+        if let Some(value) = stored {
+            fs::write(&cookie, value).unwrap();
+        }
+        let (st, _, body) = catchup().await;
+        assert_eq!(st, StatusCode::OK, "{stored:?}");
+        assert_eq!(body["owner_session_ready"], false, "{stored:?}");
+        assert_eq!(body["partial_errors"], json!([]), "{stored:?}");
+        assert_eq!(ids(&body), shared, "{stored:?}");
+        for (action, request) in [
+            ("selection", json!({ "option_ordinal": 1 })),
+            (
+                "opinion",
+                json!({ "origin_id": "k-hidden", "text": "확인" }),
+            ),
+        ] {
+            let (st, _, refused) = answer(action, request).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{stored:?}");
+            assert_eq!(refused, json!({ "error": "owner_session_required" }));
+        }
+    }
+
+    fs::write(&cookie, "valid-owner-cookie\n").unwrap();
+    let (st, _, body) = catchup().await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["owner_session_ready"], true);
+    assert_eq!(body["partial_errors"], json!([]));
+    assert!(!body.to_string().contains("valid-owner-cookie"));
+    assert_eq!(ids(&body).len(), shared.len() + 1);
+    let items = body["items"].as_array().unwrap();
+    let direct = items
+        .iter()
+        .find(|item| item["id"] == "decision:req-alpha-direct")
+        .unwrap();
+    assert_eq!(direct["kind"], "needs_reply");
+    assert_eq!(direct["title"], "비공개 일정 확인");
+    assert_eq!(direct["summary"], "DM으로만 보낸 설명입니다.");
+    assert_eq!(direct["options"][1]["label"], "다음 주");
+    assert_eq!(direct["options"][1]["detail"], "월요일 오후");
+    assert_eq!(direct["thread_id"], Value::Null);
+
+    let (st, _, opinion) = answer(
+        "opinion",
+        json!({ "origin_id": "k-direct", "text": "둘 다 가능" }),
+    )
+    .await;
+    assert_eq!(
+        (st, &opinion["recorded"]),
+        (StatusCode::CREATED, &json!(true))
+    );
+    let (st, _, selection) = answer("selection", json!({ "option_ordinal": 2 })).await;
+    assert_eq!(
+        (st, &selection["recorded"]),
+        (StatusCode::CREATED, &json!(true))
+    );
+    {
+        let recorded = log.recorded.lock().unwrap();
+        let sent = recorded
+            .iter()
+            .find(|entry| entry.path == "/api/decision-inbox/req-alpha-direct/selection")
+            .unwrap();
+        assert_eq!(sent.body, json!({ "option_ordinal": 2 }));
+    }
+
+    log.fail_user_session.store(true, Ordering::SeqCst);
+    let (st, _, body) = catchup().await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["owner_session_ready"], false);
+    assert_eq!(
+        body["partial_errors"],
+        json!([{ "source": "owner_session", "reason": "upstream_unavailable" }])
+    );
+    assert_eq!(ids(&body), shared);
 
     server_handle.abort();
 }

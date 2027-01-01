@@ -71,6 +71,7 @@
 "callSignIn" = "Sign in";
 "callSignOut" = "Sign out";
 "callAccountFailed" = "Couldn’t update your ChatGPT sign-in. Try again.";
+"callAccountReadFailed" = "Couldn’t read your saved ChatGPT sign-in.";
 "callMacPauseFailed" = "Couldn’t confirm that Mac control stopped. Turn off the VPN in Settings.";
 "controlBusyUnnamed" = "Another program on your Mac is controlling the screen, so this step wasn’t done.";
 "controlBusyAgent" = "“%@” is controlling the screen, so this step wasn’t done.";
@@ -225,6 +226,7 @@
 "bridgeConnected" = "Mac Bridge connected";
 "bridgeOfflineCache" = "Offline cache";
 "bridgeDisconnect" = "Disconnect";
+"bridgeAddress" = "Mac bridge address";
 "bridgeAddressPlaceholder" = "https:\U002F\U002Fmac.ts.net:8446";
 "bridgePairingCode" = "Pairing code";
 "bridgePairingHint" = "Approve this code on your Mac, then tap Check approval.";
@@ -275,6 +277,10 @@
 "bridgeSendConflict" = "A different request with the same ID was already received. Review your message and try again.";
 "chatCopyMessage" = "Copy";
 "chatShareMessage" = "Share";
+"chatOriginRoutineNamed %@" = "Automation · %@";
+"chatOriginRoutine" = "Automation";
+"chatOriginAgent" = "Another agent";
+"chatOriginDecision" = "Decision answer";
 "chatPreviewClose" = "Close";
 "autoTitle" = "Automations";
 "autoEndedSection %lld" = "Finished tasks (%lld)";
@@ -582,6 +588,19 @@
 "memoryRecallEmpty" = "No matching memories.";
 "memoryRecallFailed" = "Couldn’t look up memories.";
 "callActionInvalid" = "The request wasn’t valid, so nothing was done.";
+"callActionNoAgents" = "No agents are available.";
+"callActionUnknownAgent" = "No agent or conversation has that ID. Nothing was sent.";
+"callActionNoDecisions" = "No decisions are waiting.";
+"callActionUnknownDecision" = "No decision has that ID. Nothing was sent.";
+"callActionDecisionDone" = "This decision is already answered or closed. Nothing was sent.";
+"callActionNoOptions" = "This decision has no options. Nothing was sent.";
+"callActionInvalidOption" = "That number can’t be chosen. Nothing was sent.";
+"callActionSentFormat" = "Sent to %@.";
+"callActionSendFailedFormat" = "Couldn’t send to %@.";
+"callActionSendUnconfirmedFormat" = "Couldn’t confirm whether %@ received it.";
+"callActionNoAnswer" = "There is no answer yet.";
+"callActionSomeConversationsMissing" = "Some conversations couldn’t load, so there may be a newer answer.";
+"callActionMacUnreachable" = "Couldn’t reach your Mac.";
 "catchUpStatusInProgress" = "In progress";
 "catchUpStatusNeedsReply" = "Needs reply";
 "catchUpStatusStalled" = "Stalled";
@@ -631,6 +650,7 @@
 "catchUpErrorPairingRequired" = "Connect your Mac first.";
 "catchUpErrorLoadFailed" = "Couldn’t load updates";
 "catchUpErrorPartialLoad" = "Couldn’t load some updates";
+"catchUpHiddenDirectDecisions" = "Decisions sent only by DM are hidden. Connect Discord on your Mac to see them.";
 "catchUpBlockedSwipeNotice" = "For questions without a recommendation, choose an option on the card.";
 "catchUpDeliveredToAgent" = "Sent to the agent.";
 "catchUpAlreadyApplied" = "Confirmed this was already applied.";

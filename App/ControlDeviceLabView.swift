@@ -23,6 +23,7 @@ struct ControlDeviceLabView: View {
                                     .accessibilityIdentifier("controlLabDeleteEnrollment")
                                 Button("1회 탭", action: harness.requestSelfTap)
                                     .buttonStyle(.borderedProminent)
+                                    .tint(.accentFill)
                                     .accessibilityIdentifier("controlLabSelfTapButton")
                                 Button("편심 탭", action: harness.requestOffCenterTap)
                                     .accessibilityIdentifier("controlLabOffCenterTapButton")

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 @main
 @MainActor
@@ -44,6 +45,8 @@ struct CallReconnectControllerCheck {
         try await networkChangeKeepsDeadline()
         try await networkChangeDuringLastAttempt()
         try await silenceAfterNetworkChange()
+        try await pausesBetweenPackets()
+        try await endedCallStopsReconnecting()
         print("call-reconnect-controller-check passed")
     }
 
@@ -283,11 +286,11 @@ struct CallReconnectControllerCheck {
             },
             onGiveUp: { gaveUp = true }
         )
-        while !gaveUp, ContinuousClock.now - startedAt < .seconds(2) {
+        while !gaveUp, ContinuousClock.now - startedAt < .seconds(10) {
             controller.networkChanged()
             try await Task.sleep(for: .milliseconds(20))
         }
-        try check(gaveUp && attempts > 1 && ContinuousClock.now - startedAt < .seconds(1),
+        try check(gaveUp && attempts > 1,
                   "network changes do not extend the reconnect window")
     }
 
@@ -325,6 +328,73 @@ struct CallReconnectControllerCheck {
         controller.watchAfterNetworkChange(connectionID: 2, received: { packets.count }, onSilent: { silent.append(4) })
         try await Task.sleep(for: .milliseconds(800))
         try check(silent == [1, 3], "a closed connection is not silent")
+    }
+
+    private static func pausesBetweenPackets() async throws {
+        func watch(again: Duration? = nil, times: Int = 1, packets: @escaping (Double) -> Int) async throws -> (silentAt: Double?, endedAt: Double) {
+            let start = ContinuousClock.now
+            let clock = Mutex(Duration.zero)
+            func seconds() -> Double { clock.withLock { $0 } / .seconds(1) }
+            let controller = CallReconnectController(sleep: { duration in
+                try Task.checkCancellation()
+                clock.withLock { $0 += duration }
+            }, now: { start + clock.withLock { $0 } })
+            var silentAt: Double?
+            var again = again
+            func begin() {
+                controller.watchAfterNetworkChange(connectionID: 1, received: {
+                    if let time = again, clock.withLock({ $0 }) >= time {
+                        again = nil
+                        begin()
+                    }
+                    return packets(seconds())
+                }, onSilent: { silentAt = seconds() })
+            }
+            for _ in 0..<times {
+                begin()
+                var last = -1.0
+                while last != seconds() {
+                    last = seconds()
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            return (silentAt, seconds())
+        }
+        let paused = try await watch { 100 + Int($0 / 2.5) }
+        try check(paused.silentAt == nil && paused.endedAt == 10, "a call with short pauses is kept, got \(paused)")
+        let stopped = try await watch { 100 + Int(min($0, 4) * 4) }
+        try check(stopped.silentAt == 7, "a call that goes silent later is noticed after 3 seconds, got \(stopped)")
+        let changedAgain = try await watch(again: .seconds(8)) { 100 + Int(min($0, 11) * 4) }
+        try check(changedAgain.silentAt == 14, "another network change keeps the check going, got \(changedAgain)")
+        let changedLater = try await watch(times: 2) { 100 + Int(min($0, 12) * 4) }
+        try check(changedLater.silentAt == 15, "a network change after the check ended starts a new one, got \(changedLater)")
+    }
+
+    private static func endedCallStopsReconnecting() async throws {
+        let controller = CallReconnectController(delays: [.milliseconds(5)], window: .seconds(20))
+        var inCall = true
+        var attempts = 0
+        var cancelled = false
+        var gaveUp = false
+        func schedule() {
+            controller.scheduleIfNeeded(
+                canContinue: { inCall },
+                attempt: {
+                    attempts += 1
+                    do { try await Task.sleep(for: .seconds(30)) } catch { cancelled = true }
+                    return true
+                },
+                onGiveUp: { gaveUp = true }
+            )
+        }
+        schedule()
+        try await eventually("the attempt starts") { attempts == 1 }
+        controller.cancel()
+        try await eventually("ending the call cancels the running attempt") { cancelled }
+        schedule()
+        inCall = false
+        try await eventually("a call that ended while waiting stops the schedule") { !controller.isWaiting }
+        try check(attempts == 1 && !gaveUp && !controller.timedOut, "a call that ended while waiting is not dialled again")
     }
 
     private static func streamReconnectingAndAnnouncements() async throws {

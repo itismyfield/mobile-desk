@@ -391,9 +391,9 @@ def call_runtime_check():
         "App/AppStrings.swift", "App/CellularControlStart.swift", "App/CallAppIntents.swift", "App/CallIdleMonitor.swift",
         *BRIDGE_SOURCES, "App/BridgeCallSession.swift",
         "App/DictationEvent.swift", "App/DictationEndpoint.swift", "App/DictationBackend.swift",
-        "App/CallAISelector.swift", "App/CallDiagnosticsSupport.swift", "App/CallReconnectController.swift",
+        "App/CallAISelector.swift", "App/DeskColor.swift", "App/TintedButtonStyle.swift", "App/CallDiagnosticsSupport.swift", "App/CallReconnectController.swift",
         "App/CallTaskStatusController.swift", "App/CallTaskCoordinator.swift",
-        "App/AppHaptics.swift", "App/CallRuntime.swift",
+        "App/AppHaptics.swift", "App/CallTextDraft.swift", "App/CallRuntime.swift",
         "App/CallScreenShareCoordinator.swift", "App/CallMemoryCoordinator.swift",
         "App/CallFeedbackCoordinator.swift", "App/CallBridgeCoordinator.swift", "App/CallRuntimeTestHarness.swift",
         "App/ScreenShareCapture.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift",
@@ -411,7 +411,7 @@ def call_runtime_check():
         binary = "build/call-runtime-check" + suffix
         check("swiftc", *flags, "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
               "-D", "CALL_RUNTIME_CHECK", *runtime_sources,
-              "Tools/MockNetworkMonitor.swift", "Tools/CallRuntimeCheck.swift", "-o", binary)
+              "Tools/MockNetworkMonitor.swift", "Tools/StandInAgentActions.swift", "Tools/CallRuntimeCheck.swift", "-o", binary)
         check(binary)
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/CallIdleMonitor.swift", "Tools/CallIdleMonitorCheck.swift",
@@ -443,7 +443,7 @@ def call_runtime_check():
         binary = "build/call-ai-selector-check" + suffix
         check("swiftc", *flags, "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
               "-D", "CALL_AI_SELECTOR_CHECK",
-              *runtime_sources, "Tools/CallAISelectorCheck.swift", "-o", binary)
+              *runtime_sources, "Tools/StandInAgentActions.swift", "Tools/CallAISelectorCheck.swift", "-o", binary)
         check(binary)
 
 
@@ -483,6 +483,20 @@ def bridge_event_check():
     if not sent or missing:
         raise SystemExit(f"bridge call events the app does not handle: {', '.join(missing) or 'no events found'}")
     print(f"bridge event check passed ({len(sent)} events)")
+
+
+def agent_actions_check():
+    check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors", "-D", "CATCHUP_CARD_CHECK",
+          *BRIDGE_SOURCES, *CHAT_MODEL_SOURCES, *CARD_SOURCES, "App/SharedWidgetStore.swift", "App/TunnelProtocol.swift",
+          "App/CatchUpCard.swift", "App/CatchUpSampleData.swift", "App/CatchUpStore.swift",
+          "App/AppHaptics.swift", "App/AppMotion.swift", "App/AppStrings.swift",
+          "App/CallAction.swift", "App/AgentActions.swift", "App/BridgeCallSession.swift", "App/CallSessionCore.swift",
+          "App/CallInstructionAssembler.swift", "App/CallTransport.swift", "App/ControlConsentGuard.swift", "App/DictationEvent.swift",
+          "App/SkydiveHistory.swift", "App/ScreenShareCapture.swift", "App/SkydiveChannelCodec.swift", "App/InstalledAppResolver.swift",
+          "App/SkydiveCommandAdapter.swift", "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift",
+          "App/ScreenControlAuth.swift", "App/ScreenControlClient.swift",
+          "Tools/AgentActionsCheck.swift", "-o", "build/agent-actions-check")
+    check("build/agent-actions-check")
 
 
 def chat_model_check():
@@ -723,6 +737,7 @@ def main():
               "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift", "App/ScreenControlAuth.swift",
               "App/ScreenControlClient.swift", "App/ScreenControlLoop.swift", "Tools/ScreenControlCheck.swift", "-o", "build/screen-control-check")
         check("build/screen-control-check")
+        agent_actions_check()
     swift_check(debug=True)
     run_plan(args.only)
 

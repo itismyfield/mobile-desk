@@ -310,13 +310,10 @@ struct MobileDesk: App {
     @State private var showingEnrollmentSheet = false
     @State private var callRuntime: CallRuntime
     @State private var callLifecycle = CallLifecycle()
-    @State private var catchUpStore = CatchUpStore()
+    @State private var catchUpStore: CatchUpStore
     @State private var chatNavigationRouter = ChatNavigationRouter()
-    @State private var conversations = Conversations(
-        client: .shared, isDemo: Chat.isDemo,
-        inbox: CardInbox { await CrateDeviceSession.configured?.send($0) ?? .unsent }
-    )
-    @State private var sharedInbox = SharedHandoffInbox()
+    @State private var conversations: Conversations
+    @State private var sharedInbox: SharedHandoffInbox
     private let bridgeClient: BridgeClient = .shared
 
     init() {
@@ -324,6 +321,19 @@ struct MobileDesk: App {
             await TunnelProxyProvisioner.clearProxyIfConnected()
         }
         let runtime = CallRuntime()
+        let catchUp = CatchUpStore(), sharedInbox = SharedHandoffInbox()
+        let conversations = Conversations(
+            client: .shared, isDemo: Chat.isDemo,
+            inbox: CardInbox { await CrateDeviceSession.configured?.send($0) ?? .unsent }
+        )
+        runtime.agentActions = AgentActions(conversations: conversations, catchUp: catchUp) {
+            if catchUp.lastSyncedAt == nil { await catchUp.refreshFromBridge() }
+            let language = UserDefaults.standard.string(forKey: "language") ?? "auto"
+            await sharedInbox.publish(catchUp: catchUp, client: .shared, locale: Self.locale(for: language))
+        }
+        _catchUpStore = State(initialValue: catchUp)
+        _conversations = State(initialValue: conversations)
+        _sharedInbox = State(initialValue: sharedInbox)
         #if DEBUG
         if let log = ProcessInfo.processInfo.environment["HAPTIC_LOG"] {
             AppHaptics.shared.onEvent = { _ in
@@ -346,7 +356,9 @@ struct MobileDesk: App {
         _callRuntime = State(initialValue: runtime)
     }
 
-    private var resolvedLocale: Locale {
+    private var resolvedLocale: Locale { Self.locale(for: language) }
+
+    private static func locale(for language: String) -> Locale {
         language == "auto" ? .autoupdatingCurrent : Locale(identifier: language)
     }
 
@@ -432,9 +444,12 @@ struct MobileDesk: App {
                         .tabItem { Label("settings", systemImage: "slider.horizontal.3") }
                         .tag(DeskTab.settings)
                 }
+                .accessibilityHidden(catchUpStore.isDeckPresented)
 
                 if catchUpStore.isDeckPresented {
                     CatchUpDeckOverlay(store: catchUpStore)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("catchUpDeck")
                         .zIndex(10)
                         .transition(
                             reduceMotion
@@ -450,6 +465,9 @@ struct MobileDesk: App {
                 }
             }
             .environment(chatNavigationRouter)
+            .toggleStyle(TouchTargetToggleStyle())
+            .labeledContentStyle(ReadableLabeledContentStyle())
+            .tint(.accentText)
             .task(id: phase == .active ? CrateDeviceSession.configured?.revision : nil) {
                 guard phase == .active else { return }
                 await CrateDeviceSession.configured?.run()
@@ -504,6 +522,11 @@ struct MobileDesk: App {
                 #endif
                 #if DEBUG && canImport(UIKit)
                 let args = ProcessInfo.processInfo.arguments
+                if let idx = args.firstIndex(of: "-appearance-demo"), idx + 1 < args.count {
+                    for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                        scene.windows.forEach { $0.overrideUserInterfaceStyle = args[idx + 1] == "dark" ? .dark : .light }
+                    }
+                }
                 if let idx = args.firstIndex(of: "-catchup-orientation"),
                    idx + 1 < args.count,
                    args[idx + 1] == "landscape" {
@@ -606,6 +629,7 @@ struct VoicePreview: View {
     @State private var koreanVoices: [SpeechVoiceDescriptor] = []
     @State private var recommendsEnhancedKoreanVoice = false
     @State private var sample = ""
+    @State private var draggedRate: Double?
 
     private var selectedVoice: Binding<String> {
         Binding(get: {
@@ -627,13 +651,13 @@ struct VoicePreview: View {
             }
             .accessibilityIdentifier("preferredKoreanVoiceID")
             if recommendsEnhancedKoreanVoice {
-                Text("enhancedKoreanVoiceHelp").font(.footnote).foregroundStyle(.secondary)
+                Text("enhancedKoreanVoiceHelp").font(.footnote).foregroundStyle(.secondaryText)
             }
             let rate = speechRateMultiplier.formatted(.number.precision(.fractionLength(2)).locale(locale)) + "×"
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("speechRate")
-                    Text(verbatim: rate).foregroundStyle(.secondary).monospacedDigit()
+                    Text(verbatim: rate).foregroundStyle(.secondaryText).monospacedDigit().accessibilityHidden(true)
                 }
             } else {
                 LabeledContent("speechRate", value: rate).monospacedDigit()
@@ -641,8 +665,27 @@ struct VoicePreview: View {
             Slider(value: $speechRateMultiplier, in: 0.75...1.35, step: 0.05) {
                 Text("speechRate")
             }
+            .frame(minHeight: 44)
+            .background { speechRateTouchArea }
             .accessibilityValue(rate)
             .accessibilityIdentifier("speechRateMultiplier")
+        }
+    }
+
+    private var speechRateTouchArea: some View {
+        GeometryReader { geometry in
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 4)
+                        .onChanged { drag in
+                            let start = draggedRate ?? speechRateMultiplier
+                            draggedRate = start
+                            let moved = start + drag.translation.width / geometry.size.width * 0.6
+                            speechRateMultiplier = min(1.35, max(0.75, (moved / 0.05).rounded() * 0.05))
+                        }
+                        .onEnded { _ in draggedRate = nil }
+                )
         }
     }
 
@@ -657,14 +700,13 @@ struct VoicePreview: View {
     private var audioSettings: some View {
         VStack(alignment: .leading) {
             Text("callAudioMode").font(.headline)
-            Picker("callAudioMode", selection: $callAudioRouteMode) {
-                Text("carMedia").tag(CallAudioRouteMode.a2dpMediaCoexistence)
-                Text("handsFree").tag(CallAudioRouteMode.bluetoothHandsFree)
-            }
-            .pickerStyle(.segmented)
+            SegmentedChoice(title: Text("callAudioMode"), selection: $callAudioRouteMode, options: [
+                (.a2dpMediaCoexistence, Text("carMedia")),
+                (.bluetoothHandsFree, Text("handsFree"))
+            ])
             .accessibilityIdentifier("callAudioRouteMode")
             Text(callAudioRouteMode == .a2dpMediaCoexistence ? "carMediaHelp" : "handsFreeHelp")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.footnote).foregroundStyle(.secondaryText)
         }
     }
 
@@ -674,11 +716,11 @@ struct VoicePreview: View {
                 VStack(alignment: .leading, spacing: 24) {
                     Label("offline", systemImage: "iphone")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                     VStack(spacing: 24) {
                         Image(systemName: "waveform.circle.fill")
                             .font(.system(size: 76))
-                            .foregroundStyle(.teal)
+                            .foregroundStyle(.activeText)
                             .accessibilityHidden(true)
                         TextField("sample", text: $sample, axis: .vertical)
                             .lineLimit(2...5)
@@ -686,7 +728,7 @@ struct VoicePreview: View {
                             .multilineTextAlignment(.center)
                             .accessibilityIdentifier("sample")
                         if voice.playing {
-                            Text("speechPlaying").foregroundStyle(.secondary).accessibilityIdentifier("speechPlaying")
+                            Text("speechPlaying").foregroundStyle(.secondaryText).accessibilityIdentifier("speechPlaying")
                         }
                         Button {
                             if voice.playing { voice.stop() }
@@ -696,21 +738,22 @@ struct VoicePreview: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(.accentFill)
                         .controlSize(.large)
                         .accessibilityIdentifier(voice.playing ? "stopPreview" : "preview")
                         .disabled(sample.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        if let warning = voice.warning { Text(warning).foregroundStyle(.secondary) }
+                        if let warning = voice.warning { Text(warning).foregroundStyle(.secondaryText) }
                     }
                     .padding(24)
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 28))
-                    Text("privacy").font(.footnote).foregroundStyle(.secondary)
+                    Text("privacy").font(.footnote).foregroundStyle(.secondaryText)
                     VStack(alignment: .leading) {
                         Text("language").font(.headline)
-                        Picker("language", selection: $language) {
-                            Text("system").tag("auto")
-                            Text(verbatim: "English").tag("en")
-                            Text(verbatim: "한국어").tag("ko")
-                        }.pickerStyle(.segmented)
+                        SegmentedChoice(title: Text("language"), selection: $language, options: [
+                            ("auto", Text("system")),
+                            ("en", Text(verbatim: "English")),
+                            ("ko", Text(verbatim: "한국어"))
+                        ])
                     }
                     speechSettings
                     audioSettings
@@ -724,7 +767,7 @@ struct VoicePreview: View {
                         LabeledContent {
                             Image(systemName: "chevron.right")
                                 .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.secondaryText)
                         } label: {
                             Text(verbatim: "Mobile Desk VPN")
                         }
@@ -740,7 +783,7 @@ struct VoicePreview: View {
                         LabeledContent("enrollmentTitle") {
                             Image(systemName: "chevron.right")
                                 .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.secondaryText)
                         }
                         .padding(16)
                         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
@@ -750,7 +793,7 @@ struct VoicePreview: View {
                     .accessibilityIdentifier("settingsEnrollmentLink")
                     Text(verbatim: AppBuildIdentity.current().settingsFooter(locale: locale))
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .monospacedDigit()
                         .frame(maxWidth: .infinity, alignment: .center)
                         .accessibilityIdentifier("settingsBuildVersion")

@@ -19,7 +19,7 @@ struct ControlEnrollmentView: View {
                 content
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("done") { dismiss() }
+                            Button("done") { dismiss() }.tint(.primary)
                         }
                     }
             }
@@ -79,7 +79,7 @@ struct ControlEnrollmentView: View {
                     Label("enrollmentCancel", systemImage: "xmark.circle")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(TintedButtonStyle())
             } else {
                 Button {
                     controller.startEnrollment()
@@ -88,6 +88,7 @@ struct ControlEnrollmentView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(.accentFill)
                 .disabled(controller.busy)
                 .accessibilityIdentifier("controlEnrollmentStart")
             }
@@ -98,7 +99,7 @@ struct ControlEnrollmentView: View {
                 Label("enrollmentRefresh", systemImage: "arrow.clockwise")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(TintedButtonStyle())
             .disabled(controller.busy)
         }
         .controlSize(.large)
@@ -109,15 +110,15 @@ struct ControlEnrollmentView: View {
     @ViewBuilder private var badge: some View {
         switch controller.state {
         case .idle(true), .completed:
-            badge("enrollmentEnrolled", symbol: "checkmark.circle.fill", color: .green)
+            badge("enrollmentEnrolled", symbol: "checkmark.circle.fill", color: .successText)
         case .idle(false):
-            badge("enrollmentMissing", symbol: "circle.dashed", color: .secondary)
+            badge("enrollmentMissing", symbol: "circle.dashed", color: .secondaryText)
         case .preparing:
-            badge("enrollmentPreparing", symbol: "hourglass", color: .accentColor)
+            badge("enrollmentPreparing", symbol: "hourglass", color: .accentText)
         case .awaitingSettings:
-            badge("enrollmentWaiting", symbol: "clock.fill", color: .accentColor)
+            badge("enrollmentWaiting", symbol: "clock.fill", color: .accentText)
         case .failed(let issue):
-            badge(issue.message, symbol: "exclamationmark.circle.fill", color: .red)
+            badge(issue.message, symbol: "exclamationmark.circle.fill", color: .dangerText)
         }
     }
 
@@ -133,15 +134,15 @@ struct ControlEnrollmentView: View {
     private var ddiServer: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("ddiServerTitle").font(.headline).accessibilityAddTraits(.isHeader)
-            Text("ddiServerHelp").font(.footnote).foregroundStyle(.secondary)
+            Text("ddiServerHelp").font(.footnote).foregroundStyle(.secondaryText)
             Text(ddiStatus.titleKey)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(ddiStatus.isFailure ? Color.red : Color.secondary)
+                .foregroundStyle(ddiStatus.isFailure ? Color.dangerText : Color.secondaryText)
                 .accessibilityIdentifier("ddiCacheStatus")
             if let guidance = ddiStatus.guidanceKey {
                 Text(guidance)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondaryText)
                     .accessibilityIdentifier("ddiCacheGuidance")
             }
             TextField("ddiServerPlaceholder", text: $ddiManifestURL)
@@ -158,20 +159,20 @@ struct ControlEnrollmentView: View {
                 }
                 .accessibilityIdentifier("ddiManifestURLField")
             if let ddiErrorKey {
-                Text(ddiErrorKey).font(.footnote).foregroundStyle(.red)
+                Text(ddiErrorKey).font(.footnote).foregroundStyle(.dangerText)
             }
             Button(action: saveDDIManifestURL) {
                 Label("profileSave", systemImage: "checkmark.circle")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(TouchTargetButtonStyle(.bordered))
+            .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
             .accessibilityIdentifier("ddiManifestURLSave")
             if ddiStatus.canClearCache {
                 Button(role: .destructive, action: clearDDICache) {
                     Label("ddiCacheClear", systemImage: "trash")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(TouchTargetButtonStyle(.bordered))
+                .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
                 .accessibilityIdentifier("ddiCacheClear")
             }
         }
@@ -244,9 +245,9 @@ struct ControlEnrollmentView: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(verbatim: String(number))
                 .font(.subheadline.bold())
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Color.accentText)
                 .frame(minWidth: 26, minHeight: 26)
-                .background(Color.accentColor.opacity(0.1), in: Circle())
+                .background(Color.accentText.opacity(0.1), in: Circle())
             Text(text).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
@@ -255,7 +256,7 @@ struct ControlEnrollmentView: View {
     private var cleanup: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("enrollmentCleanupTitle").font(.headline).accessibilityAddTraits(.isHeader)
-            Text("enrollmentCleanupReason").foregroundStyle(.secondary)
+            Text("enrollmentCleanupReason").foregroundStyle(.secondaryText)
             Text("enrollmentCleanupSteps")
             Divider()
             Button(role: .destructive, action: deleteEnrollment) {

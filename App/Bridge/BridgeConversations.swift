@@ -107,7 +107,9 @@ extension BridgeClient {
     }
 
     static func message(_ message: BridgeMessage, contains query: String) -> Bool {
-        ([message.text, message.model ?? ""] + message.attachments.map(\.filename)).contains { text($0, contains: query) }
+        var fields = [message.text, message.model ?? ""] + message.attachments.map(\.filename)
+        if case .routine(let name?) = message.origin { fields.append(name) }
+        return fields.contains { text($0, contains: query) }
     }
 
     func cachedSnapshot() async -> BridgeCacheSnapshot {

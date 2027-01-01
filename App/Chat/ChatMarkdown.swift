@@ -35,7 +35,7 @@ struct MarkdownMessageText: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(verbatim: "•")
                             .font(font)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                         inlineMarkdown(text)
                             .font(font)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -44,7 +44,7 @@ struct MarkdownMessageText: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(verbatim: marker)
                             .font(font.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                         inlineMarkdown(text)
                             .font(font)
                             .frame(maxWidth: .infinity, alignment: .leading)

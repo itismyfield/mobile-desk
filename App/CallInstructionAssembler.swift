@@ -86,10 +86,10 @@ enum CallInstructionAssembler {
 
     static func assemble(
         baseRules: String, ownerPrompt: String, enabledSkills: [Skill], memoryNotes: [MemoryNote],
-        computerVideoSize: (width: Int, height: Int)? = nil, route: CallRoute = .skydive
+        computerVideoSize: (width: Int, height: Int)? = nil, route: CallRoute = .skydive, agents: Bool = false
     ) throws -> CallInstructionPacket {
         let screenRules = computerVideoSize.map(mobileRules) ?? "지금은 화면을 볼 수 없다."
-        let actionRules = route == .agentDesk ? nil : CallAction.instructions(for: route)
+        let actionRules = route == .agentDesk ? nil : CallAction.instructions(for: route, agents: agents)
         let context = Context(
             baseRules: [baseRules, screenRules, actionRules].compactMap(\.self).joined(separator: "\n"),
             ownerPrompt: ownerPrompt,

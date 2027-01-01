@@ -252,13 +252,14 @@ pub async fn project_catchup(
     let today = kst_date_string(now);
     let yesterday = kst_date_string(now - SECONDS_PER_DAY);
 
-    let (open_res, selecting_res, closed_res, runs_yesterday_res, runs_today_res, owner_cookie) = tokio::join!(
-        adk.fetch_decision_inbox_all_for_status("open"),
-        adk.fetch_decision_inbox_all_for_status("selecting"),
-        adk.fetch_decision_inbox_page("closed", 50, None),
+    let owner_session = adk.owner_session().await;
+    let owner = owner_session.as_ref().ok().and_then(Option::as_deref);
+    let (open_res, selecting_res, closed_res, runs_yesterday_res, runs_today_res) = tokio::join!(
+        adk.fetch_decision_inbox_all_for_status("open", owner),
+        adk.fetch_decision_inbox_all_for_status("selecting", owner),
+        adk.fetch_decision_inbox_page("closed", 50, None, owner),
         adk.fetch_routine_archive(&yesterday, &today, &yesterday, ROUTINE_ARCHIVE_MAX_LIMIT),
         adk.fetch_routine_archive(&yesterday, &today, &today, ROUTINE_ARCHIVE_MAX_LIMIT),
-        adk.read_owner_session_cookie()
     );
 
     let mut partial_errors = Vec::new();
@@ -275,6 +276,9 @@ pub async fn project_catchup(
             reason: failure.1.to_owned(),
         });
     };
+    if let Err(failure) = owner_session {
+        record_failure("owner_session", failure, false);
+    }
     let mut any_primary_succeeded = false;
 
     let mut raw_decisions = Vec::new();
@@ -496,7 +500,7 @@ pub async fn project_catchup(
 
     Ok(CatchUpResponse {
         items,
-        owner_session_ready: owner_cookie.is_some(),
+        owner_session_ready: owner.is_some(),
         partial_errors,
     })
 }
@@ -601,7 +605,7 @@ pub fn project_agent_messages(raw: &Value, agent_id: &str) -> Value {
             {
                 let (user_text, user_attachments) = parse_user_attachments(raw_user, &turn_id);
                 if !user_text.is_empty() || !user_attachments.is_empty() {
-                    messages.push(json!({
+                    let mut message = json!({
                         "id": format!("{turn_id}:user"),
                         "turn_id": turn_id,
                         "role": "user",
@@ -610,7 +614,12 @@ pub fn project_agent_messages(raw: &Value, agent_id: &str) -> Value {
                         "channel_id": channel_id,
                         "model": Value::Null,
                         "attachments": user_attachments,
-                    }));
+                    });
+                    if let Some(kind) = non_empty_str(entry.get("origin")) {
+                        let name = non_empty_str(entry.get("routine_name"));
+                        message["origin"] = json!({ "kind": kind, "name": name });
+                    }
+                    messages.push(message);
                 }
             }
             if let Some(assistant_text) = non_empty_str(entry.get("assistant_message")) {
@@ -765,5 +774,36 @@ mod tests {
         let msgs = projected["messages"].as_array().unwrap();
         assert_eq!(msgs[0]["text"], "[첨부 파일]\n그냥 일반 텍스트입니다.");
         assert_eq!(msgs[0]["attachments"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn project_agent_messages_says_what_started_the_turn() {
+        let turn = |extra: Value| {
+            let mut entry = json!({
+                "turn_id": "turn-1",
+                "created_at": "2027-01-01T00:00:00Z",
+                "user_message": "점검해 줘",
+                "assistant_message": "점검했습니다.",
+            });
+            entry
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let projected = project_agent_messages(&json!({ "transcripts": [entry] }), "alpha");
+            assert!(projected["messages"][1].get("origin").is_none());
+            projected["messages"][0].get("origin").cloned()
+        };
+        assert_eq!(
+            turn(json!({"origin": "routine", "routine_name": "아침 점검"})),
+            Some(json!({"kind": "routine", "name": "아침 점검"}))
+        );
+        for origin in ["routine", "agent", "decision", "human", "later"] {
+            assert_eq!(
+                turn(json!({ "origin": origin })),
+                Some(json!({"kind": origin, "name": null}))
+            );
+        }
+        assert_eq!(turn(json!({ "origin": null })), None);
+        assert_eq!(turn(json!({})), None);
     }
 }

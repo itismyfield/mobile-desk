@@ -38,6 +38,8 @@ Every build needs iOS 27 or iPadOS 27 or later.
 
 **Control during calls:** A screen-sharing call controls the device through the connection that Mobile Desk VPN already keeps open. If that fails before any command is sent, the same call switches to a direct connection. In a call with a Mac agent, the agent controls only the device you called from. With more than one paired device, turn on Mobile Desk VPN on that device and [allow your Mac once on each device](Docs/CellularControl.md#기기가-둘-이상일-때). Update the app, the bridge and `control-ctl` on your Mac together.
 
+**Agents during calls:** In any call, ask which decisions are waiting, answer one, send a message to an agent, hear its last answer, or stop it. ChatGPT calls offer this only on a device paired with your Mac. The decisions and answers you ask about are then sent to ChatGPT.
+
 **Goals without a call:** While your Mac controls the device outside a call, the Lock Screen and Dynamic Island show what it is doing, even when the app is closed. Set this up in the [device build guide](Docs/DeviceBuild.md); it needs an Apple push key. Without the key, or when iOS does not show the Live Activity within 10 seconds, the goal appears as a silent notification. In our test, iOS allowed 10 new Live Activities by push per hour. Changing the goal does not use up that limit.
 
 If your Mac stops controlling the device without clearing the goal, the goal stays for about 10 minutes and then disappears. During that time your Mac does not connect to the device to check it. If iOS never shows a goal, your Mac stops checking after 3 minutes. If iOS shows it more than 2 minutes late, the app removes it.
@@ -79,7 +81,7 @@ mobile-call-bridge --adk-config "${ADK_CONFIG:?}" --adk-url http://127.0.0.1:879
   --public-origin "https://${BRIDGE_HOST:?}:8446"
 ```
 
-Keep the server running. In a second terminal at the repository root, use a TLS front end such as Tailscale Serve for the device listener only. Keep port 18447 on loopback. If the upstream requires a token, supply it to the server through `MOBILE_CALL_BRIDGE_ADK_TOKEN`. For owner actions, complete the AgentDesk approval prompted by login.
+Keep the server running. In a second terminal at the repository root, use a TLS front end such as Tailscale Serve for the device listener only. Keep port 18447 on loopback. If the upstream requires a token, supply it to the server through `MOBILE_CALL_BRIDGE_ADK_TOKEN`. For owner actions, complete the AgentDesk approval prompted by login. Until you log in, or after the login expires, Catch-Up hides decisions that AgentDesk sent you only by direct message and says so. Notifications, widgets and the Lock Screen show only the title of these decisions.
 
 ```sh
 tailscale serve --bg --https=8446 http://127.0.0.1:8447
@@ -150,6 +152,8 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 
 **통화 중 조작:** 화면을 공유하는 통화는 Mobile Desk VPN이 이미 열어 둔 연결로 기기를 조작합니다. 명령을 보내기 전에 이 연결이 실패하면 같은 통화에서 직접 연결로 바꿉니다. Mac 에이전트와 통화하면 에이전트는 통화를 건 기기만 조작합니다. 연결한 기기가 둘 이상이면 통화할 기기에서 Mobile Desk VPN을 켜고, [기기마다 한 번씩 Mac 조작을 허용하세요](Docs/CellularControl.md#기기가-둘-이상일-때). 앱과 Mac의 브리지, `control-ctl`은 함께 업데이트하세요.
 
+**통화 중 에이전트:** 어떤 통화에서든 기다리는 결정을 듣고 답하거나, 에이전트에게 말을 보내고, 마지막 답을 듣고, 하던 답변을 멈출 수 있습니다. ChatGPT 통화에서는 기기가 Mac과 연결돼 있을 때만 쓸 수 있고, 물어본 결정과 답의 내용이 ChatGPT로 전송됩니다.
+
 **통화 없이 목표 보기:** 통화하지 않을 때 Mac이 기기를 조작하면, 지금 무엇을 하는지 잠금 화면과 다이나믹 아일랜드에 표시합니다. 앱이 꺼져 있어도 됩니다. Apple 푸시 키가 필요하며 설정 방법은 [기기용 빌드 안내](Docs/DeviceBuild.md)에 있습니다. 키가 없거나 iOS가 10초 안에 실시간 현황을 띄우지 않으면 소리 없는 알림으로 보여 줍니다. 저희 시험에서 iOS는 푸시로 새로 띄우는 것을 한 시간에 10번까지 허용했습니다. 떠 있는 목표를 바꾸는 것은 이 횟수에 들어가지 않습니다.
 
 Mac이 목표를 지우지 않고 조작을 멈추면 목표는 약 10분 동안 남아 있다가 사라집니다. 그동안 Mac은 목표를 확인하려고 기기에 연결하지 않습니다. iOS가 목표를 띄우지 않으면 Mac은 3분 뒤 확인을 멈춥니다. 2분 넘게 늦게 뜬 목표는 앱이 지웁니다.
@@ -191,7 +195,7 @@ mobile-call-bridge --adk-config "${ADK_CONFIG:?}" --adk-url http://127.0.0.1:879
   --public-origin "https://${BRIDGE_HOST:?}:8446"
 ```
 
-서버를 켜 둔 채 새 터미널을 열고 저장소 최상위 폴더에서 기기용 포트에만 TLS를 설정합니다. 아래 예시는 Tailscale Serve를 씁니다. 소유자용 포트 18447은 Mac 안에서만 접속할 수 있게 두세요. AgentDesk가 토큰을 요구하면 서버를 시작할 때 환경 변수 `MOBILE_CALL_BRIDGE_ADK_TOKEN`으로 전달합니다. 소유자 권한이 필요한 작업은 로그인 명령을 실행한 뒤 AgentDesk 안내에 따라 승인하세요.
+서버를 켜 둔 채 새 터미널을 열고 저장소 최상위 폴더에서 기기용 포트에만 TLS를 설정합니다. 아래 예시는 Tailscale Serve를 씁니다. 소유자용 포트 18447은 Mac 안에서만 접속할 수 있게 두세요. AgentDesk가 토큰을 요구하면 서버를 시작할 때 환경 변수 `MOBILE_CALL_BRIDGE_ADK_TOKEN`으로 전달합니다. 소유자 권한이 필요한 작업은 로그인 명령을 실행한 뒤 AgentDesk 안내에 따라 승인하세요. 로그인하지 않았거나 로그인이 만료되면 AgentDesk가 DM으로만 보낸 결정은 앱에 나오지 않고, 숨겨져 있다는 안내가 나옵니다. 알림, 위젯, 잠금 화면에는 이런 결정의 제목만 표시합니다.
 
 ```sh
 tailscale serve --bg --https=8446 http://127.0.0.1:8447
