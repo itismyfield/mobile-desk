@@ -936,14 +936,14 @@ private enum ChatModelCheck {
         }
 
         await f.server.setStatus(500, for: "GET messages alpha")
-        let failedOlder = try await f.results { f.model.loadOlderMessages { _ in } }
+        let failedOlder = try await f.results { f.model.loadOlderMessages() }
         try expect(failedOlder == ["sendFailed"], "older messages that do not load report one failure")
         let automatic = try await f.results { f.model.refreshAll(force: false) }
         try expect(automatic.isEmpty, "an automatic refresh that fails reports nothing")
         await f.server.setStatus(nil, for: "GET messages alpha")
         let recovered = try await f.results { f.model.refreshAll(force: false) }
         try expect(recovered.isEmpty, "an automatic refresh that works reports nothing")
-        let older = try await f.results { f.model.loadOlderMessages { _ in } }
+        let older = try await f.results { f.model.loadOlderMessages() }
         try expect(older == ["sent"], "older messages report one success")
     }
 
