@@ -15,7 +15,7 @@ DEVICE_CHECK_BUILDS = (((), ""), (("-D", "MOBILE_DESK_DEVICE_CHECK"), "-device")
 BRIDGE_SOURCES = tuple(sorted(str(path.relative_to(ROOT)) for path in (ROOT / "App/Bridge").glob("*.swift")))
 CARD_SOURCES = ("App/AgentCardSurface.swift", "App/CardInbox.swift", "App/CrateDeviceIdentity.swift")
 PEER_SOURCES = (
-    "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
+    "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift",
     "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
     "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift",
     "App/CallCoordinator.swift", "App/ControlExecutor.swift",
@@ -258,8 +258,6 @@ def localization_check():
 
     strict_line_allowlist = {
         "App/CallMemoryCoordinator.swift": (
-            "recallResultPrefix =",
-            "recallEmptyResult =",
             "lateMemoryPrefix =",
             'let label = topic.isEmpty ? "기억" : topic',
         ),
@@ -276,6 +274,7 @@ def localization_check():
         "App/CallContextLoader.swift",
         "App/CallDiagnosticsSupport.swift",
         "App/CallFeedbackCoordinator.swift",
+        "App/CallAction.swift",
         "App/CallInstructionAssembler.swift",
         "App/CallProfileView.swift",
         "App/CallRuntime.swift",
@@ -377,7 +376,7 @@ def call_runtime_check():
     runtime_sources = (
         "App/ScreenControlAuth.swift", "App/ScreenControlClient.swift", "App/ScreenControlLoop.swift",
         "App/CallProfile.swift", "App/SkillDocument.swift",
-        "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
+        "App/CallSessionCore.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
         "App/SkydiveHistory.swift", "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift",
         "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift", "App/ControlExecutor.swift",
         "App/DeviceControlRoute.swift", "App/SkydiveAuth.swift",
@@ -418,7 +417,7 @@ def call_runtime_check():
           "-o", "build/call-idle-monitor-check")
     check("build/call-idle-monitor-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
+          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift",
           "App/Bridge/ByteStream.swift", "App/ScreenControlAuth.swift", "App/CallReconnectController.swift",
@@ -463,7 +462,7 @@ def swift_check(debug=False):
     flags = ("-D", "DEBUG") if debug else ()
     check("swiftc", "-swift-version", "6", *flags,
           "App/CallProfile.swift", "App/SkillDocument.swift", "App/MementoClient.swift",
-          "App/CallContextLoader.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
+          "App/CallContextLoader.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift",
           "App/CallSessionCore.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
           "App/SkydiveHistory.swift", "App/SkydiveAccount.swift", "App/SkydiveAuth.swift",
           "Tools/CallProfileCheck.swift", "Tools/MementoCheck.swift",
@@ -536,7 +535,7 @@ def portable_swift_checks():
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CALL_PROFILE_CHECK", "App/CallProfile.swift", "App/SkillDocument.swift", "Tools/CallProfileCheck.swift",
           "App/MementoClient.swift", "App/CallContextLoader.swift",
-          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "Tools/CallSessionCheck.swift",
+          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "Tools/CallSessionCheck.swift",
           "-o", "build/call-session-check")
     check("build/call-session-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
@@ -552,33 +551,33 @@ def portable_swift_checks():
           "-o", "build/control-live-activity-debug-check")
     check("build/control-live-activity-debug-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift", "App/CallTransport.swift",
+          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift", "App/CallTransport.swift",
           "App/ControlConsentGuard.swift", "App/SkydiveHistory.swift", "App/ScreenShareCapture.swift",
           "App/SkydiveChannelCodec.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift", "Tools/SkydiveCommandAdapterCheck.swift",
           "-o", "build/skydive-command-adapter-check")
     check("build/skydive-command-adapter-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SKYDIVE_TRANSPORT_CHECK",
-          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
+          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
           "App/SkydiveHistory.swift", "App/CallAudioPolicy.swift", "Tools/SkydiveTransportCheck.swift",
           "-o", "build/skydive-transport-check")
     check("build/skydive-transport-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SKYDIVE_ACCOUNT_CHECK",
-          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
+          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
           "App/SkydiveHistory.swift", "App/SkydiveAccount.swift", "Tools/SkydiveAccountCheck.swift",
           "-o", "build/skydive-account-check")
     check("build/skydive-account-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CALL_COORDINATOR_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift",
           "Tools/CallCoordinatorCheck.swift", "-o", "build/call-coordinator-check")
     check("build/call-coordinator-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CONTROL_EXECUTOR_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift",
           "App/ControlExecutor.swift", "Tools/ControlExecutorCheck.swift",
@@ -586,7 +585,7 @@ def portable_swift_checks():
     check("build/control-executor-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SKYDIVE_AUTH_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift",
           "App/CallCoordinator.swift", "App/ControlExecutor.swift", "App/SkydiveAuth.swift",
@@ -595,7 +594,7 @@ def portable_swift_checks():
     check("build/skydive-auth-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CONTROL_ROUTE_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift",
           "App/ControlExecutor.swift", "App/DeviceControlRoute.swift",
@@ -624,7 +623,7 @@ def portable_swift_checks():
     check("build/widget-share-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SKYDIVE_LIVE_BRIDGE_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift",
           "App/CallCoordinator.swift", "App/ControlExecutor.swift",
@@ -635,7 +634,7 @@ def portable_swift_checks():
     check("build/skydive-live-bridge-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "TUNNEL_PROTOCOL_CHECK",
-          "App/CallTransport.swift", "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift",
+          "App/CallTransport.swift", "App/CallSessionCore.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift",
           "App/SkydiveHistory.swift", "App/DeviceControlRoute.swift", "App/TunnelProtocol.swift",
           "App/TunnelIPC.swift", "Tools/TunnelProtocolCheck.swift",
           "-o", "build/tunnel-protocol-check")
@@ -643,7 +642,7 @@ def portable_swift_checks():
     if Path("Route/Extension").is_dir() or sys.platform != "linux":
         check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
               "-D", "TUNNEL_PROTOCOL_CHECK", "-D", "TUNNEL_EXTENSION_CHECK",
-              "App/CallTransport.swift", "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift",
+              "App/CallTransport.swift", "App/CallSessionCore.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift",
               "App/SkydiveHistory.swift", "App/DeviceControlRoute.swift", "App/TunnelProtocol.swift",
               "App/TunnelIPC.swift", "Route/Extension/LocalPacketReflector.swift", "Route/Extension/Reflect.swift",
               "Route/Extension/NetworkPlan.swift", "Route/Extension/TunnelMemory.swift",
@@ -654,7 +653,7 @@ def portable_swift_checks():
         print("Tunnel extension check requires Route/Extension sources.")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CONTROL_SOCKET_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift",
           "App/ControlExecutor.swift", "App/LocalControlSocket.swift", "App/PinnedControlDriver.swift",
@@ -675,7 +674,7 @@ def portable_swift_checks():
     call_runtime_check()
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CONTROL_ENGINE_BRIDGE_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift",
+          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift",
           "App/ControlExecutor.swift", "App/DeviceControlRoute.swift", "App/LocalControlSocket.swift",
@@ -692,7 +691,7 @@ def portable_swift_checks():
           "-o", "build/device-image-cache-check")
     check("build/device-image-cache-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors", "-D", "CATCHUP_CARD_CHECK",
-          "App/AppStrings.swift", *BRIDGE_SOURCES, "App/CatchUpCard.swift", "App/CatchUpSampleData.swift", "App/CatchUpStore.swift", "App/AppHaptics.swift", "App/AppMotion.swift", "Tools/CatchUpCardCheck.swift",
+          "App/AppStrings.swift", "App/TunnelProtocol.swift", *BRIDGE_SOURCES, "App/CatchUpCard.swift", "App/CatchUpSampleData.swift", "App/CatchUpStore.swift", "App/AppHaptics.swift", "App/AppMotion.swift", "Tools/CatchUpCardCheck.swift",
           "-o", "build/catchup-card-check")
     check("build/catchup-card-check")
 
@@ -717,7 +716,7 @@ def main():
     if sys.platform == "darwin":
         check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
               "App/ControlConsentGuard.swift", "App/DictationEvent.swift", *BRIDGE_SOURCES,
-              "App/BridgeCallSession.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
+              "App/BridgeCallSession.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift",
               "App/CallTransport.swift", "App/SkydiveHistory.swift", "App/ScreenShareCapture.swift",
               "App/SkydiveChannelCodec.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift",
               "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift", "App/ScreenControlAuth.swift",

@@ -152,12 +152,10 @@ extension CallRuntime {
         taskAnnouncementRetryTask = nil
         let spoken = CallTaskStatusController.spokenAnnouncement(for: next, defaults: defaults)
         inkText = spoken
-        spokenInkText = spoken
         isTaskAnnouncementSpeaking = true
-        onBridgeSpeak?(spoken)
-        #if os(iOS)
-        inkSpeaker.speak(spoken)
-        #else
+        speakBridgeText(spoken, replace: false)
+        activeBridgeCall?.isAnnouncingTask = true
+        #if !os(iOS)
         completeCurrentTaskAnnouncement()
         #endif
     }
@@ -301,11 +299,7 @@ extension CallRuntime {
         syncLiveActivityOnPublish()
         if speak {
             inkText = spoken
-            spokenInkText = spoken
-            onBridgeSpeak?(spoken)
-            #if os(iOS)
-            inkSpeaker.speak(spoken)
-            #endif
+            speakBridgeText(spoken, replace: false)
         }
     }
 

@@ -21,12 +21,18 @@ private extension ScreenControlCommand {
     var summary: String {
         switch self {
         case .act(let step): step.screenControlSummary
+        case .action(let request): request.action.name
         case .goal: "goal"
         case .ask: "ask"
         case .answer: "answer"
         case .fail: "fail"
         case .malformed: "malformed"
         }
+    }
+
+    var waitsForResult: Bool {
+        if case .action(let request) = self { return request.action.waits }
+        return false
     }
 }
 
@@ -41,6 +47,7 @@ actor ScreenControlCallLoop {
         let dispatch: @Sendable (ControlStep) async throws -> Bool
         let speak: @Sendable (String) async -> Void
         let goal: @Sendable (String) async -> Void
+        let act: @Sendable (CallActionRequest) async -> CallActionResult
         let hardStop: @Sendable () -> Void
         let teardown: @Sendable () -> Void
         let onTurn: (@Sendable (ScreenControlStepLog) async -> Void)?
@@ -54,6 +61,7 @@ actor ScreenControlCallLoop {
             dispatch: @escaping @Sendable (ControlStep) async throws -> Bool,
             speak: @escaping @Sendable (String) async -> Void,
             goal: @escaping @Sendable (String) async -> Void,
+            act: @escaping @Sendable (CallActionRequest) async -> CallActionResult,
             hardStop: @escaping @Sendable () -> Void,
             teardown: @escaping @Sendable () -> Void,
             onTurn: (@Sendable (ScreenControlStepLog) async -> Void)? = nil,
@@ -66,6 +74,7 @@ actor ScreenControlCallLoop {
             self.dispatch = dispatch
             self.speak = speak
             self.goal = goal
+            self.act = act
             self.hardStop = hardStop
             self.teardown = teardown
             self.onTurn = onTurn
@@ -88,6 +97,7 @@ actor ScreenControlCallLoop {
     struct Context: Sendable {
         var dialogue: [ScreenControlExchange] = []
         var completed: [ControlStep] = []
+        var actions: [ScreenControlActionRecord] = []
         var failure: String?
     }
 
@@ -96,6 +106,7 @@ actor ScreenControlCallLoop {
         let prompt: String
         let prior: Context
         var completed: [ControlStep]
+        var actions: [ScreenControlActionRecord]
         var dispatching: ControlStep?
 
         init(id: UUID, prompt: String, prior: Context) {
@@ -103,15 +114,16 @@ actor ScreenControlCallLoop {
             self.prompt = prompt
             self.prior = prior
             completed = prior.completed
+            actions = prior.actions
         }
 
         var interrupted: Context {
-            .init(dialogue: prior.dialogue + [.init(request: prompt, question: nil)], completed: completed,
+            .init(dialogue: prior.dialogue + [.init(request: prompt, question: nil)], completed: completed, actions: actions,
                   failure: dispatching.map { "\($0.screenControlSummary) may have partly run." })
         }
 
         var failed: Context {
-            completed.count > prior.completed.count || dispatching != nil ? interrupted : prior
+            completed.count > prior.completed.count || actions.count > prior.actions.count || dispatching != nil ? interrupted : prior
         }
     }
 
@@ -202,9 +214,14 @@ actor ScreenControlCallLoop {
         commands[(index + 1)...].contains { next in
             switch next {
             case .act, .ask, .fail: return true
+            case .action(let request): return request.action.waits
             case .goal, .answer, .malformed: return false
             }
         }
+    }
+
+    private static func hasAwaitedAction(in turn: Turn) -> Bool {
+        turn.commands[(turn.next + 1)...].contains(where: \.waitsForResult)
     }
 
     private static func normalized(_ commands: [ScreenControlCommand]) -> [ScreenControlCommand] {
@@ -212,6 +229,7 @@ actor ScreenControlCallLoop {
         for (index, command) in commands.enumerated() {
             switch command {
             case .goal: continue
+            case .action(let request) where !request.action.waits: continue
             case .answer:
                 if hasRemainingWork(in: commands, after: index) {
                     continue
@@ -220,7 +238,7 @@ actor ScreenControlCallLoop {
             case .act(.openApp(let name, let bundleID)):
                 let app = name.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
                 return result + [.act(.openApp(name: app, bundleID: bundleID))]
-            case .act(.openSetting), .act(.openURL), .malformed, .ask, .fail:
+            case .act(.openSetting), .act(.openURL), .malformed, .ask, .fail, .action:
                 return result + [command]
             case .act: result.append(command)
             }
@@ -236,6 +254,7 @@ actor ScreenControlCallLoop {
 
     private func run(_ prompt: String, after prior: Context, id: UUID) async throws {
         var completed = prior.completed
+        var actions = prior.actions
         var failure = prior.failure
         var lastDigest: SHA256.Digest?
         var lastCommands = [ScreenControlCommand]()
@@ -258,7 +277,8 @@ actor ScreenControlCallLoop {
             let outcome: Outcome
             do {
                 outcome = try await respond(to: .init(instructions: instructions, prompt: prompt, frame: frame,
-                                                      completed: completed, dialogue: prior.dialogue, failure: failure,
+                                                      completed: completed, actions: actions, dialogue: prior.dialogue,
+                                                      failure: failure,
                                                       lateMemories: lateMemories), in: &turn, id: id)
             } catch {
                 try Task.checkCancellation()
@@ -268,10 +288,11 @@ actor ScreenControlCallLoop {
             }
             completed = turn.completed
             failure = turn.failure
-            let actions = Self.normalized(turn.commands)
-            repeats = digest == lastDigest && actions == lastCommands ? repeats + 1 : 1
+            if let working, working.id == id { actions = working.actions }
+            let sent = Self.normalized(turn.commands)
+            repeats = digest == lastDigest && sent == lastCommands ? repeats + 1 : 1
             lastDigest = digest
-            lastCommands = actions
+            lastCommands = sent
             if case .stuck = outcome { await hooks.onTurn?(turn.log("repeat3")) }
             else { await hooks.onTurn?(turn.log()) }
             switch outcome {
@@ -281,10 +302,10 @@ actor ScreenControlCallLoop {
                 let notice = korean ? "더 진행되지 않아요. 어떻게 할까요?"
                     : "I'm not making progress. How should I proceed?"
                 await finished("stuck")
-                await ask(notice, about: prompt, after: prior, completed: completed)
+                await ask(notice, about: prompt, after: prior, completed: completed, actions: actions)
             case .ask(let text):
                 await finished("ask")
-                await ask(text, about: prompt, after: prior, completed: completed)
+                await ask(text, about: prompt, after: prior, completed: completed, actions: actions)
             case .answer(let text):
                 await finished("answer")
                 await hooks.speak(text)
@@ -361,17 +382,32 @@ actor ScreenControlCallLoop {
                 case .openApp, .openSetting, .openURL: return .next
                 default: break
                 }
+            case .action(let request):
+                guard request.action.waits else {
+                    _ = await hooks.act(request)
+                    break
+                }
+                let record = ScreenControlActionRecord(request)
+                if working?.id == id { working?.actions.append(record) }
+                let act = hooks.act
+                await Task { record.finish(await act(request)) }.value
+                try Task.checkCancellation()
+                return .next
             case .goal(let text): await hooks.goal(text)
             case .malformed(let reason):
                 turn.failure = reason
                 return .next
             case .ask(let text): return .ask(text)
+            case .answer where Self.hasAwaitedAction(in: turn), .fail where Self.hasAwaitedAction(in: turn): break
             case .answer(let text) where Self.hasRemainingWork(in: turn.commands, after: turn.next):
                 await hooks.speak(text)
             case .answer(let text), .fail(let text):
                 guard isFull else { return nil }
                 working = nil
-                for case .goal(let goal) in turn.commands[(turn.next + 1)...] { await hooks.goal(goal) }
+                for later in turn.commands[(turn.next + 1)...] {
+                    if case .goal(let goal) = later { await hooks.goal(goal) }
+                    if case .action(let request) = later { _ = await hooks.act(request) }
+                }
                 if case .fail = command { return .fail(text) }
                 return .answer(text)
             }
@@ -380,10 +416,11 @@ actor ScreenControlCallLoop {
         return unfinished
     }
 
-    private func ask(_ question: String, about prompt: String, after prior: Context, completed: [ControlStep]) async {
+    private func ask(_ question: String, about prompt: String, after prior: Context, completed: [ControlStep],
+                     actions: [ScreenControlActionRecord]) async {
         guard !Task.isCancelled else { return }
         working = nil
-        pending = Context(dialogue: prior.dialogue + [.init(request: prompt, question: question)], completed: completed)
+        pending = Context(dialogue: prior.dialogue + [.init(request: prompt, question: question)], completed: completed, actions: actions)
         await hooks.onAsk?(question)
         await hooks.speak(question)
     }

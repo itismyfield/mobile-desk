@@ -1,0 +1,20 @@
+{
+  "numbers": {"a": [12, 31], "b": [12, 31]},
+  "steps": [
+    {"clear_calculator": true},
+    {"open": "app"},
+    {"share": true},
+    {"see": "^화면 조작 가능$", "within": 40},
+    {"tap": "^설정$"},
+    {"tap": "^미리 듣기$"},
+    {"see": "^음성 재생 중"},
+    {"gone": "^음성 재생 중", "within": 30},
+    {"tap": "^통화$"},
+    {"see": "^화면 조작 가능$"},
+    {"say": "계산기 앱을 열어서 {a} 곱하기 {b} 계산해 줘. 결과는 화면에 그대로 둬."},
+    {"see": "^\\W*{a*b}\\W*$", "within": 90},
+    {"open": "calculator"},
+    {"see": "^\\W*{a*b}\\W*$"},
+    {"hang_up": true}
+  ]
+}

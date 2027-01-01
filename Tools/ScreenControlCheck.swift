@@ -109,7 +109,12 @@ private final class Recorder: Sendable {
     let log = Mutex<[String]>([])
     let frozen: Bool
     let failing: ControlStep?
-    init(failing: ControlStep? = nil, frozen: Bool = false) { self.failing = failing; self.frozen = frozen }
+    let result: CallActionResult
+    init(failing: ControlStep? = nil, frozen: Bool = false, result: CallActionResult = .init(succeeded: true, lines: ["ok"])) {
+        self.failing = failing
+        self.frozen = frozen
+        self.result = result
+    }
     var entries: [String] { log.withLock { $0 } }
     func add(_ entry: String) { log.withLock { $0.append(entry) } }
     var hooks: ScreenControlCallLoop.Hooks {
@@ -119,7 +124,10 @@ private final class Recorder: Sendable {
         }, look: { desk }, dispatch: { step in
             self.add(step.screenControlSummary)
             return step != self.failing
-        }, speak: { self.add("say " + $0) }, goal: { self.add("goal " + $0) },
+        }, speak: { self.add("say " + $0) }, goal: { self.add("goal " + $0) }, act: { request in
+            self.add(request.action.name + " " + request.action.fields.map { request[$0.name] }.joined(separator: "|"))
+            return self.result
+        },
               hardStop: { self.add("stop") }, teardown: { self.add("close") },
               onFail: { self.add("fail " + $0) })
     }
@@ -387,7 +395,7 @@ struct ScreenControlCheck {
         let hooks = ScreenControlCallLoop.Hooks(capture: { _ in frame }, look: { desk }, dispatch: { step in
             dispatched.withLock { $0.append(step) }
             return true
-        }, speak: { _ in }, goal: { _ in }, hardStop: {}, teardown: {})
+        }, speak: { _ in }, goal: { _ in }, act: { _ in .init(succeeded: true, lines: []) }, hardStop: {}, teardown: {})
         try await ScreenControlCallLoop(model: model, instructions: "", hooks: hooks).receive(.final("go"))
         check(dispatched.withLock { $0 } == [.tap(x: 0.5, y: 0.25)])
         check(await model.turns.last?.failure != nil)
@@ -422,7 +430,7 @@ struct ScreenControlCheck {
                 return try ControlExecutionResult.blocked(reason: .textUnconfirmed, report: .init(
                     executedSteps: 0, stoppedStepID: delivery.stepID, lastDelivery: delivery, effect: .unconfirmed, screenRevision: 0
                 )).deliveredToScreen()
-            }, speak: base.speak, goal: base.goal, hardStop: base.hardStop, teardown: base.teardown)
+            }, speak: base.speak, goal: base.goal, act: base.act, hardStop: base.hardStop, teardown: base.teardown)
             let retyping = ScriptedModel([[.act(tap), .act(typed), .act(.key(.init(rawValue: "return")))], [.answer("done")]])
             try await ScreenControlCallLoop(model: retyping, instructions: "", hooks: hooks).receive(.final("go"))
             check(lost.entries == ["frame", tap.screenControlSummary, "type", "frame", "say done"])
@@ -524,6 +532,123 @@ struct ScreenControlCheck {
         check(turns[3].dialogue.isEmpty && turns[3].completed.isEmpty && turns[4].dialogue.isEmpty)
     }
 
+    private static let save = CallActionRequest(name: "remember", markerValue: "선호|커피는 아메리카노")!
+    private static let quiet = CallActionRequest(name: "remember_auto", markerValue: "앱|지도 사용")!
+    private static let lookup = CallActionRequest(name: "recall", markerValue: "좋아하는 음식")!
+
+    static func actionCommands() {
+        func one(_ json: String) -> ScreenControlCommand? { ScreenControlCommand.parse("{\"commands\":[\(json)]}").first }
+        check(one(#"{"type":"remember","topic":"선호","content":"커피는 아메리카노"}"#) == .action(save))
+        check(one(#"{"type":"recall","query":" 좋아하는 음식 "}"#) == .action(lookup))
+        if case .action(let request) = one(#"{"type":"remember","content":"내용만"}"#) {
+            check(request["topic"].isEmpty && request["content"] == "내용만")
+        } else { check(false) }
+        for bad in [#"{"type":"remember","topic":"주제"}"#, #"{"type":"recall","query":" "}"#,
+                    #"{"type":"answer","text":"기억했어요 [[mobiledesk:remember:a|b]]"}"#,
+                    #"{"type":"ask","text":"[[mobiledesk:recall:a"}"#, #"{"type":"goal","text":"[[mobiledesk:goal:a]]"}"#,
+                    #"{"type":"type","text":"[[mobiledesk:remember:a|b]]","field":"message"}"#] {
+            if case .malformed = one(bad) { check(true) } else { check(false) }
+        }
+    }
+
+    static func actions() async throws {
+        for (command, entry, result) in [
+            (save, "remember 선호|커피는 아메리카노", CallActionResult(succeeded: true, lines: ["기억했습니다 · 선호"])),
+            (save, "remember 선호|커피는 아메리카노", CallActionResult(succeeded: false, lines: ["기억을 저장하지 못했습니다."])),
+            (lookup, "recall 좋아하는 음식", CallActionResult(succeeded: true, lines: ["- [음식] 김치찌개"]))
+        ] {
+            let recorder = Recorder(result: result)
+            let model = ScriptedModel([[.answer("기억했어요"), .action(command), .act(.home)], [.answer("결과대로 답")]])
+            try await ScreenControlCallLoop(model: model, instructions: "", hooks: recorder.hooks).receive(.final("부탁"))
+            check(recorder.entries == ["frame", entry, "frame", "say 결과대로 답"])
+            let message = await model.turns[1].message
+            check(message.contains("\"state\":\"\(result.succeeded ? "succeeded" : "failed")\"") && message.contains(result.text))
+        }
+
+        let failing = Recorder()
+        let given = ScriptedModel([[.fail("못 했어요"), .action(save)], [.answer("저장했어요")]])
+        try await ScreenControlCallLoop(model: given, instructions: "", hooks: failing.hooks).receive(.final("go"))
+        check(failing.entries == ["frame", "remember 선호|커피는 아메리카노", "frame", "say 저장했어요"])
+
+        for batch in [[.action(quiet), .act(.home), .answer("끝")], [.act(.home), .answer("끝"), .action(quiet)]] as [[ScreenControlCommand]] {
+            let recorder = Recorder()
+            let model = ScriptedModel([batch])
+            try await ScreenControlCallLoop(model: model, instructions: "", hooks: recorder.hooks).receive(.final("go"))
+            check(await model.turns.count == 1 && recorder.entries.last == "say 끝")
+            check(recorder.entries.filter { $0 == "remember_auto 앱|지도 사용" }.count == 1)
+        }
+
+        let asked = ScriptedModel([[.action(lookup)], [.ask("어느 쪽?")], [.answer("네")]])
+        let askLoop = ScreenControlCallLoop(model: asked, instructions: "", hooks: Recorder().hooks)
+        try await askLoop.receive(.final("저녁 골라 줘"))
+        try await askLoop.receive(.final("첫째"))
+        check(await asked.turns[2].message.contains("좋아하는 음식"))
+
+        let live = Live(), streamed = Recorder()
+        let streamLoop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: streamed.hooks)
+        let turn = Task { try await streamLoop.receive(.final("기억해 줘")) }
+        try await eventually { live.requests.count == 1 }
+        try live.delta(#"{"commands":[{"type":"answer","text":"기억했어요"}"#)
+        try await Task.sleep(for: .milliseconds(20))
+        try live.delta(#",{"type":"remember","topic":"선호","content":"커피"}"#)
+        try await eventually { live.requests.count == 2 }
+        check(!streamed.entries.contains("say 기억했어요"))
+        try live.complete(#"{"commands":[{"type":"answer","text":"저장했어요"}]}"#)
+        try await turn.value
+        check(streamed.entries.filter { $0.hasPrefix("say") } == ["say 저장했어요"])
+    }
+
+    static func wordsDuringAnAction() async throws {
+        func begin(_ batches: [[ScreenControlCommand]], _ recorder: Recorder) async
+            -> (ScreenControlCallLoop, ScriptedModel, Task<Void, any Error>, AsyncStream<Void>.Continuation) {
+            let entered = AsyncStream<Void>.makeStream(), gate = AsyncStream<Void>.makeStream()
+            let base = recorder.hooks
+            let hooks = ScreenControlCallLoop.Hooks(
+                capture: base.capture, look: base.look, dispatch: base.dispatch, speak: base.speak, goal: base.goal,
+                act: { request in
+                    entered.continuation.yield()
+                    for await _ in gate.stream { break }
+                    check(!Task.isCancelled)
+                    return await base.act(request)
+                }, hardStop: base.hardStop, teardown: base.teardown)
+            let model = ScriptedModel(batches)
+            let loop = ScreenControlCallLoop(model: model, instructions: "", hooks: hooks)
+            let task = Task { try await loop.receive(.final("기억해 줘")) }
+            for await _ in entered.stream { break }
+            return (loop, model, task, gate.continuation)
+        }
+
+        let replaced = Recorder(result: .init(succeeded: true, lines: ["기억했습니다 · 선호"]))
+        let (loop, model, first, gate) = await begin([[.action(save)], [.ask("무슨 날씨?")], [.answer("맑아요")]], replaced)
+        try await loop.receive(.final("날씨도 알려 줘"))
+        check(await model.turns[1].message.contains("\"state\":\"running\""))
+        gate.finish()
+        do { try await first.value; fatalError("not cancelled") } catch is CancellationError {}
+        try await loop.receive(.final("서울"))
+        let message = await model.turns[2].message
+        check(message.contains("\"state\":\"succeeded\"") && !message.contains("\"running\""))
+        check(replaced.entries.filter { $0.hasPrefix("remember") }.count == 1)
+        check(replaced.entries.filter { $0.hasPrefix("say") } == ["say 무슨 날씨?", "say 맑아요"])
+
+        let stopped = Recorder()
+        let (stopLoop, stopModel, work, release) = await begin([[.action(save)], [.answer("새 일")]], stopped)
+        try await stopLoop.receive(.final("그만해"))
+        release.finish()
+        do { try await work.value; fatalError("not cancelled") } catch is CancellationError {}
+        check(stopped.entries.filter { $0.hasPrefix("say") }.isEmpty && stopped.entries.contains { $0.hasPrefix("remember") })
+        try await stopLoop.receive(.final("새로"))
+        check(await stopModel.turns[1].message == "새로")
+
+        let dropped = Recorder()
+        let (closing, _, call, open) = await begin([[.action(lookup)]], dropped)
+        let context = await closing.close()
+        open.finish()
+        do { try await call.value; fatalError("not cancelled") } catch is CancellationError {}
+        let resumed = ScriptedModel([[.answer("이어서")]])
+        try await ScreenControlCallLoop(model: resumed, instructions: "", context: context, hooks: Recorder().hooks).receive(.final("계속"))
+        check(await resumed.turns[0].message.contains("\"state\":\"succeeded\""))
+    }
+
     static func speakingDuringWork() async throws {
         for text in ["그래", "응, 알겠어.", "네네", "오케이!", "계속 해 줘", "OK", "got it"] { check(CallAcknowledgement.matches(text)) }
         for text in ["", "아니", "그래 그거 말고", "좋아 보내", "파란 걸로", "멈춰", "no"] { check(!CallAcknowledgement.matches(text)) }
@@ -571,7 +696,7 @@ struct ScreenControlCheck {
             entered.continuation.yield()
             try await Task.sleep(for: .seconds(30))
             return true
-        }, speak: base.speak, goal: base.goal, hardStop: base.hardStop, teardown: base.teardown)
+        }, speak: base.speak, goal: base.goal, act: base.act, hardStop: base.hardStop, teardown: base.teardown)
         let partialModel = ScriptedModel([[.act(.home)], [.answer("done")]])
         let partialLoop = ScreenControlCallLoop(model: partialModel, instructions: "", hooks: hooks)
         let acting = Task { try await partialLoop.receive(.final("go")) }
@@ -613,7 +738,7 @@ struct ScreenControlCheck {
             for await _ in gate.stream { break }
             check(!Task.isCancelled)
             return try await base.dispatch(step)
-        }, speak: base.speak, goal: base.goal, hardStop: base.hardStop, teardown: base.teardown)
+        }, speak: base.speak, goal: base.goal, act: base.act, hardStop: base.hardStop, teardown: base.teardown)
         let loop = ScreenControlCallLoop(model: ScriptedModel([[.act(.home)], [.answer("done")]]), instructions: "", hooks: hooks)
         let turn = Task { try await loop.receive(.final("start")) }
         for await _ in entered.stream { break }
@@ -775,7 +900,7 @@ struct ScreenControlCheck {
             entered.continuation.yield()
             try await Task.sleep(for: .seconds(30))
             return true
-        }, speak: base.speak, goal: base.goal, hardStop: base.hardStop, teardown: base.teardown)
+        }, speak: base.speak, goal: base.goal, act: base.act, hardStop: base.hardStop, teardown: base.teardown)
         let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: hooks)
         let turn = Task { try await loop.receive(.final("go")) }
         try await eventually { live.requests.count == 1 }
@@ -820,7 +945,7 @@ struct ScreenControlCheck {
             let wait = Task { for await _ in gate.stream { break } }
             await wait.value
             return result
-        }, speak: base.speak, goal: base.goal, hardStop: base.hardStop, teardown: base.teardown)
+        }, speak: base.speak, goal: base.goal, act: base.act, hardStop: base.hardStop, teardown: base.teardown)
         let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: hooks)
         let turn = Task { try await loop.receive(.final("go")) }
         try await eventually { live.requests.count == 1 }
@@ -903,7 +1028,7 @@ struct ScreenControlCheck {
             let hooks = ScreenControlCallLoop.Hooks(capture: { action in
                 actions.withLock { $0.append(action) }
                 return try await base.capture(action)
-            }, look: { front(recorder.entries.count) }, dispatch: base.dispatch, speak: base.speak, goal: base.goal,
+            }, look: { front(recorder.entries.count) }, dispatch: base.dispatch, speak: base.speak, goal: base.goal, act: base.act,
                hardStop: base.hardStop, teardown: base.teardown, onAsk: { recorder.add("ask " + $0) }, onFail: base.onFail)
             let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: hooks)
             let turn = Task { try await loop.receive(.final("go")) }
@@ -941,7 +1066,7 @@ struct ScreenControlCheck {
         let hooks = ScreenControlCallLoop.Hooks(capture: { action in
             seen.withLock { $0.append(action) }
             return try await base.capture(action)
-        }, look: base.look, dispatch: base.dispatch, speak: base.speak, goal: base.goal,
+        }, look: base.look, dispatch: base.dispatch, speak: base.speak, goal: base.goal, act: base.act,
            hardStop: base.hardStop, teardown: base.teardown)
         try await ScreenControlCallLoop(model: model, instructions: "", hooks: hooks).receive(.final("go"))
         let actions = seen.withLock { $0 }
@@ -969,7 +1094,7 @@ struct ScreenControlCheck {
         let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, look: base.look, dispatch: { step in
             if step == .key(.escape) { try await Task.sleep(for: .milliseconds(400)) }
             return try await base.dispatch(step)
-        }, speak: base.speak, goal: base.goal, hardStop: base.hardStop, teardown: base.teardown,
+        }, speak: base.speak, goal: base.goal, act: base.act, hardStop: base.hardStop, teardown: base.teardown,
            onTurn: { log in logs.withLock { $0.append(log) } })
         let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: hooks)
         let turn = Task { try await loop.receive(.final("go")) }
@@ -1057,6 +1182,9 @@ struct ScreenControlCheck {
         try await answerOrderingAndFail()
         try await context()
         try await speakingDuringWork()
+        actionCommands()
+        try await actions()
+        try await wordsDuringAnAction()
         try await interruption()
         try await transport()
         try await arrival()
@@ -1127,6 +1255,7 @@ struct ScreenControlCheck {
             }
         }, speak: { text in events.withLock { $0.append(text) } },
            goal: { text in events.withLock { $0.append(text) } },
+           act: { _ in .init(succeeded: true, lines: []) },
            hardStop: { events.withLock { $0.append("stop") } },
            teardown: { events.withLock { $0.append("close") } })
         let loop = ScreenControlCallLoop(model: client, instructions: "", hooks: hooks)

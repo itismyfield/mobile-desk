@@ -38,25 +38,33 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
         return question != "거절?"
     }
 
-    func rememberMemory(topic: String, content: String) async -> String? {
+    func rememberMemory(topic: String, content: String, callID: Int?) async -> CallActionResult {
         if let rememberDelay {
             try? await Task.sleep(for: rememberDelay)
-            if Task.isCancelled { return "cancelled" }
+            if Task.isCancelled { return .init(succeeded: false, lines: []) }
         }
-        if let rememberError { return rememberError }
+        guard rememberError == nil, !CallInstructionAssembler.containsSensitiveData(topic + "\n" + content) else {
+            return .init(succeeded: false, lines: [rememberError ?? "sensitive"])
+        }
         remembered.append((topic, content))
-        return nil
+        return .init(succeeded: true, lines: [])
     }
 
-    func rememberMemoryAuto(topic: String, content: String) -> Bool {
-        guard rememberAutoAccepted else { return false }
+    func rememberMemoryAuto(topic: String, content: String, callID: Int?) -> CallActionResult {
+        guard rememberAutoAccepted, !CallInstructionAssembler.containsSensitiveData(topic + "\n" + content) else {
+            return .init(succeeded: false, lines: [])
+        }
         rememberedAuto.append((topic, content))
-        return true
+        return .init(succeeded: true, lines: [])
     }
 
-    func recallMemory(query: String) -> Bool {
-        guard recallAccepted else { return false }
-        recalledQueries.append(query)
+    func lookUpMemory(query: String, callID: Int?) async -> CallActionResult {
+        .init(succeeded: true, lines: [query])
+    }
+
+    func deliverResult(of request: CallActionRequest, label: String, callID: Int?) -> Bool {
+        guard recallAccepted, request.action.name == "recall", label == "기억 조회 결과" else { return false }
+        recalledQueries.append(request["query"])
         return true
     }
 
@@ -170,6 +178,25 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
             try check(rules.contains(word))
         }
         try check(!rules.contains("[삭제 1회]") && !rules.contains("computer.confirm") && !rules.contains("건너뛴다"))
+        try check(CallAction.instructions(for: .openRouter) == nil)
+        for action in CallAction.all {
+            let samples = action.fields.map(\.sample)
+            let marker = "[[mobiledesk:\(action.name):\(samples.joined(separator: "|"))]]"
+            let wanted = CallActionRequest(action: action, values: Dictionary(
+                uniqueKeysWithValues: action.fields.map { ($0.name, $0.sample) }))
+            let parts = CallMarker.parts(of: marker)
+            try check(wanted != nil && CallActionRequest(name: parts?.name ?? "", markerValue: parts?.value ?? "") == wanted)
+            for (route, usage) in [(CallRoute.skydive, marker), (.agentDesk, marker),
+                                   (.direct, "\(action.name)(\(action.fields.map(\.name).joined(separator: ",")))")] {
+                let given = CallAction.instructions(for: route) ?? ""
+                try check(given.contains(usage) && given.contains(action.summary))
+            }
+        }
+        for (text, left) in [("앞 [[mobiledesk:recall:a]] 뒤", "앞  뒤"), ("말 [[mobiledesk:remember:a|b", "말"),
+                             ("[[mobiledesk:remember:목록|[a]]]네", "네"), ("[[mobiledesk:recall:a]b]]", ""),
+                             ("[[mobiledesk:remember:a|b\nc]]끝", "끝"), ("보통 [글]", "보통 [글]")] {
+            try check(CallMarker.removed(from: text) == left)
+        }
         let audioPacket = try CallInstructionAssembler.assemble(baseRules: "Owner", ownerPrompt: "", enabledSkills: [], memoryNotes: [])
         try check(audioPacket.instructions.contains("[[mobiledesk:remember:주제|내용]]") &&
                   audioPacket.instructions.contains("[[mobiledesk:remember_auto:주제|내용]]") &&
@@ -582,6 +609,24 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
         }
         try check(remembered.count == 3)
 
+        ink.removeAll()
+        inputs.removeAll()
+        let markerAdapter = SkydiveCommandAdapter(host: self, layout: layout, now: { [unowned self] in now })
+        for (index, command) in [
+            ["type": "computer.ink", "text": "기억했어요 [[mobiledesk:remember:a|b]]"],
+            ["type": "computer.text", "text": "안녕 [[mobiledesk:remember:a|b]]"],
+            ["type": "computer.text", "text": "[[mobiledesk:ask:보낼까요 [[mobiledesk:goal:a]]"],
+            ["type": "computer.confirm", "question": "[[mobiledesk:recall:a"]
+        ].enumerated() {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "type": "computer.commands", "updates": [["op": "ready", "command_id": "marker-\(index)", "command": command]]
+            ])
+            let asked = confirmations
+            let results = await markerAdapter.receive(SkydiveChannelCodec.decode(data))?.value
+            try check(results?.map(\.succeeded) == [false] && confirmations == asked)
+        }
+        try check(ink.isEmpty && inputs.isEmpty && remembered.count == 3)
+
         rememberError = "unavailable"
         try await sendAudio("rem-fail", "[[mobiledesk:remember:메모|정상 내용]]", expected: false)
         rememberError = nil
@@ -616,7 +661,7 @@ private final class SkydiveCommandAdapterCheck: SkydiveCommandHost {
                   remembered.last?.content == "조작 중지 후에도 기억")
 
         let fastTimeoutAdapter = SkydiveCommandAdapter(
-            host: self, layout: layout, now: { [unowned self] in now }, rememberTimeout: .milliseconds(50)
+            host: self, layout: layout, now: { [unowned self] in now }, confirmationTimeout: .milliseconds(50)
         )
         rememberDelay = .seconds(10)
         ink.removeAll()

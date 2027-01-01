@@ -284,6 +284,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         escalate_effort: cli.escalate_effort,
         steering_mode: cli.steering_mode.into(),
         interim_delay_ms: cli.interim_ms,
+        action_wait_ms: BridgeConfig::default_action_wait_ms(),
         call_idle_timeout_ms: cli.call_idle_timeout_secs.saturating_mul(1000),
         grant_ttl_secs: cli.grant_ttl_secs,
         pairing_ttl_secs: cli.pairing_ttl_secs,

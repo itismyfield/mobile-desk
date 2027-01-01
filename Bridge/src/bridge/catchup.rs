@@ -193,6 +193,10 @@ fn only_delivered_input(run: &Value) -> bool {
     run["status"] == "succeeded" && run["result_json"]["reason"] == "input_enqueued"
 }
 
+fn check_found_nothing(run: &Value) -> bool {
+    run["status"] == "skipped" && run["result_json"]["reason"] == "check_not_met"
+}
+
 async fn fetch_routine_answer(
     adk: &AdkClient,
     agent_id: &str,
@@ -441,7 +445,7 @@ pub async fn project_catchup(
         let Some(agent_id) = non_empty_str(run.get("agent_id")) else {
             continue;
         };
-        if !allowed_agents.contains(&agent_id) {
+        if !allowed_agents.contains(&agent_id) || check_found_nothing(&run) {
             continue;
         }
         let (kind, summary) = if only_delivered_input(&run) {
