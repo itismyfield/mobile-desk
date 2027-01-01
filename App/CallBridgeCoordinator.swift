@@ -383,9 +383,13 @@ extension CallRuntime {
             guard let session = self.screenShareSession else { return .init(front: await self.frontApp(), picture: nil) }
             return await session.look { await self.frontApp() }
         }, dispatch: { @MainActor [weak self] step in
-            guard let self, self.connectionID == id, self.isScreenSharing, !Task.isCancelled else { return false }
-            if case .completed = await self.execute(step) { return true }
-            return false
+            guard let self, self.connectionID == id, self.isScreenSharing, !Task.isCancelled else {
+                throw ScreenControlError.notSent("screen sharing is not on")
+            }
+            guard case .blocked(let reason, let report) = await self.execute(step) else { return true }
+            guard report.effect == .notChecked else { return false }
+            throw ScreenControlError.notSent(ControlImageProblem(detail: report.lastDelivery?.detail)?.modelReason
+                ?? "device control was not available (\(reason))")
         }, speak: { @MainActor [weak self] text in
             guard let self, self.connectionID == id, !Task.isCancelled else { return }
             self.inkText = text

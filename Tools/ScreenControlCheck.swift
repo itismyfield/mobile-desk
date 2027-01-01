@@ -398,7 +398,41 @@ struct ScreenControlCheck {
         }, speak: { _ in }, goal: { _ in }, act: { _ in .init(succeeded: true, lines: []) }, hardStop: {}, teardown: {})
         try await ScreenControlCallLoop(model: model, instructions: "", hooks: hooks).receive(.final("go"))
         check(dispatched.withLock { $0 } == [.tap(x: 0.5, y: 0.25)])
-        check(await model.turns.last?.failure != nil)
+        let outside = await model.turns.last?.failure ?? ""
+        check(outside.contains("was not sent") && !outside.contains("may have"))
+    }
+
+    static func nothingSent() async throws {
+        let recorder = Recorder(), base = recorder.hooks
+        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, look: base.look, dispatch: { _ in
+            throw ScreenControlError.notSent("the image is missing")
+        }, speak: base.speak, goal: base.goal, act: base.act, hardStop: base.hardStop, teardown: base.teardown, onFail: base.onFail)
+        let expected = "home was not sent because the image is missing. Later commands were skipped."
+        let model = ScriptedModel([[.act(.home), .act(.home)], [.fail("no image")]])
+        try await ScreenControlCallLoop(model: model, instructions: "", hooks: hooks).receive(.final("go"))
+        let turns = await model.turns
+        check(turns.count == 2 && turns[1].failure == expected && turns[1].completed.isEmpty)
+        check(recorder.entries.suffix(2) == ["fail no image", "say no image"])
+
+        for interruption in ["why not?", nil] {
+            let live = Live()
+            let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: hooks)
+            let turn = Task { try await loop.receive(.final("go")) }
+            try await eventually { live.requests.count == 1 }
+            try live.complete("{\"commands\":[{\"type\":\"key\",\"name\":\"home\"}]}")
+            live.end()
+            try await eventually { live.requests.count == 2 }
+            if let interruption {
+                let next = Task { try await loop.receive(.final(interruption)) }
+                try await eventually { live.requests.count == 3 }
+                check(try live.message(2).contains(expected) && !live.message(2).contains("may have"))
+                next.cancel()
+                _ = try? await next.value
+            } else {
+                check(await loop.close().failure == expected)
+            }
+            _ = try? await turn.value
+        }
     }
 
     static func recovery() async throws {
@@ -1157,6 +1191,7 @@ struct ScreenControlCheck {
         try await reasoning()
         commands()
         try await rotatedFrame()
+        try await nothingSent()
         try await recovery()
         try await answerOrderingAndFail()
         try await context()

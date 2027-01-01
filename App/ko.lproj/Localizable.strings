@@ -199,6 +199,10 @@
 "cellularErrorTunnelUnavailable" = "Mobile Desk VPN이 준비되지 않았습니다. 비행기 모드를 끄고 설정에서 VPN을 확인하세요.";
 "cellularErrorTimedOut" = "연결 시간이 지났습니다. 비행기 모드를 끄고 다시 시도하세요.";
 "cellularErrorFailed" = "기기 제어를 연결하지 못했습니다. 비행기 모드를 끄고 기기 등록과 VPN을 확인하세요.";
+"cellularErrorImageMissing" = "화면 조작에 필요한 개발자 지원 이미지가 이 기기에 없습니다. 비행기 모드를 끄고 기기를 Mac에 연결한 뒤 Xcode를 열어 준비가 끝나면 다시 시도하세요.";
+"cellularErrorImageMountFailed" = "화면 조작에 필요한 개발자 지원 이미지를 준비하지 못했습니다. 비행기 모드를 끄고 인터넷 연결을 확인한 뒤 다시 시도하세요. 계속 안 되면 기기를 Mac에 연결하고 Xcode를 여세요.";
+"controlImageMissing" = "화면 조작에 필요한 개발자 지원 이미지가 이 기기에 없습니다. 기기를 다시 켜거나 iOS를 업데이트하면 없어집니다. 기기를 Mac에 연결하고 Xcode를 열어 준비가 끝나면 다시 요청하세요.";
+"controlImageMountFailed" = "화면 조작에 필요한 개발자 지원 이미지를 준비하지 못했습니다. 인터넷 연결을 확인하고 다시 요청하세요. 계속 안 되면 기기를 Mac에 연결하고 Xcode를 여세요.";
 "ddiServerTitle" = "개발자 지원 이미지 서버";
 "ddiServerHelp" = "선택 사항입니다. 내 Mac의 비공개 HTTPS 매니페스트 주소를 넣으면 확인된 파일을 이 기기에 보관해, 재부팅한 뒤에도 Mac 없이 화면을 조작할 수 있습니다.";
 "ddiServerPlaceholder" = "https:\U002F\U002Fmac.example\U002Fddi\U002Fmanifest.json";

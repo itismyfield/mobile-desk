@@ -199,6 +199,10 @@
 "cellularErrorTunnelUnavailable" = "Mobile Desk VPN isn’t ready. Turn off Airplane Mode, then check the VPN in Settings.";
 "cellularErrorTimedOut" = "The connection timed out. Turn off Airplane Mode and try again.";
 "cellularErrorFailed" = "Couldn’t connect device control. Turn off Airplane Mode, then check device enrollment and the VPN.";
+"cellularErrorImageMissing" = "This device doesn’t have the developer disk image that screen control needs. Turn off Airplane Mode, connect the device to a Mac, open Xcode, and try again when the device is ready.";
+"cellularErrorImageMountFailed" = "Couldn’t prepare the developer disk image that screen control needs. Turn off Airplane Mode, check the internet connection, and try again. If it still fails, connect the device to a Mac and open Xcode.";
+"controlImageMissing" = "This device doesn’t have the developer disk image that screen control needs. It is removed when you restart the device or update iOS. Connect the device to a Mac, open Xcode, and ask again when the device is ready.";
+"controlImageMountFailed" = "Couldn’t prepare the developer disk image that screen control needs. Check the internet connection and ask again. If it still fails, connect the device to a Mac and open Xcode.";
 "ddiServerTitle" = "Developer Disk Image Server";
 "ddiServerHelp" = "Optional. Enter a private HTTPS manifest address on your Mac. Verified files are kept on this device, so screen control works after a restart without the Mac.";
 "ddiServerPlaceholder" = "https:\U002F\U002Fmac.example\U002Fddi\U002Fmanifest.json";

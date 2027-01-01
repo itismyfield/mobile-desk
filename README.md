@@ -38,6 +38,10 @@ Every build needs iOS 27 or iPadOS 27 or later.
 
 **Control during calls:** A screen-sharing call controls the device through the connection that Mobile Desk VPN already keeps open. If that fails before any command is sent, the same call switches to a direct connection. Update the app and `control-ctl` on your Mac together.
 
+**After a restart or an iOS update:** Screen control needs Apple's developer disk image, and iOS removes it each time the device restarts. Connect the device to your Mac, unlock it, open Xcode and wait until Xcode finishes preparing it. After an iOS update, use an Xcode version that supports the new iOS. Your enrollment stays.
+
+To do this without the Mac, keep the image on your own HTTPS server and enter its address in the app under **Settings > Device Enrollment > Developer Disk Image Server**. The app keeps a copy for each iOS version and mounts it when control starts, which needs an internet connection. If the image is missing or cannot be mounted during a call, the call screen and ChatGPT tell you what to do.
+
 **Goals without a call:** While your Mac controls the device outside a call, the Lock Screen and Dynamic Island show what it is doing, even when the app is closed. Set this up in the [device build guide](Docs/DeviceBuild.md); it needs an Apple push key. Without the key, or when iOS does not show the Live Activity within 10 seconds, the goal appears as a silent notification. In our test, iOS allowed 10 new Live Activities by push per hour. Changing the goal does not use up that limit.
 
 If your Mac stops controlling the device without clearing the goal, the goal stays for about 10 minutes and then disappears. During that time your Mac does not connect to the device to check it. If iOS never shows a goal, your Mac stops checking after 3 minutes. If iOS shows it more than 2 minutes late, the app removes it.
@@ -147,6 +151,10 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 **위젯:** 홈 화면과 잠금 화면 위젯은 앱이 마지막으로 저장한 상태를 보여 줍니다. 실시간 정보가 아닙니다. 앱을 열 때 새로 고치고, 앱을 열지 않아도 Mac에 닿고 iOS가 허용하면 백그라운드에서 빨라야 30분 간격으로 새로 고칩니다. 백그라운드 앱 새로 고침을 끄거나 앱 전환기에서 앱을 밀어 끄면 멈춥니다. Mac에 닿지 않으면 마지막 상태와 그 시각을 그대로 보여 줍니다. 새 알림이 왔다고 위젯이 바로 바뀌지는 않습니다. 잠금 화면에 결정할 일의 제목이 보일 수 있습니다.
 
 **통화 중 조작:** 화면을 공유하는 통화는 Mobile Desk VPN이 이미 열어 둔 연결로 기기를 조작합니다. 명령을 보내기 전에 이 연결이 실패하면 같은 통화에서 직접 연결로 바꿉니다. 앱과 Mac의 `control-ctl`은 함께 업데이트하세요.
+
+**기기를 다시 켜거나 iOS를 업데이트한 뒤:** 화면을 조작하려면 Apple의 개발자 지원 이미지가 필요한데, 기기를 다시 켤 때마다 iOS가 이 이미지를 내립니다. 기기를 Mac에 연결해 잠금을 풀고, Xcode를 열어 기기 준비가 끝날 때까지 기다리세요. iOS를 업데이트했다면 새 iOS를 지원하는 Xcode를 쓰세요. 기기 등록은 그대로 남습니다.
+
+Mac 없이 하려면 이미지를 본인의 HTTPS 서버에 두고 앱의 **설정 > 기기 등록 > 개발자 지원 이미지 서버**에 주소를 넣으세요. 앱이 iOS 버전마다 사본을 보관했다가 조작을 시작할 때 올리며, 이때 인터넷 연결이 필요합니다. 통화 중에 이미지가 없거나 올리지 못하면 통화 화면과 ChatGPT가 할 일을 알려 줍니다.
 
 **통화 없이 목표 보기:** 통화하지 않을 때 Mac이 기기를 조작하면, 지금 무엇을 하는지 잠금 화면과 다이나믹 아일랜드에 표시합니다. 앱이 꺼져 있어도 됩니다. Apple 푸시 키가 필요하며 설정 방법은 [기기용 빌드 안내](Docs/DeviceBuild.md)에 있습니다. 키가 없거나 iOS가 10초 안에 실시간 현황을 띄우지 않으면 소리 없는 알림으로 보여 줍니다. 저희 시험에서 iOS는 푸시로 새로 띄우는 것을 한 시간에 10번까지 허용했습니다. 떠 있는 목표를 바꾸는 것은 이 횟수에 들어가지 않습니다.
 
