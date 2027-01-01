@@ -494,7 +494,9 @@ struct MobileDesk: App {
                 }
                 #endif
                 catchUpStore.reduceMotion = reduceMotion
+                #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
                 catchUpStore.startMotionTourIfNeeded()
+                #endif
                 #if DEBUG && canImport(UIKit)
                 let args = ProcessInfo.processInfo.arguments
                 if let idx = args.firstIndex(of: "-catchup-orientation"),

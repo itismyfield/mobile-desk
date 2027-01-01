@@ -66,6 +66,18 @@ jobs:
       - run: xcodegen generate
       - run: xcodebuild build -scheme MobileDesk -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
 
+  release-contents:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: command -v xcodegen || brew install xcodegen
+      - run: xcodegen generate
+      - run: xcodebuild build -scheme MobileDesk -configuration Release -destination "generic/platform=iOS Simulator" -derivedDataPath build/release ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
+      - run: python3 -B Tools/check_release_contents.py --app build/release/Build/Products/Release-iphonesimulator/MobileDesk.app
+
   secret-scan:
     runs-on: macos-15
     timeout-minutes: 5

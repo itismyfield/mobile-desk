@@ -27,6 +27,8 @@ extension BridgeClient {
             throw mapFailure(status: status, data: data)
         }
         try? await store.update { state in
+            guard state.grantVersion == nil else { return }
+            state.conversationsBridgeURL = state.conversationsBridgeURL ?? state.bridgeURL
             state.bridgeURL = base.absoluteString
         }
         return BridgePairing(
@@ -78,6 +80,7 @@ extension BridgeClient {
         }
         let grant = try decodeGrant(data: data, bridgeURL: base.absoluteString)
         try await store.update { state in
+            state.openConversations(of: grant.bridgeURL)
             state.bridgeURL = grant.bridgeURL
             state.grantVersion = grant.grantVersion
             state.agents = grant.agents

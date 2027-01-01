@@ -4,8 +4,15 @@ extension Notification.Name {
     static let bridgeGrantCleared = Notification.Name("MobileDeskBridgeGrantCleared")
 }
 
+struct BridgeUnsentWork: Codable, Sendable, Equatable {
+    var drafts: [String: String]
+    var retries: [String: BridgePendingRetry]
+}
+
 struct BridgeCacheSnapshot: Codable, Sendable, Equatable {
     var bridgeURL: String?
+    var conversationsBridgeURL: String?
+    var unsentWorkByBridge: [String: BridgeUnsentWork] = [:]
     var grantVersion: String?
     var agents: [BridgeAgent] = []
     var selectedAgentID: String?
@@ -58,6 +65,8 @@ struct BridgeCacheSnapshot: Codable, Sendable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.bridgeURL = try container.decodeIfPresent(String.self, forKey: .bridgeURL)
+        self.conversationsBridgeURL = try container.decodeIfPresent(String.self, forKey: .conversationsBridgeURL)
+        self.unsentWorkByBridge = try container.decodeIfPresent([String: BridgeUnsentWork].self, forKey: .unsentWorkByBridge) ?? [:]
         self.grantVersion = try container.decodeIfPresent(String.self, forKey: .grantVersion)
         self.agents = try container.decodeIfPresent([BridgeAgent].self, forKey: .agents) ?? []
         self.selectedAgentID = try container.decodeIfPresent(String.self, forKey: .selectedAgentID)
@@ -72,6 +81,32 @@ struct BridgeCacheSnapshot: Codable, Sendable, Equatable {
         self.automations = try container.decodeIfPresent([BridgeAutomation].self, forKey: .automations) ?? []
         self.fileWatchSupported = try container.decodeIfPresent(Bool.self, forKey: .fileWatchSupported) ?? false
         self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
+    }
+
+    mutating func clearLoadedContent() {
+        agents = []
+        selectedAgentID = nil
+        selectedChannelID = nil
+        catchUp = nil
+        messagesByAgent = [:]
+        scrollAnchorByConversation = [:]
+        lastReadMessageIDByConversation = [:]
+        latestMessageByAgent = [:]
+        automations = []
+        fileWatchSupported = false
+    }
+
+    mutating func openConversations(of bridge: String) {
+        let owner = conversationsBridgeURL ?? bridgeURL
+        conversationsBridgeURL = bridge
+        guard let owner, owner != bridge else { return }
+        if !draftsByConversation.isEmpty || !pendingRetriesByConversation.isEmpty {
+            unsentWorkByBridge[owner] = BridgeUnsentWork(drafts: draftsByConversation, retries: pendingRetriesByConversation)
+        }
+        let restored = unsentWorkByBridge.removeValue(forKey: bridge)
+        draftsByConversation = restored?.drafts ?? [:]
+        pendingRetriesByConversation = restored?.retries ?? [:]
+        clearLoadedContent()
     }
 }
 
@@ -133,16 +168,7 @@ actor BridgeLocalStore {
         defer { NotificationCenter.default.post(name: .bridgeGrantCleared, object: nil) }
         try await update { state in
             state.grantVersion = nil
-            state.agents = []
-            state.selectedAgentID = nil
-            state.selectedChannelID = nil
-            state.catchUp = nil
-            state.messagesByAgent = [:]
-            state.scrollAnchorByConversation = [:]
-            state.lastReadMessageIDByConversation = [:]
-            state.latestMessageByAgent = [:]
-            state.automations = []
-            state.fileWatchSupported = false
+            state.clearLoadedContent()
         }
     }
 }

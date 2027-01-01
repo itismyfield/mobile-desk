@@ -71,9 +71,7 @@ public enum AppMotion {
         public static let verticalExitTarget: Double = 520.0
         public static let verticalExitClearance: Double = 64.0
 
-        public static let beat1DemoDuration: Double = 0.28
         public static let beat2NormalDuration: Double = 0.16
-        public static let beat2DemoDuration: Double = 0.17
         public static let beat2FastFlickDuration: Double = 0.10
         public static let beat3ExitDuration: Double = 0.20
         public static let maxPostReleaseDuration: Double = 0.50

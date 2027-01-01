@@ -2,10 +2,13 @@ import argparse
 import os
 import re
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from subprocess import DEVNULL, PIPE, STDOUT, CalledProcessError, run
 
 ROOT = Path(__file__).resolve().parents[1]
+PLAN = {}
 BRIDGE_SOURCES = tuple(sorted(str(path.relative_to(ROOT)) for path in (ROOT / "App/Bridge").glob("*.swift")))
 CHAT_MODEL_SOURCES = tuple(f"App/Chat/{name}.swift" for name in (
     "ChatModel", "ChatModelConnection", "ChatModelSending", "ChatNavigation", "ChatScroll", "ChatTimeline",
@@ -148,7 +151,7 @@ def localization_check():
     if sys.platform == "darwin":
         for path in (ko_path, en_path, Path("App/ko.lproj/InfoPlist.strings"), Path("App/en.lproj/InfoPlist.strings")):
             if path.is_file():
-                check("plutil", "-lint", str(path), output=PIPE)
+                tool("plutil", "-lint", str(path), output=PIPE)
 
     ko_entries, ko_dups = parse_strings_file(ko_path)
     en_entries, en_dups = parse_strings_file(en_path)
@@ -303,14 +306,43 @@ def localization_check():
     print(f"localization check passed ({len(ko_keys)} keys)")
 
 
-def check(*command, output=DEVNULL):
+def tool(*command, output=DEVNULL):
     return run(command, check=True, stdout=output, stderr=PIPE if output == PIPE else STDOUT).stdout
+
+
+def check(*command):
+    PLAN[tuple(map(str, command))] = None
+
+
+def run_plan():
+    builds = [command for command in PLAN if command[0] == "swiftc"]
+    programs = [command for command in PLAN if command[0] != "swiftc"]
+    outputs = [command[command.index("-o") + 1] for command in builds if "-o" in command]
+    if sorted(outputs) != sorted(program[0] for program in programs):
+        raise SystemExit("every check must be built once and run once")
+    for output in outputs:
+        Path(output).unlink(missing_ok=True)
+    started = time.monotonic()
+    with ThreadPoolExecutor(max(2, (os.cpu_count() or 1) * 2 // 3)) as pool:
+        running = [pool.submit(run, command, check=True, stdout=PIPE, stderr=STDOUT) for command in builds]
+        try:
+            for build in as_completed(running):
+                build.result()
+        except CalledProcessError:
+            pool.shutdown(cancel_futures=True)
+            raise
+    print(f"{len(builds)} builds finished in {time.monotonic() - started:.0f} seconds")
+    for command in programs:
+        for line in run(command, check=True, stdout=PIPE, stderr=STDOUT).stdout.splitlines():
+            if line.startswith(b"Synthetic endpoints:"):
+                print(line.decode())
+        print(f"{command[0]} passed")
 
 
 def call_runtime_check():
     sdk_flags = ()
     if sys.platform == "darwin":
-        sdk = check("xcrun", "--sdk", "iphoneos", "--show-sdk-path", output=PIPE).decode().strip()
+        sdk = tool("xcrun", "--sdk", "iphoneos", "--show-sdk-path", output=PIPE).decode().strip()
         sdk_flags = ("-sdk", sdk)
     runtime_sources = (
         "App/ScreenControlAuth.swift", "App/ScreenControlClient.swift", "App/ScreenControlLoop.swift",
@@ -339,63 +371,56 @@ def call_runtime_check():
     for flags, suffix in [((), ""), (("-D", "MOBILE_DESK_LOCAL_TUNNEL_TEST"), "-local")]:
         check("swiftc", "-frontend", "-parse", *sdk_flags, "-target", "arm64-apple-ios17.0",
               "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-              "-D", "MOBILE_DESK_CONTROL_ENGINE", *flags, *sorted(Path("App").rglob("*.swift")), output=None)
+              "-D", "MOBILE_DESK_CONTROL_ENGINE", *flags, *sorted(Path("App").rglob("*.swift")))
         if sys.platform == "darwin":
             check("swiftc", "-typecheck", *sdk_flags, "-target", "arm64-apple-ios17.0",
                   "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
                   "App/AppStrings.swift", "App/ControlLiveActivity.swift", "App/CellularControlStart.swift",
                   "App/CallAppIntents.swift", "App/SharedWidgetStore.swift",
-                  "Widgets/AgentStatusWidget.swift", "Widgets/ControlLiveActivityWidget.swift", output=None)
+                  "Widgets/AgentStatusWidget.swift", "Widgets/ControlLiveActivityWidget.swift")
         binary = "build/call-runtime-check" + suffix
         check("swiftc", *flags, "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
               "-D", "CALL_RUNTIME_CHECK", *runtime_sources,
-              "Tools/CallRuntimeCheck.swift", "-o", binary, output=None)
-        check(binary, output=PIPE)
-        print(f"{binary} passed")
+              "Tools/CallRuntimeCheck.swift", "-o", binary)
+        check(binary)
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/CallIdleMonitor.swift", "Tools/CallIdleMonitorCheck.swift",
-          "-o", "build/call-idle-monitor-check", output=None)
-    check("build/call-idle-monitor-check", output=PIPE)
-    print("build/call-idle-monitor-check passed")
+          "-o", "build/call-idle-monitor-check")
+    check("build/call-idle-monitor-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift",
           "App/ScreenControlAuth.swift", "App/CallReconnectController.swift",
           "Tools/CallReconnectControllerCheck.swift",
-          "-o", "build/call-reconnect-controller-check", output=None)
-    check("build/call-reconnect-controller-check", output=PIPE)
-    print("build/call-reconnect-controller-check passed")
+          "-o", "build/call-reconnect-controller-check")
+    check("build/call-reconnect-controller-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/AppStrings.swift", "App/ControlLiveActivity.swift",
           "App/TunnelProtocol.swift", "App/SharedWidgetStore.swift",
           *BRIDGE_SOURCES, "App/CallTaskStatusController.swift",
           "Tools/CallTaskStatusCheck.swift",
-          "-o", "build/call-task-status-check", output=None)
-    check("build/call-task-status-check", output=PIPE)
-    print("build/call-task-status-check passed")
+          "-o", "build/call-task-status-check")
+    check("build/call-task-status-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-          *runtime_sources, "Tools/CallDiagnosticsCheck.swift", "-o", "build/call-diagnostics-check", output=None)
-    check("build/call-diagnostics-check", output=PIPE)
-    print("build/call-diagnostics-check passed")
+          *runtime_sources, "Tools/CallDiagnosticsCheck.swift", "-o", "build/call-diagnostics-check")
+    check("build/call-diagnostics-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CELLULAR_ANYWHERE_CHECK",
-          *runtime_sources, "Tools/CellularAnywhereCheck.swift", "-o", "build/cellular-anywhere-check", output=None)
-    check("build/cellular-anywhere-check", output=PIPE)
-    print("build/cellular-anywhere-check passed")
+          *runtime_sources, "Tools/CellularAnywhereCheck.swift", "-o", "build/cellular-anywhere-check")
+    check("build/cellular-anywhere-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CALL_AI_SELECTOR_CHECK",
-          *runtime_sources, "Tools/CallAISelectorCheck.swift", "-o", "build/call-ai-selector-check", output=None)
-    check("build/call-ai-selector-check", output=PIPE)
-    print("build/call-ai-selector-check passed")
+          *runtime_sources, "Tools/CallAISelectorCheck.swift", "-o", "build/call-ai-selector-check")
+    check("build/call-ai-selector-check")
 
 
 def control_enrollment_check():
     binary = "build/control-enrollment-check"
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/ControlTrustStore.swift", "App/ControlEnrollment.swift", "App/ControlEnrollmentView.swift",
-          "Tools/ControlEnrollmentCheck.swift", "-o", binary, output=None)
-    check(binary, output=None)
+          "Tools/ControlEnrollmentCheck.swift", "-o", binary)
+    check(binary)
 
 
 def swift_check(debug=False):
@@ -411,11 +436,8 @@ def swift_check(debug=False):
           "App/SkydiveHistory.swift", "App/SkydiveAccount.swift", "App/SkydiveAuth.swift",
           "Tools/CallProfileCheck.swift", "Tools/MementoCheck.swift",
           "App/DictationEvent.swift", "App/DictationEndpoint.swift", "App/SpeechLocale.swift",
-          "Tools/Check.swift", "-o", binary, output=None)
-    for line in check(binary, output=PIPE).splitlines():
-        if line.startswith(b"Synthetic endpoints:"):
-            print(line.decode())
-    print(f"{binary} passed")
+          "Tools/Check.swift", "-o", binary)
+    check(binary)
     if not debug:
         portable_swift_checks()
 
@@ -434,8 +456,8 @@ def bridge_event_check():
 def chat_model_check():
     check("swiftc", "-D", "DEBUG", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           *BRIDGE_SOURCES, *CHAT_MODEL_SOURCES, "App/TunnelProtocol.swift", "App/SharedWidgetStore.swift",
-          "App/AgentCardSurface.swift", "Tools/ChatModelCheck.swift", "-o", "build/chat-model-check", output=None)
-    check("build/chat-model-check", output=None)
+          "App/AgentCardSurface.swift", "Tools/ChatModelCheck.swift", "-o", "build/chat-model-check")
+    check("build/chat-model-check")
 
 
 def portable_swift_checks():
@@ -444,87 +466,76 @@ def portable_swift_checks():
     if sys.platform == "darwin":
         chat_model_check()
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-          "App/AgentCardSurface.swift", "Tools/AgentCardCheck.swift", "-o", "build/agent-card-check", output=None)
-    check("build/agent-card-check", output=None)
+          "App/AgentCardSurface.swift", "Tools/AgentCardCheck.swift", "-o", "build/agent-card-check")
+    check("build/agent-card-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/AgentBotAvatar.swift", "Tools/AgentBotAvatarCheck.swift",
-          "-o", "build/agent-bot-avatar-check", output=None)
-    check("build/agent-bot-avatar-check", output=None)
-    print("build/agent-bot-avatar-check passed")
+          "-o", "build/agent-bot-avatar-check")
+    check("build/agent-bot-avatar-check")
     check("swiftc", "-swift-version", "5", "-O",
           *(f"ThirdParty/BotAvatarsKit/Sources/BotAvatarsKit/{name}.swift" for name in ("BotAvatarEngine", "BotAvatarTypes")),
-          "Tools/BotAvatarMotionCheck.swift", "-o", "build/bot-avatar-motion-check", output=None)
-    check("build/bot-avatar-motion-check", output=None)
+          "Tools/BotAvatarMotionCheck.swift", "-o", "build/bot-avatar-motion-check")
+    check("build/bot-avatar-motion-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SPEECH_VOICE_CHECK",
           "App/SpeechLocale.swift", "App/SpeechVoice.swift", "App/CallVoiceSpeaker.swift", "Tools/SpeechVoiceCheck.swift",
-          "-o", "build/speech-voice-check", output=None)
-    check("build/speech-voice-check", output=PIPE)
-    print("build/speech-voice-check passed")
+          "-o", "build/speech-voice-check")
+    check("build/speech-voice-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/DictationEvent.swift", "App/DictationBackend.swift", "Tools/DictationBackendCheck.swift",
-          "-o", "build/dictation-backend-check", output=None)
-    check("build/dictation-backend-check", output=PIPE)
-    print("build/dictation-backend-check passed")
+          "-o", "build/dictation-backend-check")
+    check("build/dictation-backend-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CALL_PROFILE_CHECK", "App/CallProfile.swift", "App/SkillDocument.swift", "Tools/CallProfileCheck.swift",
           "App/MementoClient.swift", "App/CallContextLoader.swift",
           "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "Tools/CallSessionCheck.swift",
-          "-o", "build/call-session-check", output=None)
-    check("build/call-session-check", output=PIPE)
-    print("build/call-session-check passed")
+          "-o", "build/call-session-check")
+    check("build/call-session-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/InstalledAppResolver.swift", "Tools/InstalledAppResolverCheck.swift",
-          "-o", "build/installed-app-resolver-check", output=None)
-    check("build/installed-app-resolver-check", output=PIPE)
-    print("build/installed-app-resolver-check passed")
+          "-o", "build/installed-app-resolver-check")
+    check("build/installed-app-resolver-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/ControlLiveActivity.swift", "Tools/ControlLiveActivityCheck.swift",
-          "-o", "build/control-live-activity-check", output=None)
-    check("build/control-live-activity-check", output=PIPE)
+          "-o", "build/control-live-activity-check")
+    check("build/control-live-activity-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors", "-D", "DEBUG",
           "App/ControlLiveActivity.swift", "Tools/ControlLiveActivityCheck.swift",
-          "-o", "build/control-live-activity-debug-check", output=None)
-    check("build/control-live-activity-debug-check", output=PIPE)
-    print("build/control-live-activity-check passed")
+          "-o", "build/control-live-activity-debug-check")
+    check("build/control-live-activity-debug-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift", "App/CallTransport.swift",
           "App/ControlConsentGuard.swift", "App/SkydiveHistory.swift", "App/ScreenShareCapture.swift",
           "App/SkydiveChannelCodec.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift", "Tools/SkydiveCommandAdapterCheck.swift",
-          "-o", "build/skydive-command-adapter-check", output=None)
-    check("build/skydive-command-adapter-check", output=PIPE)
-    print("build/skydive-command-adapter-check passed")
+          "-o", "build/skydive-command-adapter-check")
+    check("build/skydive-command-adapter-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SKYDIVE_TRANSPORT_CHECK",
           "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
           "App/SkydiveHistory.swift", "App/CallAudioPolicy.swift", "Tools/SkydiveTransportCheck.swift",
-          "-o", "build/skydive-transport-check", output=None)
-    check("build/skydive-transport-check", output=PIPE)
-    print("build/skydive-transport-check passed")
+          "-o", "build/skydive-transport-check")
+    check("build/skydive-transport-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SKYDIVE_ACCOUNT_CHECK",
           "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
           "App/SkydiveHistory.swift", "App/SkydiveAccount.swift", "Tools/SkydiveAccountCheck.swift",
-          "-o", "build/skydive-account-check", output=None)
-    check("build/skydive-account-check", output=PIPE)
-    print("build/skydive-account-check passed")
+          "-o", "build/skydive-account-check")
+    check("build/skydive-account-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CALL_COORDINATOR_CHECK",
           "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift",
-          "Tools/CallCoordinatorCheck.swift", "-o", "build/call-coordinator-check", output=None)
-    check("build/call-coordinator-check", output=PIPE)
-    print("build/call-coordinator-check passed")
+          "Tools/CallCoordinatorCheck.swift", "-o", "build/call-coordinator-check")
+    check("build/call-coordinator-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CONTROL_EXECUTOR_CHECK",
           "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift",
           "App/ControlExecutor.swift", "Tools/ControlExecutorCheck.swift",
-          "-o", "build/control-executor-check", output=None)
-    check("build/control-executor-check", output=PIPE)
-    print("build/control-executor-check passed")
+          "-o", "build/control-executor-check")
+    check("build/control-executor-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SKYDIVE_AUTH_CHECK",
           "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
@@ -532,33 +543,34 @@ def portable_swift_checks():
           "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift",
           "App/CallCoordinator.swift", "App/ControlExecutor.swift", "App/SkydiveAuth.swift",
           "App/SkydiveChannelCodec.swift", "Tools/SkydiveAuthCheck.swift",
-          "-o", "build/skydive-auth-check", output=None)
-    check("build/skydive-auth-check", output=PIPE)
-    print("build/skydive-auth-check passed")
+          "-o", "build/skydive-auth-check")
+    check("build/skydive-auth-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CONTROL_ROUTE_CHECK",
           "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift",
           "App/ControlExecutor.swift", "App/DeviceControlRoute.swift",
-          "Tools/ControlRouteCheck.swift", "-o", "build/control-route-check", output=None)
-    check("build/control-route-check", output=PIPE)
-    print("build/control-route-check passed")
+          "Tools/ControlRouteCheck.swift", "-o", "build/control-route-check")
+    check("build/control-route-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           *BRIDGE_SOURCES, "App/Chat/ChatNavigation.swift", "App/Chat/ChatTimeline.swift", "App/TunnelProtocol.swift", "Tools/BridgeClientCheck.swift",
-          "-o", "build/bridge-client-check", output=None)
-    check("build/bridge-client-check", output=PIPE)
-    print("build/bridge-client-check passed")
+          "-o", "build/bridge-client-check")
+    check("build/bridge-client-check")
+    check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+          *BRIDGE_SOURCES, "App/TunnelProtocol.swift", "Tools/GrantBoundaryCheck.swift",
+          "-o", "build/grant-boundary-check")
+    check("build/grant-boundary-check")
     if sys.platform == "darwin":
         check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
               *BRIDGE_SOURCES, "App/CrateDeviceIdentity.swift", "App/TunnelProtocol.swift", "Tools/CrateDeviceCheck.swift",
-              "-o", "build/crate-device-check", output=None)
-        check("build/crate-device-check", output=None)
+              "-o", "build/crate-device-check")
+        check("build/crate-device-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           *BRIDGE_SOURCES, "App/Chat/ChatNavigation.swift", "App/TunnelProtocol.swift", "App/SharedWidgetStore.swift",
           "App/SharedHandoffInbox.swift", "ShareExtension/ShareModel.swift", "Tools/WidgetShareCheck.swift",
-          "-o", "build/widget-share-check", output=None)
-    print(check("build/widget-share-check", output=PIPE).decode().strip())
+          "-o", "build/widget-share-check")
+    check("build/widget-share-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SKYDIVE_LIVE_BRIDGE_CHECK",
           "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
@@ -568,17 +580,15 @@ def portable_swift_checks():
           "App/DeviceControlRoute.swift", "App/SkydiveAuth.swift", "App/SkydiveChannelCodec.swift",
           "App/EchoBargeInFilter.swift", "App/SkydiveTransport.swift",
           "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift", "App/ScreenShareCapture.swift",
-          "Tools/SkydiveLiveBridgeCheck.swift", "-o", "build/skydive-live-bridge-check", output=None)
-    check("build/skydive-live-bridge-check", output=PIPE)
-    print("build/skydive-live-bridge-check passed")
+          "Tools/SkydiveLiveBridgeCheck.swift", "-o", "build/skydive-live-bridge-check")
+    check("build/skydive-live-bridge-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "TUNNEL_PROTOCOL_CHECK",
           "App/CallTransport.swift", "App/CallSessionCore.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift",
           "App/SkydiveHistory.swift", "App/DeviceControlRoute.swift", "App/TunnelProtocol.swift",
           "App/TunnelIPC.swift", "Tools/TunnelProtocolCheck.swift",
-          "-o", "build/tunnel-protocol-check", output=None)
-    check("build/tunnel-protocol-check", output=PIPE)
-    print("build/tunnel-protocol-check passed")
+          "-o", "build/tunnel-protocol-check")
+    check("build/tunnel-protocol-check")
     if Path("Route/Extension").is_dir() or sys.platform != "linux":
         check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
               "-D", "TUNNEL_PROTOCOL_CHECK", "-D", "TUNNEL_EXTENSION_CHECK",
@@ -587,9 +597,8 @@ def portable_swift_checks():
               "App/TunnelIPC.swift", "Route/Extension/LocalPacketReflector.swift", "Route/Extension/Reflect.swift",
               "Route/Extension/NetworkPlan.swift", "Route/Extension/TunnelMemory.swift",
               "Route/Extension/MacGoalPresenter.swift",
-              "Tools/TunnelProtocolCheck.swift", "-o", "build/tunnel-extension-check", output=None)
-        check("build/tunnel-extension-check", output=PIPE)
-        print("build/tunnel-extension-check passed")
+              "Tools/TunnelProtocolCheck.swift", "-o", "build/tunnel-extension-check")
+        check("build/tunnel-extension-check")
     else:
         print("Tunnel extension check requires Route/Extension sources.")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
@@ -598,9 +607,8 @@ def portable_swift_checks():
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift", "App/CallCoordinator.swift",
           "App/ControlExecutor.swift", "App/LocalControlSocket.swift", "App/PinnedControlDriver.swift",
-          "Tools/ControlSocketCheck.swift", "-o", "build/control-socket-check", output=None)
-    check("build/control-socket-check", output=PIPE)
-    print("build/control-socket-check passed")
+          "Tools/ControlSocketCheck.swift", "-o", "build/control-socket-check")
+    check("build/control-socket-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "WEBRTC_PEER_CHECK",
           "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
@@ -610,9 +618,8 @@ def portable_swift_checks():
           "App/DeviceControlRoute.swift", "App/SkydiveAuth.swift", "App/SkydiveChannelCodec.swift",
           "App/EchoBargeInFilter.swift", "App/SkydiveTransport.swift", "App/SystemCallAudio.swift",
           "App/WebRTCPeerAdapter.swift", "App/SkydiveBrowserAuth.swift", "Tools/WebRTCPeerCheck.swift",
-          "-o", "build/webrtc-peer-check", output=None)
-    check("build/webrtc-peer-check", output=PIPE)
-    print("build/webrtc-peer-check passed")
+          "-o", "build/webrtc-peer-check")
+    check("build/webrtc-peer-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
@@ -621,9 +628,8 @@ def portable_swift_checks():
           "App/DeviceControlRoute.swift", "App/SkydiveAuth.swift", "App/SkydiveChannelCodec.swift",
           "App/EchoBargeInFilter.swift", "App/SkydiveTransport.swift", "App/SystemCallAudio.swift",
           "App/WebRTCPeerAdapter.swift", "App/SkydiveBrowserAuth.swift", "App/ScreenShareCapture.swift",
-          "Tools/ScreenShareCaptureCheck.swift", "-o", "build/screen-share-capture-check", output=None)
-    check("build/screen-share-capture-check", output=PIPE)
-    print("build/screen-share-capture-check passed")
+          "Tools/ScreenShareCaptureCheck.swift", "-o", "build/screen-share-capture-check")
+    check("build/screen-share-capture-check")
     control_enrollment_check()
     call_runtime_check()
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
@@ -634,24 +640,20 @@ def portable_swift_checks():
           "App/ControlExecutor.swift", "App/DeviceControlRoute.swift", "App/LocalControlSocket.swift",
           "App/PinnedControlDriver.swift", "App/TunnelProtocol.swift", "App/TunnelIPC.swift",
           "App/ControlEngineBridge.swift", "Tools/ControlEngineBridgeCheck.swift",
-          "-o", "build/control-engine-bridge-check", output=None)
-    check("build/control-engine-bridge-check", output=PIPE)
-    print("build/control-engine-bridge-check passed")
+          "-o", "build/control-engine-bridge-check")
+    check("build/control-engine-bridge-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors", "-D", "CONTROL_TRUST_STORE_CHECK",
           "App/ControlTrustStore.swift", "Tools/ControlTrustStoreCheck.swift",
-          "-o", "build/control-trust-store-check", output=None)
-    check("build/control-trust-store-check", output=PIPE)
-    print("build/control-trust-store-check passed")
+          "-o", "build/control-trust-store-check")
+    check("build/control-trust-store-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/DeviceImageCache.swift", "Tools/DeviceImageCacheCheck.swift",
-          "-o", "build/device-image-cache-check", output=None)
-    check("build/device-image-cache-check", output=PIPE)
-    print("build/device-image-cache-check passed")
+          "-o", "build/device-image-cache-check")
+    check("build/device-image-cache-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors", "-D", "CATCHUP_CARD_CHECK",
           "App/AppStrings.swift", *BRIDGE_SOURCES, "App/CatchUpCard.swift", "App/CatchUpSampleData.swift", "App/CatchUpStore.swift", "App/AppHaptics.swift", "App/AppMotion.swift", "Tools/CatchUpCardCheck.swift",
-          "-o", "build/catchup-card-check", output=None)
-    check("build/catchup-card-check", output=PIPE)
-    print("build/catchup-card-check passed")
+          "-o", "build/catchup-card-check")
+    check("build/catchup-card-check")
 
 
 def main():
@@ -661,8 +663,10 @@ def main():
     os.chdir(Path(__file__).resolve().parents[1])
     Path("build").mkdir(exist_ok=True)
     if args.quick:
-        return swift_check()
-    check(sys.executable, "-B", "Tools/test_device_packaging.py", output=None)
+        swift_check()
+        return run_plan()
+    tool(sys.executable, "-B", "Tools/test_device_packaging.py", output=None)
+    tool(sys.executable, "-B", "Tools/check_release_contents.py", output=None)
     swift_check()
     if sys.platform == "darwin":
         check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
@@ -671,9 +675,10 @@ def main():
               "App/CallTransport.swift", "App/SkydiveHistory.swift", "App/ScreenShareCapture.swift",
               "App/SkydiveChannelCodec.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift",
               "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift", "App/ScreenControlAuth.swift",
-              "App/ScreenControlClient.swift", "App/ScreenControlLoop.swift", "Tools/ScreenControlCheck.swift", "-o", "build/screen-control-check", output=None)
-        check("build/screen-control-check", output=None)
+              "App/ScreenControlClient.swift", "App/ScreenControlLoop.swift", "Tools/ScreenControlCheck.swift", "-o", "build/screen-control-check")
+        check("build/screen-control-check")
     swift_check(debug=True)
+    run_plan()
 
 
 if __name__ == "__main__":

@@ -87,10 +87,10 @@ final class CatchUpStore {
 
     @ObservationIgnored private var graceTask: Task<Void, Never>?
     @ObservationIgnored private var replyTasks: [String: CardReplyTaskEntry] = [:]
-    @ObservationIgnored private var tourTask: Task<Void, Never>?
+    @ObservationIgnored var tourTask: Task<Void, Never>?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
-    @ObservationIgnored private var demoContinuation: CheckedContinuation<Void, Never>?
+    @ObservationIgnored var demoContinuation: CheckedContinuation<Void, Never>?
 
     init(
         demoMode: CatchUpDemoMode? = CatchUpDemoMode.current(),
@@ -1106,7 +1106,7 @@ final class CatchUpStore {
     }
 
     #if canImport(SwiftUI)
-    private func applyAnimation(_ animation: Animation?, _ body: () -> Void) {
+    func applyAnimation(_ animation: Animation?, _ body: () -> Void) {
         withAnimation(animation, body)
     }
 
@@ -1116,7 +1116,7 @@ final class CatchUpStore {
         withTransaction(tx, body)
     }
     #else
-    private func applyAnimation(_ animation: Any?, _ body: () -> Void) {
+    func applyAnimation(_ animation: Any?, _ body: () -> Void) {
         body()
     }
 
@@ -1278,214 +1278,6 @@ final class CatchUpStore {
         let continuation = demoContinuation
         demoContinuation = nil
         continuation?.resume()
-    }
-
-    private func runDemoChoreography(kind: CatchUpDemoChoreography.Kind) async {
-        guard let cardID = engine.currentCard?.id else { return }
-        let run = CatchUpDemoChoreography(
-            id: UUID(),
-            cardID: cardID,
-            kind: kind,
-            startTime: Date.timeIntervalSinceReferenceDate
-        )
-        await withCheckedContinuation { continuation in
-            demoContinuation?.resume()
-            demoContinuation = continuation
-            activeDemoChoreography = run
-        }
-    }
-
-    func startMotionTourIfNeeded() {
-        guard tourTask == nil else { return }
-        if demoMode == .motionTourV3 {
-            startMotionTourV3()
-            return
-        }
-        if demoMode == .motionTourV2 {
-            startMotionTourV2()
-            return
-        }
-        guard demoMode == .motionTour else { return }
-        tourTask = Task {
-            try? await Task.sleep(nanoseconds: 900_000_000)
-            guard !Task.isCancelled else { return }
-            openDeck(reduceMotion: self.reduceMotion)
-
-            try? await Task.sleep(nanoseconds: 1_100_000_000)
-            guard !Task.isCancelled else { return }
-            if let first = engine.currentCard, let opt = first.question?.primaryRecommendedOption {
-                applyAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: self.reduceMotion)) {
-                    submitChoice(cardID: first.id, option: opt)
-                }
-            }
-
-            try? await Task.sleep(nanoseconds: 1_700_000_000)
-            guard !Task.isCancelled else { return }
-            await runDemoChoreography(
-                kind: .threeBeatSwipe(
-                    direction: .right,
-                    fingerY: 0.56,
-                    beat1Duration: AppMotion.SwipeChoreography.beat1DemoDuration,
-                    beat2Duration: AppMotion.SwipeChoreography.beat2DemoDuration,
-                    beat3Duration: AppMotion.SwipeChoreography.beat3ExitDuration
-                )
-            )
-
-            try? await Task.sleep(nanoseconds: 850_000_000)
-            guard !Task.isCancelled else { return }
-            await runDemoChoreography(
-                kind: .threeBeatSwipe(
-                    direction: .left,
-                    fingerY: 0.42,
-                    beat1Duration: AppMotion.SwipeChoreography.beat1DemoDuration,
-                    beat2Duration: AppMotion.SwipeChoreography.beat2DemoDuration,
-                    beat3Duration: AppMotion.SwipeChoreography.beat3ExitDuration
-                )
-            )
-
-            try? await Task.sleep(nanoseconds: 900_000_000)
-            guard !Task.isCancelled else { return }
-            applyAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: self.reduceMotion)) {
-                undoLastSwipe()
-            }
-
-            try? await Task.sleep(nanoseconds: 950_000_000)
-            guard !Task.isCancelled else { return }
-            closeDeck(reduceMotion: self.reduceMotion)
-        }
-    }
-
-    private func startMotionTourV3() {
-        tourTask = Task {
-            try? await Task.sleep(nanoseconds: 950_000_000)
-            guard !Task.isCancelled else { return }
-
-            await runDemoChoreography(
-                kind: .threeBeatSwipe(
-                    direction: .right,
-                    fingerY: 0.56,
-                    beat1Duration: AppMotion.SwipeChoreography.beat1DemoDuration,
-                    beat2Duration: AppMotion.SwipeChoreography.beat2DemoDuration,
-                    beat3Duration: AppMotion.SwipeChoreography.beat3ExitDuration
-                )
-            )
-
-            try? await Task.sleep(nanoseconds: 850_000_000)
-            guard !Task.isCancelled else { return }
-
-            await runDemoChoreography(
-                kind: .threeBeatSwipe(
-                    direction: .left,
-                    fingerY: 0.42,
-                    beat1Duration: AppMotion.SwipeChoreography.beat1DemoDuration,
-                    beat2Duration: AppMotion.SwipeChoreography.beat2DemoDuration,
-                    beat3Duration: AppMotion.SwipeChoreography.beat3ExitDuration
-                )
-            )
-
-            try? await Task.sleep(nanoseconds: 800_000_000)
-            guard !Task.isCancelled else { return }
-
-            await runDemoChoreography(kind: .pullBack(peakFraction: -0.17, fingerY: 0.50))
-
-            try? await Task.sleep(nanoseconds: 650_000_000)
-            guard !Task.isCancelled else { return }
-
-            await runDemoChoreography(
-                kind: .threeBeatSwipe(
-                    direction: .right,
-                    fingerY: 0.52,
-                    beat1Duration: 0.18,
-                    beat2Duration: AppMotion.SwipeChoreography.beat2FastFlickDuration,
-                    beat3Duration: AppMotion.SwipeChoreography.beat3ExitDuration
-                )
-            )
-        }
-    }
-
-    private func startMotionTourV2() {
-        tourTask = Task {
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            guard !Task.isCancelled else { return }
-
-            await runDemoChoreography(
-                kind: .threeBeatSwipe(
-                    direction: .right,
-                    fingerY: 0.56,
-                    beat1Duration: AppMotion.SwipeChoreography.beat1DemoDuration,
-                    beat2Duration: AppMotion.SwipeChoreography.beat2DemoDuration,
-                    beat3Duration: AppMotion.SwipeChoreography.beat3ExitDuration
-                )
-            )
-
-            try? await Task.sleep(nanoseconds: 850_000_000)
-            guard !Task.isCancelled else { return }
-
-            await runDemoChoreography(
-                kind: .threeBeatSwipe(
-                    direction: .left,
-                    fingerY: 0.42,
-                    beat1Duration: AppMotion.SwipeChoreography.beat1DemoDuration,
-                    beat2Duration: AppMotion.SwipeChoreography.beat2DemoDuration,
-                    beat3Duration: AppMotion.SwipeChoreography.beat3ExitDuration
-                )
-            )
-
-            try? await Task.sleep(nanoseconds: 750_000_000)
-            guard !Task.isCancelled else { return }
-
-            await runDemoChoreography(kind: .pullBack(peakFraction: -0.18, fingerY: 0.50))
-
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            guard !Task.isCancelled else { return }
-
-            #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST || CATCHUP_CARD_CHECK
-            if let card = engine.currentCard {
-                await animateDemoVoiceOpinion(cardID: card.id, partials: CatchUpSampleData.demoVoicePartials())
-            }
-            #endif
-
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard !Task.isCancelled else { return }
-
-            await runDemoChoreography(
-                kind: .threeBeatSwipe(
-                    direction: .right,
-                    fingerY: 0.52,
-                    beat1Duration: 0.18,
-                    beat2Duration: AppMotion.SwipeChoreography.beat2FastFlickDuration,
-                    beat3Duration: AppMotion.SwipeChoreography.beat3ExitDuration
-                )
-            )
-        }
-    }
-
-    private func animateDemoVoiceOpinion(cardID: String, partials: [String]) async {
-        demoVoiceCardID = cardID
-        demoVoiceDraft = ""
-        applyAnimation(AppMotion.resolve(AppMotion.press, reduceMotion: self.reduceMotion)) {
-            demoVoiceListening = true
-        }
-        try? await Task.sleep(nanoseconds: 260_000_000)
-        if Task.isCancelled { return }
-
-        for partial in partials {
-            applyAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: self.reduceMotion)) {
-                demoVoiceDraft = partial
-            }
-            try? await Task.sleep(nanoseconds: 320_000_000)
-            if Task.isCancelled { return }
-        }
-        try? await Task.sleep(nanoseconds: 340_000_000)
-        if Task.isCancelled { return }
-
-        let finalText = partials.last ?? ""
-        applyAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: self.reduceMotion)) {
-            demoVoiceListening = false
-            demoVoiceDraft = ""
-            demoVoiceCardID = nil
-            submitFreeformReply(cardID: cardID, text: finalText)
-        }
     }
 
     private func startGraceTicker() {

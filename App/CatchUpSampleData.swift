@@ -510,4 +510,129 @@ enum CatchUpSampleData {
         ]
     }
 }
+
+extension CatchUpStore {
+    func startMotionTourIfNeeded() {
+        guard tourTask == nil else { return }
+        switch demoMode {
+        case .motionTour: tourTask = Task { await tourWholeDeck() }
+        case .motionTourV2: tourTask = Task { await tourVoiceOpinion() }
+        case .motionTourV3: tourTask = Task { await tourSwipes() }
+        default: break
+        }
+    }
+
+    private func tourWholeDeck() async {
+        guard await pause(0.9) else { return }
+        openDeck(reduceMotion: reduceMotion)
+        guard await pause(1.1) else { return }
+        if let first = engine.currentCard, let option = first.question?.primaryRecommendedOption {
+            applyAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion)) {
+                submitChoice(cardID: first.id, option: option)
+            }
+        }
+        guard await pause(1.7) else { return }
+        await swipe(.right, fingerY: 0.56)
+        guard await pause(0.85) else { return }
+        await swipe(.left, fingerY: 0.42)
+        guard await pause(0.9) else { return }
+        applyAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
+            undoLastSwipe()
+        }
+        guard await pause(0.95) else { return }
+        closeDeck(reduceMotion: reduceMotion)
+    }
+
+    private func tourVoiceOpinion() async {
+        guard await pause(1.2) else { return }
+        await swipe(.right, fingerY: 0.56)
+        guard await pause(0.85) else { return }
+        await swipe(.left, fingerY: 0.42)
+        guard await pause(0.75) else { return }
+        await runDemoChoreography(kind: .pullBack(peakFraction: -0.18, fingerY: 0.50))
+        guard await pause(0.5) else { return }
+        if let card = engine.currentCard {
+            await dictateOpinion(cardID: card.id, partials: CatchUpSampleData.demoVoicePartials())
+        }
+        guard await pause(2) else { return }
+        await flick(.right, fingerY: 0.52)
+    }
+
+    private func tourSwipes() async {
+        guard await pause(0.95) else { return }
+        await swipe(.right, fingerY: 0.56)
+        guard await pause(0.85) else { return }
+        await swipe(.left, fingerY: 0.42)
+        guard await pause(0.8) else { return }
+        await runDemoChoreography(kind: .pullBack(peakFraction: -0.17, fingerY: 0.50))
+        guard await pause(0.65) else { return }
+        await flick(.right, fingerY: 0.52)
+    }
+
+    private func pause(_ seconds: Double) async -> Bool {
+        try? await Task.sleep(for: .seconds(seconds))
+        return !Task.isCancelled
+    }
+
+    private func swipe(_ direction: CatchUpSwipeDirection, fingerY: CGFloat) async {
+        await threeBeatSwipe(direction, fingerY: fingerY, beat1: 0.28, beat2: 0.17)
+    }
+
+    private func flick(_ direction: CatchUpSwipeDirection, fingerY: CGFloat) async {
+        await threeBeatSwipe(
+            direction, fingerY: fingerY, beat1: 0.18, beat2: AppMotion.SwipeChoreography.beat2FastFlickDuration
+        )
+    }
+
+    private func threeBeatSwipe(
+        _ direction: CatchUpSwipeDirection, fingerY: CGFloat, beat1: Double, beat2: Double
+    ) async {
+        await runDemoChoreography(
+            kind: .threeBeatSwipe(
+                direction: direction,
+                fingerY: fingerY,
+                beat1Duration: beat1,
+                beat2Duration: beat2,
+                beat3Duration: AppMotion.SwipeChoreography.beat3ExitDuration
+            )
+        )
+    }
+
+    private func runDemoChoreography(kind: CatchUpDemoChoreography.Kind) async {
+        guard let cardID = engine.currentCard?.id else { return }
+        let run = CatchUpDemoChoreography(
+            id: UUID(),
+            cardID: cardID,
+            kind: kind,
+            startTime: Date.timeIntervalSinceReferenceDate
+        )
+        await withCheckedContinuation { continuation in
+            demoContinuation?.resume()
+            demoContinuation = continuation
+            activeDemoChoreography = run
+        }
+    }
+
+    private func dictateOpinion(cardID: String, partials: [String]) async {
+        demoVoiceCardID = cardID
+        demoVoiceDraft = ""
+        applyAnimation(AppMotion.resolve(AppMotion.press, reduceMotion: reduceMotion)) {
+            demoVoiceListening = true
+        }
+        guard await pause(0.26) else { return }
+        for partial in partials {
+            applyAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion)) {
+                demoVoiceDraft = partial
+            }
+            guard await pause(0.32) else { return }
+        }
+        guard await pause(0.34) else { return }
+        applyAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion)) {
+            demoVoiceListening = false
+            demoVoiceDraft = ""
+            demoVoiceCardID = nil
+            submitFreeformReply(cardID: cardID, text: partials.last ?? "")
+        }
+    }
+}
 #endif
