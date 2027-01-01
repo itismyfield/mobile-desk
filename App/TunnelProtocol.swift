@@ -645,6 +645,29 @@ struct NetworkPlan: Equatable, Sendable {
     }
 }
 
+enum CallMarker {
+    static let prefix = "[[mobiledesk:"
+    private static let pattern = #"(?s)\[\[mobiledesk:.*?(?:\]\]+|\z)"#
+
+    static func isPresent(in text: String) -> Bool { text.contains(prefix) }
+
+    static func removed(from text: String) -> String {
+        guard isPresent(in: text) else { return text }
+        return text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func parts(of raw: String) -> (name: String, value: String)? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasPrefix(prefix),
+              let range = text.range(of: pattern, options: .regularExpression),
+              range == text.startIndex..<text.endIndex, text.hasSuffix("]]") else { return nil }
+        let inner = text.dropFirst(prefix.count).dropLast(2)
+        guard let colon = inner.firstIndex(of: ":") else { return (String(inner), "") }
+        return (String(inner[..<colon]), String(inner[inner.index(after: colon)...]))
+    }
+}
+
 enum SensitiveTextFilter {
     private static let sensitivePatterns: [NSRegularExpression] = [
         "(?i)(?:-----begin\\s+(?:[a-z0-9 ]+\\s+)?private\\s+key-----)",

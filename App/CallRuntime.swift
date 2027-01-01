@@ -604,7 +604,8 @@ final class CallRuntime: SkydiveCommandHost {
             let packet = try CallContextLoader.load(
                 baseRules: Self.baseRules,
                 profile: snapshot.profile,
-                memories: snapshot.memories
+                memories: snapshot.memories,
+                route: .agentDesk
             )
             return (snapshot.profile, snapshot.memories, packet, false)
         }
@@ -657,7 +658,8 @@ final class CallRuntime: SkydiveCommandHost {
         let packet = try CallContextLoader.load(
             baseRules: Self.baseRules,
             profile: profile,
-            memories: resolvedMemories
+            memories: resolvedMemories,
+            route: .agentDesk
         )
         return (profile, resolvedMemories, packet, memoryFetchFailed)
     }
@@ -1538,6 +1540,7 @@ final class CallRuntime: SkydiveCommandHost {
             runtime.commands = SkydiveCommandAdapter(
                 host: runtime,
                 layout: layout,
+                callID: connectionID,
                 initialLedger: runtime.callCommandLedger,
                 onLedgerUpdate: { [weak runtime] id, result in
                     runtime?.callCommandLedger[id] = result
