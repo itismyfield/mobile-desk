@@ -77,7 +77,7 @@ mobile-call-bridge --adk-config "${ADK_CONFIG:?}" --adk-url http://127.0.0.1:879
   --public-origin "https://${BRIDGE_HOST:?}:8446"
 ```
 
-Keep the server running. In a second terminal at the repository root, use a TLS front end such as Tailscale Serve for the device listener only. Keep port 18447 on loopback. If the upstream requires a token, supply it to the server through `MOBILE_CALL_BRIDGE_ADK_TOKEN`. For owner actions, complete the AgentDesk approval prompted by login.
+Keep the server running. In a second terminal at the repository root, use a TLS front end such as Tailscale Serve for the device listener only. Keep port 18447 on loopback. If the upstream requires a token, supply it to the server through `MOBILE_CALL_BRIDGE_ADK_TOKEN`. For owner actions, complete the AgentDesk approval prompted by login. Until you log in, or after the login expires, Catch-Up hides decisions that AgentDesk sent you only by direct message and says so. Notifications, widgets and the Lock Screen show only the title of these decisions.
 
 ```sh
 tailscale serve --bg --https=8446 http://127.0.0.1:8447
@@ -187,7 +187,7 @@ mobile-call-bridge --adk-config "${ADK_CONFIG:?}" --adk-url http://127.0.0.1:879
   --public-origin "https://${BRIDGE_HOST:?}:8446"
 ```
 
-서버를 켜 둔 채 새 터미널을 열고 저장소 최상위 폴더에서 기기용 포트에만 TLS를 설정합니다. 아래 예시는 Tailscale Serve를 씁니다. 소유자용 포트 18447은 Mac 안에서만 접속할 수 있게 두세요. AgentDesk가 토큰을 요구하면 서버를 시작할 때 환경 변수 `MOBILE_CALL_BRIDGE_ADK_TOKEN`으로 전달합니다. 소유자 권한이 필요한 작업은 로그인 명령을 실행한 뒤 AgentDesk 안내에 따라 승인하세요.
+서버를 켜 둔 채 새 터미널을 열고 저장소 최상위 폴더에서 기기용 포트에만 TLS를 설정합니다. 아래 예시는 Tailscale Serve를 씁니다. 소유자용 포트 18447은 Mac 안에서만 접속할 수 있게 두세요. AgentDesk가 토큰을 요구하면 서버를 시작할 때 환경 변수 `MOBILE_CALL_BRIDGE_ADK_TOKEN`으로 전달합니다. 소유자 권한이 필요한 작업은 로그인 명령을 실행한 뒤 AgentDesk 안내에 따라 승인하세요. 로그인하지 않았거나 로그인이 만료되면 AgentDesk가 DM으로만 보낸 결정은 앱에 나오지 않고, 숨겨져 있다는 안내가 나옵니다. 알림, 위젯, 잠금 화면에는 이런 결정의 제목만 표시합니다.
 
 ```sh
 tailscale serve --bg --https=8446 http://127.0.0.1:8447

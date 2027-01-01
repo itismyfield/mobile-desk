@@ -318,6 +318,11 @@ fn delivery(list: &Revocations, key: Option<&str>, now: i64) -> Delivery {
     }
 }
 
+async fn decision_is_shared(adk: &AdkClient, item_id: &str) -> bool {
+    let request_id = item_id.strip_prefix("decision:").unwrap_or(item_id);
+    adk.fetch_decision_detail(request_id, None).await.is_ok()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn poll_and_push_once(
     adk: &AdkClient,
@@ -347,15 +352,22 @@ async fn poll_and_push_once(
         .filter(|s| {
             matches!(
                 *s,
-                "decisions_open" | "decisions_selecting" | "routines_yesterday" | "routines_today"
+                "owner_session"
+                    | "decisions_open"
+                    | "decisions_selecting"
+                    | "routines_yesterday"
+                    | "routines_today"
             )
         })
         .collect();
     partial_sources.sort_unstable();
     partial_sources.dedup();
-    let decisions_complete = !partial_sources
-        .iter()
-        .any(|s| *s == "decisions_open" || *s == "decisions_selecting");
+    let decisions_complete = !partial_sources.iter().any(|s| {
+        matches!(
+            *s,
+            "owner_session" | "decisions_open" | "decisions_selecting"
+        )
+    });
     let routines_complete = !partial_sources
         .iter()
         .any(|s| *s == "routines_yesterday" || *s == "routines_today");
@@ -366,10 +378,17 @@ async fn poll_and_push_once(
         routines_complete,
         |agent_id| catalog.get(agent_id).map(|info| info.display_name()),
     );
-    for item in pending {
+    for mut item in pending {
         if hub.is_acked_for(tracker.bound_key.as_deref(), &item.id) {
             tracker.mark_seen(&item.id);
             continue;
+        }
+        if catchup.owner_session_ready
+            && item.kind == NotifyKind::Decision
+            && item.channel_id.is_empty()
+            && !decision_is_shared(adk, &item.id).await
+        {
+            item.body.clear();
         }
         let agent_name = catalog.get(&item.agent_id).map(|info| info.display_name());
         let _ = hub.publish_notifier_item(&item, agent_name);
@@ -1512,6 +1531,145 @@ mod tests {
         adk_server.await.unwrap();
         let received_ids = phone_server.await.unwrap();
         assert_eq!(received_ids, vec!["decision:req-1", "decision:req-1"]);
+    }
+
+    #[tokio::test]
+    async fn direct_message_decisions_are_pushed_with_only_their_title() {
+        use axum::extract::{Path as AxPath, State};
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+        use serde_json::{Value, json};
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        fn owner(headers: &HeaderMap) -> bool {
+            headers
+                .get("cookie")
+                .is_some_and(|cookie| cookie == "adk_user_session=owner-cookie")
+        }
+
+        let asked = Arc::new(AtomicBool::new(false));
+        let adk_router = Router::new()
+            .route(
+                "/api/user-session",
+                get(|headers: HeaderMap| async move {
+                    Json(json!({"authenticated": owner(&headers), "user": {"role": "owner"}}))
+                }),
+            )
+            .route(
+                "/api/decision-inbox",
+                get(
+                    |State(asked): State<Arc<AtomicBool>>, headers: HeaderMap| async move {
+                        let decision = |id: &str, thread: Value| {
+                            json!({
+                                "request_id": id, "agent_id": "alpha", "title": format!("Title {id}"),
+                                "context": format!("Description {id}"), "lifecycle": "open",
+                                "selectable": true, "created_at": "2026-12-31T02:00:00Z",
+                                "options": [{"ordinal": 1, "label": "Label", "detail": "Detail"}],
+                                "discord": {"thread_id": thread}
+                            })
+                        };
+                        let mut decisions = Vec::new();
+                        if asked.load(Ordering::SeqCst) {
+                            decisions.push(decision("posted", json!("999")));
+                            decisions.push(decision("posting", Value::Null));
+                            if owner(&headers) {
+                                decisions.push(decision("direct", Value::Null));
+                                decisions.push(decision("unclear", Value::Null));
+                            }
+                        }
+                        Json(json!({"decisions": decisions, "next_cursor": null}))
+                    },
+                ),
+            )
+            .route(
+                "/api/decision-inbox/{id}",
+                get(|AxPath(id): AxPath<String>, headers: HeaderMap| async move {
+                    let status = match id.as_str() {
+                        "direct" if !owner(&headers) => StatusCode::NOT_FOUND,
+                        "unclear" => StatusCode::SERVICE_UNAVAILABLE,
+                        _ => StatusCode::OK,
+                    };
+                    (status, Json(json!({"decision": {"request_id": id}})))
+                }),
+            )
+            .fallback(|| async { Json(json!({"runs": [], "transcripts": []})) })
+            .with_state(Arc::clone(&asked));
+        let adk_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let adk_addr = adk_listener.local_addr().unwrap();
+        let adk_server =
+            tokio::spawn(async move { axum::serve(adk_listener, adk_router).await.unwrap() });
+
+        let pushed = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let phone_router = Router::new()
+            .route(
+                "/proxy/notify",
+                post(
+                    |State(pushed): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value>| async move {
+                        pushed.lock().unwrap().push(body);
+                        Json(json!({"ok": true, "delivered": true, "footprint": 1, "peak_footprint": 1}))
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&pushed));
+        let phone_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let phone_addr = phone_listener.local_addr().unwrap().to_string();
+        let phone_server =
+            tokio::spawn(async move { axum::serve(phone_listener, phone_router).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let config = test_config(&tmp, format!("http://{adk_addr}"), phone_addr.clone());
+        std::fs::write(config.owner_session_file.as_ref().unwrap(), "owner-cookie").unwrap();
+        let adk = AdkClient::from_config(&config);
+        let catalog = test_catalog();
+        let mut tracker = NotifyTracker::default();
+        let hub = TaskEventHub::default();
+        let answers = RoutineAnswers::default();
+        let poll = async |tracker: &mut NotifyTracker, delivery: fn() -> Delivery| {
+            poll_and_push_once(
+                &adk,
+                &catalog,
+                &phone_addr,
+                Some("test-token"),
+                1_767_160_000,
+                tracker,
+                &hub,
+                &answers,
+                delivery,
+            )
+            .await
+        };
+
+        assert_eq!(poll(&mut tracker, || Delivery::Send).await, 0);
+        asked.store(true, Ordering::SeqCst);
+        assert_eq!(poll(&mut tracker, || Delivery::Defer).await, 0);
+        assert_eq!(tracker.deferred.len(), 4);
+        let path = tmp.path().join("queue.json");
+        tracker.save(&path).unwrap();
+        let kept = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(poll(&mut tracker, || Delivery::Send).await, 4);
+        adk_server.abort();
+        phone_server.abort();
+
+        let pushed = pushed.lock().unwrap();
+        let sent = |id: &str| {
+            let id = format!("decision:{id}");
+            pushed
+                .iter()
+                .find(|body| body["id"] == id.as_str())
+                .unwrap()
+        };
+        for id in ["posted", "posting"] {
+            assert_eq!(sent(id)["body"], format!("Description {id}"));
+            assert!(kept.contains(&format!("Description {id}")));
+        }
+        for id in ["direct", "unclear"] {
+            let title = sent(id)["title"].as_str().unwrap();
+            assert!(title.ends_with(&format!("Title {id}")), "{title}");
+            assert_eq!(sent(id)["body"], "");
+            assert!(!kept.contains(&format!("Description {id}")));
+        }
     }
 
     #[tokio::test]

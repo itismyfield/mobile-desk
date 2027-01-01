@@ -250,13 +250,14 @@ pub async fn project_catchup(
     let today = kst_date_string(now);
     let yesterday = kst_date_string(now - SECONDS_PER_DAY);
 
-    let (open_res, selecting_res, closed_res, runs_yesterday_res, runs_today_res, owner_cookie) = tokio::join!(
-        adk.fetch_decision_inbox_all_for_status("open"),
-        adk.fetch_decision_inbox_all_for_status("selecting"),
-        adk.fetch_decision_inbox_page("closed", 50, None),
+    let owner_session = adk.owner_session().await;
+    let owner = owner_session.as_ref().ok().and_then(Option::as_deref);
+    let (open_res, selecting_res, closed_res, runs_yesterday_res, runs_today_res) = tokio::join!(
+        adk.fetch_decision_inbox_all_for_status("open", owner),
+        adk.fetch_decision_inbox_all_for_status("selecting", owner),
+        adk.fetch_decision_inbox_page("closed", 50, None, owner),
         adk.fetch_routine_archive(&yesterday, &today, &yesterday, ROUTINE_ARCHIVE_MAX_LIMIT),
         adk.fetch_routine_archive(&yesterday, &today, &today, ROUTINE_ARCHIVE_MAX_LIMIT),
-        adk.read_owner_session_cookie()
     );
 
     let mut partial_errors = Vec::new();
@@ -273,6 +274,9 @@ pub async fn project_catchup(
             reason: failure.1.to_owned(),
         });
     };
+    if let Err(failure) = owner_session {
+        record_failure("owner_session", failure, false);
+    }
     let mut any_primary_succeeded = false;
 
     let mut raw_decisions = Vec::new();
@@ -494,7 +498,7 @@ pub async fn project_catchup(
 
     Ok(CatchUpResponse {
         items,
-        owner_session_ready: owner_cookie.is_some(),
+        owner_session_ready: owner.is_some(),
         partial_errors,
     })
 }

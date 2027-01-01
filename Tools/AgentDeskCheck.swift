@@ -39,6 +39,9 @@ struct AgentDeskCheck {
             try await step("agent list") { try await check.agentList() }
             try await step("messages") { try await check.messages() }
             try await step("catch-up") { try await check.catchUp(title: try setting("CHECK_DECISION")) }
+            try await step("direct message decision") {
+                try await check.catchUp(title: try setting("CHECK_DIRECT_DECISION"))
+            }
             try await step("cards") { try await device.cards(decision: try setting("CHECK_DECISION")) }
             try await step("card place") { try await device.place() }
             try await step("deleted card message") { try await device.deletedMessage() }
