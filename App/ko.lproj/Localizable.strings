@@ -271,6 +271,10 @@
 "bridgeSendConflict" = "같은 요청이 다른 내용으로 이미 접수되었습니다. 내용을 확인한 뒤 다시 보내세요.";
 "chatCopyMessage" = "복사";
 "chatShareMessage" = "공유";
+"chatOriginRoutineNamed %@" = "자동 작업 · %@";
+"chatOriginRoutine" = "자동 작업";
+"chatOriginAgent" = "다른 에이전트";
+"chatOriginDecision" = "결정 답";
 "chatPreviewClose" = "닫기";
 "autoTitle" = "자동 작업";
 "autoEndedSection %lld" = "끝난 작업 %lld개";
