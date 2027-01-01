@@ -15,6 +15,7 @@ use crate::bridge::revocation::{CHECK_TIMEOUT, PARTIAL_REVOKE, RevocationState};
 use crate::bridge::runner::{CallManager, CallSession, CallStartOptions, CompletedTaskContext};
 use crate::bridge::state::{StateStore, constant_time_eq};
 use crate::bridge::task_events::{TaskEventHub, TurnWatchTarget};
+use crate::control::call_device::CallDevice;
 use axum::body::{Body, Bytes};
 use axum::extract::DefaultBodyLimit;
 use axum::extract::rejection::{BytesRejection, JsonRejection, PathRejection};
@@ -35,6 +36,7 @@ use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
+use std::net::SocketAddr;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
@@ -1888,7 +1890,7 @@ struct StartCallRequest {
     #[serde(default)]
     channel_id: Option<String>,
     #[serde(default)]
-    device_udid: Option<String>,
+    control_addresses: Vec<SocketAddr>,
     #[serde(default)]
     call_instruction_packet: Option<String>,
     #[serde(default)]
@@ -1905,11 +1907,11 @@ async fn start_call(
 ) -> Result<Response, Failure> {
     let now = app.now();
     let version = proof::only_header(&headers, "mobile-grant-version");
-    let grant = app
-        .store
-        .lock()
-        .map_err(|_| Failure::INTERNAL)?
-        .versioned_grant(&key, version, now)?;
+    let (grant, only) = {
+        let mut store = app.store.lock().map_err(|_| Failure::INTERNAL)?;
+        let grant = store.versioned_grant(&key, version, now)?;
+        (grant, store.list_grants(now).len() == 1)
+    };
     let Json(req) = body?;
     if !grant.agents.contains(&req.agent_id) {
         return Err(Failure::NOT_FOUND);
@@ -1921,7 +1923,10 @@ async fn start_call(
         req.agent_id.clone(),
         CallStartOptions {
             channel_id,
-            device_udid: req.device_udid,
+            device: CallDevice {
+                addresses: req.control_addresses,
+                only,
+            },
             call_instruction_packet: req.call_instruction_packet,
             model: req.model,
             effort: req.effort,

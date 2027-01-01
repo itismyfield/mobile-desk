@@ -366,6 +366,10 @@ private actor MockBridgeServer {
         requests.map { ($0.method, $0.path) }
     }
 
+    var lastControlAddresses: [String]? {
+        requests.last(where: { $0.path == "/api/mobile/v1/calls" })?.body?["control_addresses"] as? [String]
+    }
+
     func lastRequestStringField(method: String, path: String, key: String) -> String? {
         requests.last(where: { $0.method == method && $0.path == path })?.body?[key] as? String
     }
@@ -688,12 +692,15 @@ enum CallAISelectorCheck {
         })
         let started = try await session.start(
             agentID: "alpha",
+            controlAddresses: ["100.64.0.2:49202"],
             model: "claude-sonnet-5-6",
             effort: "max"
         )
         try expect(started.callID == "call1234" && started.agentID == "alpha", "POST /calls returns call_id")
         let startEffort = await server.lastRequestStringField(method: "POST", path: "/api/mobile/v1/calls", key: "effort")
         try expect(startEffort == "max", "POST /calls passes custom effort verbatim")
+        let startAddresses = await server.lastControlAddresses
+        try expect(startAddresses == ["100.64.0.2:49202"], "POST /calls says where the calling device is controlled")
 
         let receipt = try await session.sendUtterance("29 말고 39로 바꿔줘", originID: "orig-1")
         try expect(receipt.steered && receipt.ackText == "39로 바꿀게요.", "POST /turns returns immediate ack_text")

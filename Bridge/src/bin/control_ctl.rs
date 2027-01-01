@@ -2,6 +2,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::{Parser, Subcommand, ValueEnum};
 use mobile_call_bridge::control::apns::{ApnsClient, ApnsConfig, ApnsError};
 use mobile_call_bridge::control::batch::{BatchAction, BatchInput};
+use mobile_call_bridge::control::call_device::{
+    CALL_DEVICE_ENV, CALL_DEVICE_UNKNOWN, CallDevice, CallTarget,
+};
 use mobile_call_bridge::control::device::LiveDeviceSession;
 use mobile_call_bridge::control::goal::{
     GoalError, ProxyGoalPayload, send_proxy_goal, validate_goal,
@@ -54,6 +57,8 @@ struct Cli {
     apns_config: Option<PathBuf>,
     #[arg(long, global = true, env = "CONTROL_CTL_IN_CALL", hide = true)]
     in_call: bool,
+    #[arg(long, global = true, env = CALL_DEVICE_ENV, hide = true)]
+    call_device: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -366,7 +371,47 @@ async fn connect_hold(
     }
 }
 
-async fn run(cli: Cli) -> Result<String, CliError> {
+async fn aim_at_call_device(cli: &mut Cli) -> Result<(), CliError> {
+    let Some(raw) = cli.call_device.as_deref() else {
+        return Ok(());
+    };
+    let device: CallDevice =
+        serde_json::from_str(raw).map_err(|e| format!("invalid call device: {e}"))?;
+    match device.target(cli.proxy_addr.as_deref()).await {
+        CallTarget::Setup => return Ok(()),
+        CallTarget::SetupProxy => {}
+        CallTarget::OwnProxy => {
+            if cli.proxy_addr.as_deref().is_some_and(|a| !a.is_empty()) {
+                cli.proxy_token = None;
+            }
+            cli.goal_sock = None;
+            cli.proxy_addr = device.addresses.first().map(ToString::to_string);
+            for addr in &device.addresses {
+                let addr = addr.to_string();
+                if let Ok(token) = load_proxy_token(&addr).await {
+                    cli.proxy_token = Some(token);
+                    cli.proxy_addr = Some(addr);
+                    break;
+                }
+            }
+        }
+        CallTarget::Unknown => {
+            return Err(CliError::Json(json!({
+                "ok": false,
+                "code": "call_device_unknown",
+                "error": CALL_DEVICE_UNKNOWN,
+            })));
+        }
+    }
+    cli.hold_sock = None;
+    if let Command::Batch { screenshot_cmd, .. } = &mut cli.command {
+        *screenshot_cmd = None;
+    }
+    Ok(())
+}
+
+async fn run(mut cli: Cli) -> Result<String, CliError> {
+    aim_at_call_device(&mut cli).await?;
     let goal_sock = cli
         .goal_sock
         .as_deref()

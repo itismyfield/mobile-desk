@@ -32,6 +32,15 @@ control-ctl --proxy-addr "$PROXY_ADDR" --goal-sock "$GOAL_SOCK" batch '[{"op":"h
 - 이미 실행됐을 수 있는 동작은 다시 보내지 않는다. `delivery_uncertain`을 `true`로 표시하고 지금 화면을 함께 돌려준다.
 - `batch`와 `launch-no-activate`에는 `--id`로 번호를 붙일 수 있다. 같은 번호가 다시 오면 동작을 반복하지 않고 저장한 결과에 `repeated_id`를 붙여 돌려준다. 최근 64개를 기억하며 상주 프로그램을 다시 켜면 잊는다. 직접 연결할 때는 결과를 저장하지 않는다.
 
+## 기기가 둘 이상일 때
+
+통화 중인 Mac 에이전트는 통화를 건 기기만 조작한다. 앱이 통화를 시작할 때 Mobile Desk VPN에서 쓰는 자기 주소를 브리지에 알리고, 통화 안에서 실행한 `control-ctl`은 `--proxy-addr`, `--hold-sock`이나 명령에 적은 기기보다 이 주소를 먼저 따른다.
+
+- 기기마다 Mac 조작을 한 번씩 허용한다. 기기의 Tailscale 설정에서 이 Mac을 누른 뒤 `control-ctl --proxy-addr <기기의 Tailscale IP>:49202 claim`을 실행한다. 통화에서는 IP 주소로 토큰을 찾으므로 기기 이름 대신 IP를 쓴다.
+- 허용하지 않은 기기에서 통화하면 조작하지 않고 에이전트에게 이유를 알린다. 다른 기기로 넘어가지 않는다.
+- Mobile Desk VPN이 꺼져 있거나 앱이 예전 버전이면 어느 기기인지 알 수 없다. 이때 연결된 기기가 둘 이상이면 `call_device_unknown`으로 거절한다.
+- 연결된 기기가 하나면 브리지에 설정한 대상을 그대로 쓴다. 설정한 대상이 다른 기기의 Tailscale 주소일 때만 통화를 건 기기로 바꾼다.
+
 ## 화면 읽기와 글자 넣기
 
 `control-ctl`은 조작에 쓰는 연결로 Apple의 원격 손쉬운 사용 서비스를 열어 화면의 글자, 값, 위치를 읽는다. 따로 설정할 외부 명령은 없다.

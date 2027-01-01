@@ -4,6 +4,7 @@ use crate::bridge::handoff::{Desk, Order, Report, Reports, recent_chat, recent_c
 use crate::bridge::reply::Failure;
 use crate::bridge::state::atomic_write_private;
 use crate::control::batch::supported_setting_names;
+use crate::control::call_device::{CALL_DEVICE_ENV, CALL_DEVICE_UNKNOWN, CallDevice};
 use futures::future::join_all;
 use mobile_desk_control::input::SETTINGS_BUNDLE;
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,7 @@ const INITIAL_GOAL_MESSAGE: &str = "요청 확인 중";
 const AGENT_WORKING_MESSAGE: &str = "에이전트가 작업 중";
 const RECENT_CHAT_WAIT: Duration = Duration::from_secs(1);
 const INTERIM_MESSAGE: &str = "잠시만요, 처리하고 있어요.";
+const SAME_DEVICE_RULE: &str = "If this device cannot be controlled, tell the owner so. Never control another device instead, and do not hand the control over to the agent.";
 const RETRY_PREAMBLE: &str = "[이전 시도가 중단되거나 실패해 일부 동작이 이미 실행되었을 수 있습니다. 현재 화면과 상태를 먼저 확인한 뒤 이어서 완료하세요.]\n";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -176,7 +178,7 @@ pub struct TurnReceipt {
 #[derive(Debug, Clone, Default)]
 pub struct CallStartOptions {
     pub channel_id: Option<String>,
-    pub device_udid: Option<String>,
+    pub device: CallDevice,
     pub call_instruction_packet: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -244,6 +246,7 @@ impl ActiveProcess {
         model: &str,
         effort: &str,
         prompt_file: &PathBuf,
+        device: &CallDevice,
     ) -> Result<Self, String> {
         let mut cmd = Command::new(&config.claude_bin);
         cmd.args([
@@ -273,7 +276,10 @@ impl ActiveProcess {
         if let Some(mcp_path) = &config.mcp_config {
             cmd.arg("--mcp-config").arg(mcp_path);
         }
+        let device = serde_json::to_string(device)
+            .map_err(|err| format!("failed to encode the call device: {err}"))?;
         cmd.env("CONTROL_CTL_IN_CALL", "true");
+        cmd.env(CALL_DEVICE_ENV, device);
         if let Some(screenshot_cmd) = config
             .screenshot_cmd
             .as_deref()
@@ -465,7 +471,7 @@ pub fn assemble_system_prompt(
     config: &BridgeConfig,
     catalog: &AgentCatalog,
     agent_id: &str,
-    device_udid: Option<&str>,
+    device: &CallDevice,
     call_instruction_packet: Option<&str>,
 ) -> String {
     let mut sections = Vec::new();
@@ -478,7 +484,7 @@ pub fn assemble_system_prompt(
     {
         sections.push(format!("## Call Instruction Packet\n{packet}"));
     }
-    let udid_hint = device_udid.unwrap_or("<udid>");
+    let udid_hint = if device.only { "<udid>" } else { "call-device" };
     let mut phone_lines = vec![
         "## Phone Control Tools".to_owned(),
         format!(
@@ -536,6 +542,14 @@ pub fn assemble_system_prompt(
         control = config.control_ctl,
         udid = udid_hint
     ));
+    if device.is_unknown() {
+        phone_lines.truncate(1);
+        phone_lines.push(format!("- {CALL_DEVICE_UNKNOWN} {SAME_DEVICE_RULE}"));
+    } else if !device.only {
+        phone_lines.push(format!(
+            "- These commands reach only the device that started this call, whatever target you give them. {SAME_DEVICE_RULE}"
+        ));
+    }
     phone_lines.push(
         "- Emit `[[mobiledesk:goal:<short goal>]]` when starting a major step so the live call UI updates."
             .to_owned(),
@@ -1261,11 +1275,6 @@ impl CallSession {
         {
             return Err(Failure::INVALID);
         }
-        if let Some(udid) = &options.device_udid
-            && (udid.trim().is_empty() || udid.len() > 128 || udid.chars().any(char::is_control))
-        {
-            return Err(Failure::INVALID);
-        }
         let initial_model = match options.model {
             Some(m) => {
                 if !valid_override_token(&m) {
@@ -1291,7 +1300,7 @@ impl CallSession {
             &config,
             &catalog,
             &agent_id,
-            options.device_udid.as_deref(),
+            &options.device,
             options.call_instruction_packet.as_deref(),
         );
         let prompt_file = config
@@ -1308,6 +1317,7 @@ impl CallSession {
             &initial_model,
             &initial_effort,
             &prompt_file,
+            &options.device,
         )
         .await
         {
@@ -1384,6 +1394,7 @@ impl CallSession {
                     initial_model,
                     initial_effort,
                     prompt_file,
+                    options.device,
                     loading_chat,
                 )
                 .await;
@@ -1824,6 +1835,7 @@ impl CallSession {
         mut current_model: String,
         mut current_effort: String,
         prompt_file: PathBuf,
+        device: CallDevice,
         loading_chat: tokio::task::JoinHandle<Option<String>>,
     ) {
         let mut loading_chat = Some(loading_chat);
@@ -1964,6 +1976,7 @@ impl CallSession {
                         &current_model,
                         &current_effort,
                         &prompt_file,
+                        &device,
                     )
                     .await
                     {
