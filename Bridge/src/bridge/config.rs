@@ -17,7 +17,6 @@ pub struct AgentInfo {
     pub name: String,
     pub name_ko: Option<String>,
     pub avatar_emoji: Option<String>,
-    pub peer_keywords: Vec<String>,
     #[serde(default)]
     pub channels: Vec<AgentChannelInfo>,
     #[serde(skip)]
@@ -94,8 +93,6 @@ struct RawAgent {
     name_ko: Option<String>,
     #[serde(default)]
     avatar_emoji: Option<String>,
-    #[serde(default)]
-    peer_keywords: Vec<String>,
     #[serde(default)]
     prompt_file: Option<String>,
     #[serde(default)]
@@ -257,7 +254,6 @@ impl AgentCatalog {
                     name,
                     name_ko: entry.name_ko,
                     avatar_emoji: entry.avatar_emoji,
-                    peer_keywords: entry.peer_keywords,
                     channels,
                     prompt_file: prompt_path,
                 },
@@ -294,32 +290,6 @@ impl AgentCatalog {
         };
         fs::read_to_string(path).unwrap_or_default()
     }
-
-    pub fn peer_directory_for(&self, self_id: &str) -> String {
-        let mut lines = Vec::new();
-        for peer in self.agents.values() {
-            if peer.id == self_id {
-                continue;
-            }
-            let title = match &peer.name_ko {
-                Some(ko) if !ko.trim().is_empty() && ko != &peer.name => {
-                    format!("{} ({})", peer.name, ko)
-                }
-                _ => peer.name.clone(),
-            };
-            if peer.peer_keywords.is_empty() {
-                lines.push(format!("- {}: {}", peer.id, title));
-            } else {
-                lines.push(format!(
-                    "- {}: {} [{}]",
-                    peer.id,
-                    title,
-                    peer.peer_keywords.join(", ")
-                ));
-            }
-        }
-        lines.join("\n")
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -348,7 +318,6 @@ pub struct BridgeConfig {
     pub screenshot_cmd: Option<String>,
     pub claude_bin: String,
     pub mcp_config: Option<PathBuf>,
-    pub agentdesk_bin: String,
     pub adk_base_url: String,
     pub device_status_base_url: Option<String>,
     pub adk_token: Option<String>,
@@ -420,7 +389,6 @@ pub(crate) mod fixtures {
             screenshot_cmd: None,
             claude_bin: "claude".to_owned(),
             mcp_config: None,
-            agentdesk_bin: "agentdesk".to_owned(),
             adk_base_url: adk_url,
             device_status_base_url: None,
             adk_token: None,
@@ -453,7 +421,6 @@ pub(crate) mod fixtures {
             name: "Alpha Assistant".to_owned(),
             name_ko: Some("알파 비서".to_owned()),
             avatar_emoji: None,
-            peer_keywords: Vec::new(),
             channels: Vec::new(),
             prompt_file: None,
         }])

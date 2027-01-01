@@ -2,6 +2,7 @@ pub mod adk;
 pub mod automations;
 pub mod catchup;
 pub mod config;
+mod handoff;
 pub mod notifier;
 pub mod owner;
 pub mod proof;

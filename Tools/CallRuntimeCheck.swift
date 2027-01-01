@@ -1418,7 +1418,7 @@ private enum CallRuntimeCheck {
                 BridgeCallTurnReceipt(turnID: nil, callID: "pc-reconnect-1", originID: originID, steered: false, stopped: false, ackText: nil)
             }
 
-            func stopCurrentTurn() async throws {}
+            func stopCurrentTurn(spoken: String?) async throws {}
 
             @discardableResult
             func close() async -> BridgeError? {
@@ -1781,7 +1781,7 @@ private enum CallRuntimeCheck {
                 recordedTasks.append(event)
                 return true
             }
-            func stopCurrentTurn() async throws {}
+            func stopCurrentTurn(spoken: String?) async throws {}
             @discardableResult
             func close() async -> BridgeError? {
                 continuation?.finish()
