@@ -269,7 +269,7 @@ final class ChatModel {
         }
 
         if connected {
-            refreshAll()
+            refreshAll(force: false)
         } else {
             onEvent(.refreshUpdates)
         }
@@ -390,7 +390,7 @@ final class ChatModel {
         )
     }
 
-    func refreshAll() {
+    func refreshAll(force: Bool = true) {
         guard !isDemo else { return }
         work?.cancel()
         olderWork?.cancel()
@@ -402,7 +402,7 @@ final class ChatModel {
         work = Task {
             defer { busy = false }
             do {
-                let freshAgents = try await client.fetchAgents()
+                let freshAgents = try await client.loadSharedAgents(force: force)
                 guard conversationSwitchToken == token else { return }
                 let resolved = BridgeClient.resolvedSelection(
                     currentAgentID: selectedAgentID,

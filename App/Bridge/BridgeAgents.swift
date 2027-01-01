@@ -97,7 +97,32 @@ enum BridgeSelectionState: Equatable, Sendable {
     case missingChannel(agentID: String, channelID: String)
 }
 
+actor BridgeAgentsFreshness {
+    private var stamp: (base: URL, grantVersion: String, fetchedAt: Int64)?
+
+    func isFresh(base: URL, grantVersion: String, now: Int64, maxAge: Int64) -> Bool {
+        guard maxAge > 0, let stamp,
+              stamp.base == base, stamp.grantVersion == grantVersion,
+              now >= stamp.fetchedAt, (now - stamp.fetchedAt) <= maxAge else {
+            return false
+        }
+        return true
+    }
+
+    func record(base: URL, grantVersion: String, at timestamp: Int64) {
+        stamp = (base, grantVersion, timestamp)
+    }
+
+    func clear(base: URL, grantVersion: String) {
+        if stamp?.base == base && stamp?.grantVersion == grantVersion {
+            stamp = nil
+        }
+    }
+}
+
 extension BridgeClient {
+    static let defaultAgentsFreshnessSeconds: Int64 = 15
+
     static func resolvedSelection(
         currentAgentID: String?,
         currentChannelID: String?,
@@ -128,16 +153,53 @@ extension BridgeClient {
         return available.first?.id
     }
 
+    func loadSharedAgents(
+        force: Bool = false,
+        retryOnServiceUnavailable: Bool = true
+    ) async throws -> [BridgeAgent] {
+        let (base, expectedGrantVersion) = try await requireGrant()
+        if !force,
+           await agentsFreshness.isFresh(
+               base: base,
+               grantVersion: expectedGrantVersion,
+               now: now(),
+               maxAge: Self.defaultAgentsFreshnessSeconds
+           ) {
+            let snapshot = await store.current()
+            if snapshot.bridgeURL == base.absoluteString, snapshot.grantVersion == expectedGrantVersion {
+                return snapshot.agents
+            }
+        }
+        return try await fetchAgents(retryOnServiceUnavailable: retryOnServiceUnavailable)
+    }
+
     func fetchAgents(retryOnServiceUnavailable: Bool = true) async throws -> [BridgeAgent] {
         let (base, expectedGrantVersion) = try await requireGrant()
-        let (data, status) = try await send(
-            base: base, method: "GET", path: "/api/mobile/v1/agents",
-            grantVersion: nil, jsonBody: nil, retryOnServiceUnavailable: retryOnServiceUnavailable
-        )
-        guard status == 200 else {
-            throw await handleFailure(status: status, data: data)
+        let data: Data
+        let status: Int
+        do {
+            (data, status) = try await send(
+                base: base, method: "GET", path: "/api/mobile/v1/agents",
+                grantVersion: nil, jsonBody: nil, retryOnServiceUnavailable: retryOnServiceUnavailable
+            )
+        } catch {
+            let isCancel = (error is CancellationError) || ((error as? URLError)?.code == .cancelled)
+            if !isCancel {
+                await agentsFreshness.clear(base: base, grantVersion: expectedGrantVersion)
+            }
+            throw error
         }
-        let grant = try decodeGrant(data: data, bridgeURL: base.absoluteString)
+        guard status == 200 else {
+            await agentsFreshness.clear(base: base, grantVersion: expectedGrantVersion)
+            throw await handleFailure(status: status, data: data, expectedGrantVersion: expectedGrantVersion)
+        }
+        let grant: BridgeGrant
+        do {
+            grant = try decodeGrant(data: data, bridgeURL: base.absoluteString)
+        } catch {
+            await agentsFreshness.clear(base: base, grantVersion: expectedGrantVersion)
+            throw error
+        }
         try? await store.update { state in
             guard state.grantVersion == expectedGrantVersion else { return }
             state.grantVersion = grant.grantVersion
@@ -161,6 +223,12 @@ extension BridgeClient {
                 break
             }
         }
+        let current = await store.current()
+        guard current.bridgeURL == base.absoluteString,
+              current.grantVersion == grant.grantVersion else {
+            throw BridgeError.notPaired
+        }
+        await agentsFreshness.record(base: base, grantVersion: grant.grantVersion, at: now())
         return grant.agents
     }
 }

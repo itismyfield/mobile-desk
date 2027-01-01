@@ -12,6 +12,7 @@ actor ScreenControlCallLoop {
         let onTurn: (@Sendable (Int, Int, Int, Int, String) async -> Void)?
         let onFinish: (@Sendable (String, Int, Int) async -> Void)?
         let onAsk: (@Sendable (String) async -> Void)?
+        let onFail: (@Sendable (String) async -> Void)?
 
         init(
             capture: @escaping @Sendable (ContinuousClock.Instant?) async throws -> ScreenControlFrame,
@@ -22,7 +23,8 @@ actor ScreenControlCallLoop {
             teardown: @escaping @Sendable () -> Void,
             onTurn: (@Sendable (Int, Int, Int, Int, String) async -> Void)? = nil,
             onFinish: (@Sendable (String, Int, Int) async -> Void)? = nil,
-            onAsk: (@Sendable (String) async -> Void)? = nil
+            onAsk: (@Sendable (String) async -> Void)? = nil,
+            onFail: (@Sendable (String) async -> Void)? = nil
         ) {
             self.capture = capture
             self.dispatch = dispatch
@@ -33,6 +35,7 @@ actor ScreenControlCallLoop {
             self.onTurn = onTurn
             self.onFinish = onFinish
             self.onAsk = onAsk
+            self.onFail = onFail
         }
     }
 
@@ -84,15 +87,29 @@ actor ScreenControlCallLoop {
         }
     }
 
+    private static func hasRemainingWork(in commands: [ScreenControlCommand], after index: Int) -> Bool {
+        commands[(index + 1)...].contains { next in
+            switch next {
+            case .act, .ask, .fail: return true
+            case .goal, .answer, .malformed: return false
+            }
+        }
+    }
+
     private static func normalized(_ commands: [ScreenControlCommand]) -> [ScreenControlCommand] {
         var result: [ScreenControlCommand] = []
-        for command in commands {
+        for (index, command) in commands.enumerated() {
             switch command {
             case .goal: continue
+            case .answer:
+                if hasRemainingWork(in: commands, after: index) {
+                    continue
+                }
+                return result + [command]
             case .act(.openApp(let name, let bundleID)):
                 let app = name.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
                 return result + [.act(.openApp(name: app, bundleID: bundleID))]
-            case .act(.openSetting), .act(.openURL), .malformed, .ask, .answer:
+            case .act(.openSetting), .act(.openURL), .malformed, .ask, .fail:
                 return result + [command]
             case .act: result.append(command)
             }
@@ -161,10 +178,11 @@ actor ScreenControlCallLoop {
                 case .goal: return "goal"
                 case .ask: return "ask"
                 case .answer: return "answer"
+                case .fail: return "fail"
                 case .malformed: return "malformed"
                 }
             }.joined(separator: ",")
-            batch: for command in commands {
+            batch: for (index, command) in commands.enumerated() {
                 try Task.checkCancellation()
                 switch command {
                 case .act(let step):
@@ -191,9 +209,29 @@ actor ScreenControlCallLoop {
                     await ask(text, about: prompt, after: prior, completed: completed)
                     return
                 case .answer(let text):
+                    if Self.hasRemainingWork(in: commands, after: index) {
+                        await hooks.speak(text)
+                        continue batch
+                    }
+                    for next in commands[(index + 1)...] {
+                        if case .goal(let g) = next {
+                            await hooks.goal(g)
+                        }
+                    }
                     await hooks.onTurn?(turnIndex, captureMs, modelMs, Self.milliseconds(since: dispatchStart), summary)
                     await hooks.onFinish?("answer", turnIndex, Self.milliseconds(since: runStart))
                     await hooks.speak(text)
+                    return
+                case .fail(let reason):
+                    for next in commands[(index + 1)...] {
+                        if case .goal(let g) = next {
+                            await hooks.goal(g)
+                        }
+                    }
+                    await hooks.onTurn?(turnIndex, captureMs, modelMs, Self.milliseconds(since: dispatchStart), summary)
+                    await hooks.onFinish?("fail", turnIndex, Self.milliseconds(since: runStart))
+                    await hooks.onFail?(reason)
+                    await hooks.speak(reason)
                     return
                 }
             }

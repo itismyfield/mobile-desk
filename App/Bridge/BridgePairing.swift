@@ -93,6 +93,7 @@ extension BridgeClient {
                 state.selectedChannelID = selected.channels.first?.id
             }
         }
+        await agentsFreshness.record(base: base, grantVersion: grant.grantVersion, at: now())
         return grant
     }
 

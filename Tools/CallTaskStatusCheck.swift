@@ -16,6 +16,7 @@ struct CallTaskStatusCheck {
     static func main() throws {
         try taskStatesAndUrgency()
         try failedTaskSpeaksShortReason()
+        try failureKeepsOnlyItsOwnTitle()
         try announcementQueueSpeechWaitAndDedup()
         try endOfCallDrainsUnspoken()
         try promptInjectionDataOnlyFormatting()
@@ -50,6 +51,24 @@ struct CallTaskStatusCheck {
         controller.beginTask(goal: "Deploy release")
         controller.markUnknown()
         try check(controller.card?.state == .unknown && controller.liveActivityUrgency == .normal, "unknown result state")
+    }
+
+    private static func failureKeepsOnlyItsOwnTitle() throws {
+        let nextRequest = CallTaskStatusController()
+        nextRequest.beginTask(goal: "Add 14 and 29")
+        nextRequest.markDone()
+        _ = nextRequest.markFailed(reason: "The button is not on the screen")
+        try check(nextRequest.card?.state == .failed && nextRequest.card?.goal == "", "a new failure does not take the finished task's title")
+        nextRequest.beginTask(goal: "Press the button")
+        _ = nextRequest.markFailed(reason: "The button is not on the screen")
+        _ = nextRequest.markFailed(reason: "The button is not on the screen")
+        try check(nextRequest.card?.goal == "Press the button", "reporting the same failure twice keeps its title")
+        nextRequest.requestAnswer(question: "Try another button?")
+        try check(nextRequest.card?.goal == "", "a new question does not take the failed task's title")
+        nextRequest.beginTask(goal: "Book a table")
+        nextRequest.requestAnswer(question: "For two people?")
+        _ = nextRequest.markFailed(reason: "No table is free")
+        try check(nextRequest.card?.goal == "Book a table", "a question keeps the title of its own task")
     }
 
     private static func failedTaskSpeaksShortReason() throws {

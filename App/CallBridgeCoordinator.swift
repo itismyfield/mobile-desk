@@ -92,10 +92,10 @@ extension CallRuntime {
     private static let bridgeLogger = Logger(subsystem: "org.example.MobileDesk", category: "CallBridge")
     #endif
 
-    static func makeBridgeProbe(client: BridgeClient = .shared) -> @Sendable () async -> CallPCBridgeStatus {
-        {
+    static func makeBridgeProbe(client: BridgeClient = .shared) -> @Sendable (Bool) async -> CallPCBridgeStatus {
+        { force in
             do {
-                let agents = try await client.fetchAgents(retryOnServiceUnavailable: false)
+                let agents = try await client.loadSharedAgents(force: force, retryOnServiceUnavailable: false)
                 return .reachable(agents: agents)
             } catch {
                 return .unreachable
@@ -129,12 +129,19 @@ extension CallRuntime {
         applyPCBridgeStatus(status)
     }
 
-    func refreshPCBridgeStatus() async {
+    func refreshPCBridgeStatus(force: Bool = true) async {
         guard let pcBridgeProbe else { return }
-        if !pcBridgeStatus.isReachable {
+        let previous = pcBridgeStatus
+        if !previous.isReachable {
             applyPCBridgeStatus(.checking)
         }
-        let next = await pcBridgeProbe()
+        let next = await pcBridgeProbe(force)
+        if Task.isCancelled {
+            if pcBridgeStatus == .checking {
+                applyPCBridgeStatus(previous)
+            }
+            return
+        }
         setPCBridgeStatus(next)
     }
 
@@ -142,7 +149,7 @@ extension CallRuntime {
         #if DEBUG
         if modelSheetDemoActive { return }
         #endif
-        await refreshPCBridgeStatus()
+        await refreshPCBridgeStatus(force: false)
     }
 
     #if DEBUG
@@ -379,6 +386,9 @@ extension CallRuntime {
             guard let self, self.connectionID == id, !Task.isCancelled else { return }
             self.taskStatus.requestAnswer(question: question)
             self.syncLiveActivityOnPublish()
+        }, onFail: { @MainActor [weak self] reason in
+            guard let self, self.connectionID == id, !Task.isCancelled else { return }
+            self.failCurrentTask(reason: reason, speak: false)
         })
         let loop = ScreenControlCallLoop(model: screenControlModel, instructions: request.packet.instructions, hooks: hooks)
         activeBridgeCall = ActiveBridgeCallState(connectionID: id, backend: .screenControl(loop), audioPolicy: policy)

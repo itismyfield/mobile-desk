@@ -74,9 +74,10 @@ final class BridgeClient: Sendable {
     let transport: Transport
     let fileUploadTransport: FileUploadTransport?
     let usesCustomTransport: Bool
-    private let now: NowProvider
+    let now: NowProvider
     let retryDelay: Duration
     private let reads = BridgeReads()
+    let agentsFreshness = BridgeAgentsFreshness()
 
     init(
         store: BridgeLocalStore = BridgeLocalStore(),
@@ -214,45 +215,8 @@ final class BridgeClient: Sendable {
         verifyStoreGrant: Bool = true
     ) async throws -> (Data, Int) {
         let retries = retryOnServiceUnavailable ? 3 : 0
-        let load: @Sendable () async throws -> (Data, Int) = {
-            try await self.load(
-                base: base,
-                method: method,
-                path: path,
-                queryItems: queryItems,
-                grantVersion: grantVersion,
-                jsonBody: jsonBody,
-                timeoutInterval: timeoutInterval,
-                retries: retries,
-                verifyStoreGrant: verifyStoreGrant
-            )
-        }
-        guard method == "GET" else {
-            let result: Result<(Data, Int), Error>
-            do { result = .success(try await load()) } catch { result = .failure(error) }
-            await reads.startOver()
-            return try result.get()
-        }
-        let key = BridgeReads.Key(
-            base: base, path: path, queryItems: queryItems, grantVersion: grantVersion,
-            timeoutInterval: timeoutInterval, retries: retries
-        )
-        return try await reads.response(for: key, load: load)
-    }
-
-    private func load(
-        base: URL,
-        method: String,
-        path: String,
-        queryItems: [URLQueryItem],
-        grantVersion: String?,
-        jsonBody: Data?,
-        timeoutInterval: TimeInterval,
-        retries: Int,
-        verifyStoreGrant: Bool
-    ) async throws -> (Data, Int) {
-        for attempt in 0...retries {
-            let request = try buildRequest(
+        let singleAttempt: @Sendable () async throws -> (Data, Int) = {
+            try await self.loadOnce(
                 base: base,
                 method: method,
                 path: path,
@@ -261,30 +225,69 @@ final class BridgeClient: Sendable {
                 jsonBody: jsonBody,
                 timeoutInterval: timeoutInterval
             )
-
-            let (data, response): (Data, URLResponse)
-            do {
-                (data, response) = try await transport(request)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let urlError as URLError where urlError.code == .cancelled {
-                throw urlError
-            } catch let urlError as URLError where urlError.code == .timedOut || urlError.code == .networkConnectionLost {
-                throw BridgeError.timedOut
-            } catch {
-                throw BridgeError.unreachable
-            }
-            guard let http = response as? HTTPURLResponse else {
-                throw BridgeError.invalidResponse
-            }
-            guard http.statusCode == 503 else { return (data, http.statusCode) }
-            guard attempt < retries else { break }
-            try await Task.sleep(for: retryDelay)
-            if verifyStoreGrant, let grantVersion, await store.current().grantVersion != grantVersion {
-                throw BridgeError.notPaired
-            }
         }
-        throw BridgeError.serviceUnavailable
+        let key = BridgeReads.Key(
+            base: base, path: path, queryItems: queryItems, grantVersion: grantVersion,
+            timeoutInterval: timeoutInterval
+        )
+        let execute: () async throws -> (Data, Int) = {
+            for attempt in 0...retries {
+                let (data, status) = method == "GET"
+                    ? try await self.reads.response(for: key, load: singleAttempt)
+                    : try await singleAttempt()
+                guard status == 503 else { return (data, status) }
+                guard attempt < retries else { break }
+                try await Task.sleep(for: self.retryDelay)
+                if verifyStoreGrant, let grantVersion, await self.store.current().grantVersion != grantVersion {
+                    throw BridgeError.notPaired
+                }
+            }
+            throw BridgeError.serviceUnavailable
+        }
+        guard method == "GET" else {
+            let result: Result<(Data, Int), Error>
+            do { result = .success(try await execute()) } catch { result = .failure(error) }
+            await reads.startOver()
+            return try result.get()
+        }
+        return try await execute()
+    }
+
+    private func loadOnce(
+        base: URL,
+        method: String,
+        path: String,
+        queryItems: [URLQueryItem],
+        grantVersion: String?,
+        jsonBody: Data?,
+        timeoutInterval: TimeInterval
+    ) async throws -> (Data, Int) {
+        let request = try buildRequest(
+            base: base,
+            method: method,
+            path: path,
+            queryItems: queryItems,
+            grantVersion: grantVersion,
+            jsonBody: jsonBody,
+            timeoutInterval: timeoutInterval
+        )
+
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await transport(request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw urlError
+        } catch let urlError as URLError where urlError.code == .timedOut || urlError.code == .networkConnectionLost {
+            throw BridgeError.timedOut
+        } catch {
+            throw BridgeError.unreachable
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw BridgeError.invalidResponse
+        }
+        return (data, http.statusCode)
     }
 
     func handleFailure(status: Int, data: Data, expectedGrantVersion: String? = nil) async -> BridgeError {

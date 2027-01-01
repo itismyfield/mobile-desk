@@ -98,7 +98,7 @@ final class CallTaskStatusController {
 
     func requestAnswer(question: String) {
         let cleanedQuestion = Self.sanitizeResultText(question, maxUTF8Bytes: 240)
-        let currentGoal = card?.goal ?? ""
+        let currentGoal = isTaskActive ? card?.goal ?? "" : ""
         card = CallTaskCardState(
             state: .needsAnswer,
             goal: currentGoal,
@@ -130,7 +130,8 @@ final class CallTaskStatusController {
         let shortReason = cleaned.isEmpty
             ? AppStrings.text("callTaskFailedDefaultReason", defaultValue: "The task could not be completed.", defaults: store)
             : cleaned
-        let currentGoal = card?.goal ?? ""
+        let sameTask = isTaskActive || card?.reason == shortReason
+        let currentGoal = sameTask ? card?.goal ?? "" : ""
         card = CallTaskCardState(state: .failed, goal: currentGoal, reason: shortReason)
         let prefix = AppStrings.text("callTaskFailedSpokenPrefix", defaultValue: "Task failed.", defaults: store)
         let spoken = "\(prefix) \(shortReason)"

@@ -212,7 +212,7 @@ struct Chat: View {
             }
             .onChange(of: phase) { oldPhase, newPhase in
                 if newPhase == .active, oldPhase != .active, model.initialLoaded, model.connected {
-                    model.refreshAll()
+                    model.refreshAll(force: false)
                 } else if newPhase != .active {
                     model.flushCurrentConversationState()
                     if newPhase == .background || !voice.requesting {

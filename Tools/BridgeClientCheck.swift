@@ -1644,6 +1644,248 @@ struct BridgeClientCheck {
             "clearLocalSession wipes grant and all cached conversation messages"
         )
 
+        try await verifySharedAgentsLoading()
+
         print("BridgeClientCheck passed (\(checks.withLock { $0 }) checks)")
+    }
+
+    private static func verifySharedAgentsLoading() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bridge-shared-agents-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        actor SharedAgentsMock {
+            var requestCount = 0
+            var grantVersion = "gv-shared-1"
+            var agentID = "alpha"
+            var failNext = false
+            var failCount = 0
+            var malformedNext = false
+            private var holdNext = false
+            private var entered: CheckedContinuation<Void, Never>?
+            private var release: CheckedContinuation<Void, Never>?
+            private var requestEntered = false
+
+            func armGate() {
+                holdNext = true
+                requestEntered = false
+            }
+
+            func waitUntilEntered() async {
+                if requestEntered { return }
+                await withCheckedContinuation { entered = $0 }
+            }
+
+            func releaseGate() {
+                holdNext = false
+                let cont = release
+                release = nil
+                cont?.resume()
+            }
+
+            func setFailNext(_ value: Bool) { failNext = value }
+            func setFailCount(_ value: Int) { failCount = value }
+            func setMalformedNext(_ value: Bool) { malformedNext = value }
+            func setGrant(_ version: String, agentID: String) {
+                self.grantVersion = version
+                self.agentID = agentID
+            }
+
+            func handle(_ request: URLRequest) async throws -> (Data, URLResponse) {
+                guard let url = request.url else { throw URLError(.badURL) }
+                requestCount += 1
+                let shouldHold = holdNext
+                if holdNext { holdNext = false }
+                let shouldFail = failNext || failCount > 0
+                if failNext { failNext = false }
+                if failCount > 0 { failCount -= 1 }
+                let shouldMalform = malformedNext
+                if malformedNext { malformedNext = false }
+                let gv = grantVersion
+                let id = agentID
+                if shouldHold {
+                    requestEntered = true
+                    let notify = entered
+                    entered = nil
+                    notify?.resume()
+                    await withCheckedContinuation { release = $0 }
+                }
+                if shouldFail {
+                    let resp = HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil)!
+                    return (Data(#"{"error":"unavailable"}"#.utf8), resp)
+                }
+                if shouldMalform {
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    return (Data("not-json".utf8), resp)
+                }
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                let body = """
+                {"agents":["\(id)"],"agent_details":[{"id":"\(id)","name":"\(id.capitalized)","channels":[{"id":"ch-1","name":"\(id)-cc","provider":"claude"}]}],"grant_version":"\(gv)","expires_in":3600}
+                """
+                return (Data(body.utf8), resp)
+            }
+        }
+
+        let mock = SharedAgentsMock()
+        let clockBox = Mutex<Int64>(1_700_000_000)
+        let store = BridgeLocalStore(directory: dir)
+        let keyStore = InMemoryBridgeKeyStore()
+        try await store.update { state in
+            state.bridgeURL = "https://mac-a.example.test"
+            state.grantVersion = "gv-shared-1"
+        }
+        let client = BridgeClient(
+            store: store,
+            keyStore: keyStore,
+            now: { clockBox.withLock { $0 } },
+            retryDelay: .milliseconds(1),
+            transport: { try await mock.handle($0) }
+        )
+
+        await mock.armGate()
+        let concurrentChat = Task { try await client.loadSharedAgents(force: false, retryOnServiceUnavailable: true) }
+        await mock.waitUntilEntered()
+        let concurrentCall = Task { try await client.loadSharedAgents(force: false, retryOnServiceUnavailable: false) }
+        try await Task.sleep(for: .milliseconds(20))
+        await mock.releaseGate()
+        let (chatAgents, callAgents) = try await (concurrentChat.value, concurrentCall.value)
+        try expect(chatAgents.map(\.id) == ["alpha"] && callAgents.map(\.id) == ["alpha"], "concurrent shared loads return same agents")
+        let afterConcurrent = await mock.requestCount
+        try expect(afterConcurrent == 1, "concurrent loads with different retry flags coalesce via BridgeReads (2 -> 1)")
+
+        _ = try await client.loadSharedAgents(force: false)
+        _ = try await client.loadSharedAgents(force: false, retryOnServiceUnavailable: false)
+        _ = try await client.loadSharedAgents(force: false)
+        let afterTabSwitches = await mock.requestCount
+        try expect(afterTabSwitches == 1, "5 cross-screen loads within 15s use 1 request total (5 -> 1)")
+
+        _ = try await client.loadSharedAgents(force: true)
+        let afterForce = await mock.requestCount
+        try expect(afterForce == 2, "explicit force:true always fetches fresh agents")
+
+        clockBox.withLock { $0 += 16 }
+        _ = try await client.loadSharedAgents(force: false)
+        let afterExpiry = await mock.requestCount
+        try expect(afterExpiry == 3, "expired freshness window fetches fresh agents")
+
+        await mock.setFailNext(true)
+        do {
+            _ = try await client.loadSharedAgents(force: true, retryOnServiceUnavailable: false)
+            throw CheckFailure(message: "503 must fail")
+        } catch BridgeError.serviceUnavailable {}
+        _ = try await client.loadSharedAgents(force: false)
+        let afterFailureRecovery = await mock.requestCount
+        try expect(afterFailureRecovery == 5, "live failure clears freshness so next load probes instead of returning stale list")
+
+        await client.clearLocalSession()
+        do {
+            _ = try await client.loadSharedAgents(force: false)
+            throw CheckFailure(message: "disconnected loadSharedAgents must throw notPaired")
+        } catch BridgeError.notPaired {}
+
+        await mock.setGrant("gv-shared-2", agentID: "beta")
+        try await store.update { state in
+            state.bridgeURL = "https://mac-a.example.test"
+            state.grantVersion = "gv-shared-2"
+        }
+        let afterGrantChange = try await client.loadSharedAgents(force: false)
+        let countAfterGrantChange = await mock.requestCount
+        try expect(
+            afterGrantChange.map(\.id) == ["beta"] && countAfterGrantChange == 6,
+            "changed grantVersion invalidates freshness automatically without manual clear"
+        )
+
+        await mock.setGrant("gv-shared-2", agentID: "gamma")
+        try await store.update { state in
+            state.bridgeURL = "https://mac-b.example.test"
+            state.grantVersion = "gv-shared-2"
+        }
+        let afterBaseChange = try await client.loadSharedAgents(force: false)
+        let countAfterBaseChange = await mock.requestCount
+        try expect(
+            afterBaseChange.map(\.id) == ["gamma"] && countAfterBaseChange == 7,
+            "changed Mac base URL invalidates freshness automatically without manual clear"
+        )
+
+        await mock.setMalformedNext(true)
+        do {
+            _ = try await client.loadSharedAgents(force: true, retryOnServiceUnavailable: false)
+            throw CheckFailure(message: "malformed 200 must throw invalidResponse")
+        } catch BridgeError.invalidResponse {}
+        _ = try await client.loadSharedAgents(force: false)
+        let countAfterMalformed = await mock.requestCount
+        try expect(countAfterMalformed == 9, "malformed 200 clears freshness so next load probes")
+
+        await mock.setFailCount(1)
+        await mock.armGate()
+        let callFirstTask = Task { try await client.loadSharedAgents(force: true, retryOnServiceUnavailable: false) }
+        await mock.waitUntilEntered()
+        let chatSecondTask = Task { try await client.loadSharedAgents(force: true, retryOnServiceUnavailable: true) }
+        try await Task.sleep(for: .milliseconds(20))
+        await mock.releaseGate()
+        do {
+            _ = try await callFirstTask.value
+            throw CheckFailure(message: "call-first probe must fail fast on 503")
+        } catch BridgeError.serviceUnavailable {}
+        let chatSecondAgents = try await chatSecondTask.value
+        let countAfterCallFirst503 = await mock.requestCount
+        try expect(
+            chatSecondAgents.map(\.id) == ["gamma"] && countAfterCallFirst503 == 11,
+            "call-first 503 coalescing fails fast for probe while chat retries once and succeeds"
+        )
+
+        await mock.setFailCount(1)
+        await mock.armGate()
+        let chatFirstTask = Task { try await client.loadSharedAgents(force: true, retryOnServiceUnavailable: true) }
+        await mock.waitUntilEntered()
+        let callSecondTask = Task { try await client.loadSharedAgents(force: true, retryOnServiceUnavailable: false) }
+        try await Task.sleep(for: .milliseconds(20))
+        await mock.releaseGate()
+        do {
+            _ = try await callSecondTask.value
+            throw CheckFailure(message: "chat-first joined probe must fail fast on 503")
+        } catch BridgeError.serviceUnavailable {}
+        let chatFirstAgents = try await chatFirstTask.value
+        let countAfterChatFirst503 = await mock.requestCount
+        try expect(
+            chatFirstAgents.map(\.id) == ["gamma"] && countAfterChatFirst503 == 13,
+            "chat-first 503 coalescing still fails fast for joined probe while chat retries and succeeds"
+        )
+
+        await mock.setGrant("gv-shared-3", agentID: "delta")
+        await mock.armGate()
+        let rotA = Task { try await client.loadSharedAgents(force: true) }
+        await mock.waitUntilEntered()
+        let rotB = Task { try await client.loadSharedAgents(force: true) }
+        try await Task.sleep(for: .milliseconds(20))
+        await mock.releaseGate()
+        let (rotAgentsA, rotAgentsB) = try await (rotA.value, rotB.value)
+        try expect(
+            rotAgentsA.map(\.id) == ["delta"] && rotAgentsB.map(\.id) == ["delta"],
+            "concurrent grant rotation v2 -> v3 succeeds for both joined callers"
+        )
+
+        let roDir = dir.appendingPathComponent("readonly-store", isDirectory: true)
+        try FileManager.default.createDirectory(at: roDir, withIntermediateDirectories: true)
+        let roStore = BridgeLocalStore(directory: roDir)
+        try await roStore.update { state in
+            state.bridgeURL = "https://mac-b.example.test"
+            state.grantVersion = "gv-shared-3"
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: roDir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roDir.path) }
+        let roClient = BridgeClient(
+            store: roStore,
+            keyStore: keyStore,
+            now: { clockBox.withLock { $0 } },
+            retryDelay: .milliseconds(1),
+            transport: { try await mock.handle($0) }
+        )
+        let roAgents = try await roClient.loadSharedAgents(force: true)
+        try expect(
+            roAgents.map(\.id) == ["delta"],
+            "disk save failure still returns agents instead of throwing notPaired"
+        )
     }
 }

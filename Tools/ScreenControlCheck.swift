@@ -78,7 +78,8 @@ private final class Recorder: Sendable {
             self.add(step.screenControlSummary)
             return step != self.failing
         }, speak: { self.add("say " + $0) }, goal: { self.add("goal " + $0) },
-              hardStop: { self.add("stop") }, teardown: { self.add("close") })
+              hardStop: { self.add("stop") }, teardown: { self.add("close") },
+              onFail: { self.add("fail " + $0) })
     }
 }
 
@@ -284,6 +285,39 @@ struct ScreenControlCheck {
         }
     }
 
+    static func answerOrderingAndFail() async throws {
+        let app = ControlStep.openApp(name: "Calculator", bundleID: nil)
+        let tap = ControlStep.tap(x: 0.5, y: 0.5)
+
+        let r1 = Recorder()
+        let m1 = ScriptedModel([[.answer("계산기를 열게요"), .goal("계산하기"), .act(app)], [.answer("406입니다")]])
+        try await ScreenControlCallLoop(model: m1, instructions: "", hooks: r1.hooks).receive(.final("14x29"))
+        check(r1.entries == ["frame", "say 계산기를 열게요", "goal 계산하기", app.screenControlSummary, "frame", "say 406입니다"])
+
+        let r2 = Recorder()
+        let m2 = ScriptedModel([[.answer("완료했어요"), .goal("계산하기")]])
+        try await ScreenControlCallLoop(model: m2, instructions: "", hooks: r2.hooks).receive(.final("done"))
+        check(r2.entries == ["frame", "goal 계산하기", "say 완료했어요"])
+
+        let r3 = Recorder()
+        let m3 = ScriptedModel([[.answer("첫째"), .answer("둘째")]])
+        try await ScreenControlCallLoop(model: m3, instructions: "", hooks: r3.hooks).receive(.final("two"))
+        check(r3.entries == ["frame", "say 첫째"])
+
+        let r4 = Recorder()
+        let m4 = ScriptedModel([[.answer("눌러 볼게요"), .act(tap), .answer("다 눌렀어요")]])
+        try await ScreenControlCallLoop(model: m4, instructions: "", hooks: r4.hooks).receive(.final("tap"))
+        check(r4.entries == ["frame", "say 눌러 볼게요", tap.screenControlSummary, "say 다 눌렀어요"])
+
+        let parsedFail = ScreenControlCommand.parse(#"{"commands":[{"type":"fail","text":"버튼이 화면에 없음"}]}"#)
+        check(parsedFail == [.fail("버튼이 화면에 없음")])
+        let r5 = Recorder()
+        let m5 = ScriptedModel([[.goal("버튼 찾기"), .fail("버튼이 화면에 없음")]])
+        try await ScreenControlCallLoop(model: m5, instructions: "", hooks: r5.hooks).receive(.final("없는 버튼 눌러"))
+        check(r5.entries == ["frame", "goal 버튼 찾기", "fail 버튼이 화면에 없음", "say 버튼이 화면에 없음"])
+        check(ScreenControlCommand.rules.contains("Start every new request with goal(text), and put at most one answer(text) or fail(text) last."))
+    }
+
     static func context() async throws {
         let transient = Script([try completed(#"{"type":"ask","text":"which?"}"#),
                                 .init(status: 429, data: Data()), .init(status: 503, data: Data()),
@@ -394,6 +428,7 @@ struct ScreenControlCheck {
         commands()
         try await rotatedFrame()
         try await recovery()
+        try await answerOrderingAndFail()
         try await context()
         try await interruption()
         let vault = Vault()

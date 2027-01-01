@@ -201,7 +201,7 @@ final class CallRuntime: SkydiveCommandHost {
     var autoRememberTasks = [UUID: Task<Bool, Never>]()
     var recallTasks = [UUID: Task<Void, Never>]()
     let defaults: UserDefaults?
-    let pcBridgeProbe: (@Sendable () async -> CallPCBridgeStatus)?
+    let pcBridgeProbe: (@Sendable (Bool) async -> CallPCBridgeStatus)?
     @ObservationIgnored private let readPCAgents: @MainActor () -> [BridgeAgent]
     var savedPCAgents: [BridgeAgent] { readPCAgents() }
     let bridgeCallSessionFactory: @Sendable () -> any BridgeCallSessionProtocol
@@ -398,7 +398,7 @@ final class CallRuntime: SkydiveCommandHost {
         screenShareReconnectDelays: [Duration] = CallReconnectController.defaultDelays,
         callReconnectWindow: Duration? = nil,
         initialPCBridgeStatus: CallPCBridgeStatus = .unreachable,
-        pcBridgeProbe: (@Sendable () async -> CallPCBridgeStatus)? = nil,
+        pcBridgeProbe: (@Sendable (Bool) async -> CallPCBridgeStatus)? = nil,
         readPCAgents: @escaping @MainActor () -> [BridgeAgent] = { [] },
         bridgeCallSessionFactory: @escaping @Sendable () -> any BridgeCallSessionProtocol = {
             BridgeCallSession(client: .shared)

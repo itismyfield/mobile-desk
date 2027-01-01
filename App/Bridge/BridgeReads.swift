@@ -7,7 +7,6 @@ actor BridgeReads {
         let queryItems: [URLQueryItem]
         let grantVersion: String?
         let timeoutInterval: TimeInterval
-        let retries: Int
     }
 
     typealias Response = (Data, Int)

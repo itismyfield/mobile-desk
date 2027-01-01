@@ -781,11 +781,11 @@ struct AutomationsView: View {
         automations = snapshot.automations.filter { !hiddenIDs.contains($0.id) }
         fileWatchSupported = snapshot.fileWatchSupported
         if isPaired {
-            await refreshRemote()
+            await refreshRemote(force: false)
         }
     }
 
-    private func refreshRemote() async {
+    private func refreshRemote(force: Bool = true) async {
         #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
         if AutomationsDemoMode.current() != nil {
             return
@@ -796,7 +796,7 @@ struct AutomationsView: View {
         defer { isLoading = false }
         do {
             async let fetchedAutomations = client.fetchAutomations()
-            async let fetchedAgents = client.fetchAgents()
+            async let fetchedAgents = client.loadSharedAgents(force: force)
             let (list, _) = try await (fetchedAutomations, fetchedAgents)
             let updatedSnapshot = await client.cachedSnapshot()
             let filtered = list.filter { !hiddenIDs.contains($0.id) }

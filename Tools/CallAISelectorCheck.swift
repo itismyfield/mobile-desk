@@ -381,7 +381,7 @@ private func makeRuntime(
     failKeychainRead: Bool = false,
     skipRestoreAccount: Bool = false,
     bridgeStatus: CallPCBridgeStatus = .unreachable,
-    bridgeProbe: (@Sendable () async -> CallPCBridgeStatus)? = nil,
+    bridgeProbe: (@Sendable (Bool) async -> CallPCBridgeStatus)? = nil,
     bridgeCallSessionFactory: (@Sendable () -> any BridgeCallSessionProtocol)? = nil,
     dictationBackend: (any DictationBackend)? = nil,
     onBridgeSpeak: (@MainActor (String) -> Void)? = nil,
@@ -716,12 +716,12 @@ enum CallAISelectorCheck {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let probe = CallRuntime.makeBridgeProbe(client: client)
-        let reachableStatus = await probe()
+        let reachableStatus = await probe(true)
         try expect(reachableStatus.isReachable && reachableStatus.agents.count == 2, "makeBridgeProbe returns real granted agents when paired")
         try expect(reachableStatus.agents.first?.nameKo == "알파 비서", "probe maps Korean agent name")
 
         await server.setAgentsReachable(false)
-        let offlineStatus = await probe()
+        let offlineStatus = await probe(true)
         try expect(offlineStatus == .unreachable, "makeBridgeProbe returns unreachable when Mac offline")
         await server.setAgentsReachable(true)
 
