@@ -139,7 +139,7 @@ final class Voice {
     private var task: SFSpeechRecognitionTask?
     private var recognizer: SFSpeechRecognizer?
     private var generation = 0
-    private var active = false
+    @ObservationIgnored private var audioUse: SharedAudioSession.Use?
     private(set) var requesting = false
     private(set) var playing = false
     private(set) var listening = false
@@ -221,16 +221,22 @@ final class Voice {
         task?.cancel()
         task = nil
         recognizer = nil
-        if active {
+        if let audioUse {
             do {
-                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-                active = false
+                try SharedAudioSession.shared.stop(audioUse)
+                self.audioUse = nil
             } catch { self.warning = "audioError" }
         }
         if let warning { self.warning = warning }
-        let success = naturally && !active && events?.acceptsInput == true
+        let success = naturally && audioUse == nil && events?.acceptsInput == true
         events = nil
         completion?(success)
+    }
+
+    private func startAudio(_ use: SharedAudioSession.Use, configure: (AVAudioSession) throws -> Void,
+                            route: (AVAudioSession) throws -> Void = { _ in }) throws {
+        try SharedAudioSession.shared.start(use, configure: configure, route: route)
+        audioUse = use
     }
 
     static func configure(_ session: AVAudioSession, recording: Bool) throws {
@@ -275,10 +281,7 @@ final class Voice {
         }
         observeAudio(utterance: utterance)
         do {
-            let session = AVAudioSession.sharedInstance()
-            try Self.configure(session, recording: false)
-            try session.setActive(true)
-            active = true
+            try startAudio(.reading(ObjectIdentifier(self))) { try Self.configure($0, recording: false) }
             guard events?.acceptsInput == true else { end(); return }
             let synth = AVSpeechSynthesizer()
             self.synth = synth
@@ -341,10 +344,8 @@ final class Voice {
     private func startRecognition(_ language: String, autoFinish: Bool, handle: @escaping TranscriptHandler) {
         guard UIApplication.shared.applicationState == .active else { end(warning: "tryAgain"); return }
         do {
-            let session = AVAudioSession.sharedInstance()
-            try CallAudioPolicy.saved.activate(session)
-            AppHaptics.enableDuringRecording(on: session)
-            active = true
+            let policy = CallAudioPolicy.saved
+            try startAudio(.dictation(ObjectIdentifier(self)), configure: policy.configure, route: policy.route)
             let id = generation
             dictationSession = dictationBackend.start(
                 configuration: DictationBackendConfiguration(language: language, autoFinish: autoFinish),

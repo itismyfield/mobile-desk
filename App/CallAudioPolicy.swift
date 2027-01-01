@@ -14,7 +14,6 @@ struct CallAudioPolicy: Sendable, Equatable {
     let category = Category.playAndRecord
     let mode = Mode.default
     let requiresManualWebRTCAudio = true
-    let deactivatesWithNotifyOthers = true
 
     init(routeMode: CallAudioRouteMode = .a2dpMediaCoexistence) {
         self.routeMode = routeMode
@@ -50,26 +49,14 @@ extension CallAudioPolicy {
         AppHaptics.enableDuringRecording(on: session)
     }
 
-    func activate(_ session: AVAudioSession) throws {
-        try configure(session)
-        try session.setActive(true)
-        AppHaptics.enableDuringRecording(on: session)
-        do {
-            let input: AVAudioSession.Port = routeMode == .a2dpMediaCoexistence ? .builtInMic : .bluetoothHFP
-            try session.setPreferredInput(session.availableInputs?.first { $0.portType == input })
-            let outputs = session.currentRoute.outputs
-            let builtInOnly = !outputs.isEmpty && outputs.allSatisfy {
-                $0.portType == .builtInReceiver || $0.portType == .builtInSpeaker
-            }
-            try session.overrideOutputAudioPort(builtInOnly ? .speaker : .none)
-        } catch {
-            try? deactivate(session)
-            throw error
+    func route(_ session: AVAudioSession) throws {
+        let input: AVAudioSession.Port = routeMode == .a2dpMediaCoexistence ? .builtInMic : .bluetoothHFP
+        try session.setPreferredInput(session.availableInputs?.first { $0.portType == input })
+        let outputs = session.currentRoute.outputs
+        let builtInOnly = !outputs.isEmpty && outputs.allSatisfy {
+            $0.portType == .builtInReceiver || $0.portType == .builtInSpeaker
         }
-    }
-
-    func deactivate(_ session: AVAudioSession) throws {
-        try session.setActive(false, options: deactivatesWithNotifyOthers ? .notifyOthersOnDeactivation : [])
+        try session.overrideOutputAudioPort(builtInOnly ? .speaker : .none)
     }
 }
 #endif
