@@ -1,6 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 mod control;
-mod ddi;
+pub mod ddi;
 mod device;
 mod ffi;
 pub mod input;
@@ -53,7 +53,7 @@ pub enum Delivery {
 }
 
 type Result<T> = std::result::Result<T, Status>;
-type Secret = zeroize::Zeroizing<Vec<u8>>;
+pub type Secret = zeroize::Zeroizing<Vec<u8>>;
 
 impl From<idevice::IdeviceError> for Status {
     fn from(err: idevice::IdeviceError) -> Self {

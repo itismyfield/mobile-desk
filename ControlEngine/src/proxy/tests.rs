@@ -124,13 +124,19 @@ async fn rejections_keep_the_owner_and_never_look_like_lost_trust() {
 
 #[tokio::test]
 async fn closed_relay_reports_transport_failure() {
-    let (client, relay) = tokio::io::duplex(4096);
-    let close = async {
-        let mut relay = relay;
-        let _ = relay.read(&mut [0; 256]).await;
-    };
-    let (attached, ()) = tokio::join!(attach_proxy_stream(client, "session"), close);
-    assert_eq!(attached.unwrap_err().status(), Status::Transport);
+    for sent in [&b""[..], &HEADER[..20], &HEADER[..HEADER.len() - 1]] {
+        let (client, mut relay) = tokio::io::duplex(4096);
+        let close = async {
+            let _ = relay.read(&mut [0; 256]).await;
+            relay.write_all(sent).await.unwrap();
+            drop(relay);
+        };
+        let (attached, ()) = tokio::join!(attach_proxy_stream(client, "session"), close);
+        assert_eq!(
+            attached.unwrap_err(),
+            AttachError::Transport(io::ErrorKind::UnexpectedEof)
+        );
+    }
 }
 
 #[tokio::test]

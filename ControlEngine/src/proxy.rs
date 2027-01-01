@@ -147,11 +147,12 @@ pub async fn attach_proxy_stream<S: AsyncRead + AsyncWrite + Unpin>(
         .take(MAX_HEADER)
         .read_until(b'\n', &mut line)
         .await?;
-    if line.is_empty() {
-        return Err(AttachError::Transport(io::ErrorKind::UnexpectedEof));
-    }
-    if line.pop() != Some(b'\n') {
-        return Err(AttachError::Header);
+    if line.last() != Some(&b'\n') {
+        return Err(if (line.len() as u64) < MAX_HEADER {
+            AttachError::Transport(io::ErrorKind::UnexpectedEof)
+        } else {
+            AttachError::Header
+        });
     }
     Ok((parse_reply(&line)?, ProxyPacketStream::new(stream)))
 }

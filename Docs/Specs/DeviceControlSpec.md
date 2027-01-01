@@ -18,6 +18,7 @@
 
 - **선택 1 (소유자 비공개 HTTPS 서버 + 기기 영구 캐시 + 자동 마운트):** 기본값은 비활성(주소 미설정)이며 제3자 공개 미러를 사용하지 않는다. 소유자가 본인 Mac의 비공개 HTTPS 매니페스트 주소를 설정하면 앱이 Cryptex1 DDI 파일(`BuildManifest.plist`, `.dmg`, `.dmg.trustcache`, `.dmg.cryptex_info`, `.dmg.root_hash`)을 SHA-256으로 검증해 `Application Support/MobileDeskDDI/<osVersion>/`(`isExcludedFromBackup = true`)에 영구 보관한다. iOS 버전이 바뀌고 온라인일 때 백그라운드에서 새 버전 번들을 미리 받아 두어 재부팅 뒤 소유자 Mac이 꺼져 있어도 완전히 오프라인 캐시로 준비한다.
 - **통화·제어 시작 시 자동 준비:** 제어 연결 시 이미 개발자 서비스가 있거나 `cryptexd::installed_ddi()`로 DDI가 마운트되어 있으면 추가 대기 시간·다운로드·TSS 요청 없이(0ms, 0회) 바로 진행한다. 재부팅 등으로 DDI가 내려간 상태이고 검증된 로컬 캐시가 있으면 별도 60초 예산 안에서 Apple Root CA로 검증한 **HTTPS `https://gs.apple.com/TSS/controller?action=2`** 로만 개인화 티켓을 받아(평문 `http://gs.apple.com` 및 리다이렉트 추적 금지) `cryptexd::install()`(또는 `cryptexd` 부재 시 `mobile_image_mounter` 폴백)으로 설치하고 같은 호스트 UUID로 RSD 재핸드셰이크를 수행한다. ECID·ChipID·Nonce·TSS 티켓은 사용 직후 메모리에서 제로화하며 디스크·로그·오류 문구에 남기지 않는다.
+- **Mac에서 준비:** `control-ctl`도 연결할 때 같은 코드로 DDI를 확인하고, 내려가 있으면 Xcode가 설치한 `/Library/Developer/DeveloperDiskImages/iOS_DDI/Restore`의 Cryptex1 이미지를 같은 60초 예산 안에서 올린다. 이 폴더가 없으면 `ddi_not_mounted`로 끝낸다. `cryptexd`가 없는 기기에는 이 폴더를 쓰지 않는다.
 - 비공개 DDI 서버가 미설정이거나 캐시가 없는 상태에서 이미지 부재·불일치가 확인되면 준비 필요로 중단하고 호환되는 Xcode 연결 또는 비공개 DDI 서버 설정을 안내한다.
 - 서비스 탐색에서 HID·화면·앱·접근성 서비스가 누락됐다는 사실만으로 이미지 부재를 단정하지 않는다. DDI 상태 미확인, 권한 거부, 개발자 모드 꺼짐, 개별 기능 미지원을 구분한다. 필요한 기능과 확인 방법을 표시하고 요청한 입력을 보내지 않는다.
 
