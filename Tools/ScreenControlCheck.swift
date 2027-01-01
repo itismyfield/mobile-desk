@@ -199,6 +199,56 @@ struct ScreenControlCheck {
         }
     }
 
+    static func reasoning() async throws {
+        let input = ScreenControlTurn(instructions: "", prompt: "find", frame: .init(format: .jpeg, bytes: Data([1]), layout: fullScreen))
+        func efforts(_ script: Script) async throws -> [String?] {
+            try await script.requests.filter { $0.url?.path == "/v1/responses" }.map {
+                let body = try JSONSerialization.jsonObject(with: $0.httpBody!) as! [String: Any]
+                return (body["reasoning"] as? [String: String])?["effort"]
+            }
+        }
+        func rejected(_ param: String) -> ScreenControlHTTPResponse {
+            .init(status: 400, data: Data(#"{"error":{"code":"unsupported_parameter","param":"\#(param)"}}"#.utf8))
+        }
+        let done = try completed(#"{"type":"answer","text":"done"}"#)
+        let unauthorized = ScreenControlHTTPResponse(status: 401, data: Data())
+        let grant = ScreenControlHTTPResponse(status: 200, data: Data(#"{"access_token":"second","refresh_token":"new","expires_in":600}"#.utf8))
+
+        for param in ["reasoning", "reasoning.effort"] {
+            let script = Script([done, rejected(param), done, done, done])
+            let client = OpenAIResponsesScreenControlClient(model: "fixture", keychain: Vault()) { try await script.send($0) }
+            for _ in 0..<3 { check(try await client.turn(input) == [.answer("done")]) }
+            check(try await efforts(script) == ["low", "low", nil, nil])
+            await client.beginCall()
+            check(try await client.turn(input) == [.answer("done")])
+            check(try await efforts(script) == ["low", "low", nil, nil, "low"])
+        }
+
+        let twice = Script([rejected("reasoning.effort"), rejected("reasoning.effort")])
+        let stuck = OpenAIResponsesScreenControlClient(model: "fixture", keychain: Vault()) { try await twice.send($0) }
+        try await expect(.http(400)) { _ = try await stuck.turn(input) }
+        check(try await efforts(twice) == ["low", nil])
+
+        for replies in [[rejected("reasoning.effort"), unauthorized, grant, done], [unauthorized, grant, rejected("reasoning.effort"), done]] {
+            let script = Script(replies)
+            let client = OpenAIResponsesScreenControlClient(model: "fixture", keychain: Vault()) { try await script.send($0) }
+            check(try await client.turn(input) == [.answer("done")])
+            check(try await efforts(script).last == .some(nil))
+        }
+
+        let others: [(ScreenControlHTTPResponse, ScreenControlError)] = [
+            (rejected("input"), .http(400)), (.init(status: 400, data: Data()), .http(400)),
+            (.init(status: 500, data: rejected("reasoning.effort").data), .http(500)),
+        ]
+        for (reply, error) in others {
+            let script = Script([reply, done])
+            let client = OpenAIResponsesScreenControlClient(model: "fixture", keychain: Vault()) { try await script.send($0) }
+            try await expect(error) { _ = try await client.turn(input) }
+            check(try await client.turn(input) == [.answer("done")])
+            check(try await efforts(script) == ["low", "low"])
+        }
+    }
+
     static func commands() {
         func one(_ json: String) -> ScreenControlCommand {
             let parsed = ScreenControlCommand.parse("{\"commands\":[\(json)]}")
@@ -502,6 +552,7 @@ struct ScreenControlCheck {
         try await loopback()
         try await auth()
         try await responses()
+        try await reasoning()
         commands()
         try await rotatedFrame()
         try await recovery()

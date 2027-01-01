@@ -927,6 +927,7 @@ final class CallRuntime: SkydiveCommandHost {
                 Task { await beginBridgeDictationIfPermitted(for: active) }
             }
         }
+        if screenControl && !resume { await screenControlModel?.beginCall() }
         func check() throws {
             guard dialID == id, screenControl ? screenControlSignedIn : skydiveSignedIn, canInteract(), !Task.isCancelled else { throw CancellationError() }
         }
