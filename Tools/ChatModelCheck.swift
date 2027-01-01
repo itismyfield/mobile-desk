@@ -225,6 +225,13 @@ private final class Fixture {
     }
 
     func count(_ event: String) -> Int { events.filter { $0 == event }.count }
+
+    func results(_ action: () async throws -> Void) async throws -> [String] {
+        let start = events.count
+        try await action()
+        try await eventually("the action ends") { !model.busy && !model.loadingOlder }
+        return events.dropFirst(start).filter { $0 == "sent" || $0 == "sendFailed" }
+    }
 }
 
 @main
@@ -247,6 +254,7 @@ private enum ChatModelCheck {
         try await connecting(folder)
         try await sharedAccess(folder)
         try await conversationControls(folder)
+        try await pressResults(folder)
         try cardPlaces()
         try await cardInbox()
         try await revokedDevice(folder)
@@ -728,7 +736,11 @@ private enum ChatModelCheck {
         await f.model.switchConversation(toAgentID: "beta", channelID: nil)
         guard let target = f.model.takeAttachmentTarget() else { throw CheckFailure(message: "attachment target") }
         f.model.addAttachment(payload, to: target)
-        await f.model.finishAttaching(to: target)
+        await f.model.finishAttaching(to: target, added: true, failed: false)
+        try expect(f.events.last == "sent", "an added file reports success")
+        await f.model.finishAttaching(to: target, added: true, failed: true)
+        await f.model.finishAttaching(to: target, added: false, failed: false)
+        try expect(f.count("sent") == 1 && f.count("sendFailed") == 1, "files that cannot all be read report one failure")
         try expect(target.agentID == "alpha" && f.model.pendingAttachments.isEmpty, "a file chosen for one agent does not appear in another conversation")
         await f.model.switchConversation(toAgentID: "alpha", channelID: nil)
         try expect(f.model.pendingAttachments.map(\.filename) == ["note.txt"] && f.model.hasDraftOrAttachments, "the file waits in its own conversation")
@@ -791,6 +803,40 @@ private enum ChatModelCheck {
         try expect(f.model.selectedAgentID == nil && f.model.draft.isEmpty && f.count("disconnected") == 1, "the chat clears once")
         let kept = await f.model.client.cachedSnapshot().draftsByConversation["beta"]
         try expect(kept == "for beta", "clearing the screen keeps the saved draft")
+    }
+
+    private static func pressResults(_ folder: URL) async throws {
+        let f = try await Fixture(folder) { $0.agents = [BridgeAgent(id: "alpha", name: "Alpha"), BridgeAgent(id: "beta", name: "Beta")] }
+        await f.server.setMessages([message("t2", "assistant", "two", minute: 2)], for: "alpha")
+        await f.server.setOlder([message("t1", "assistant", "one", minute: 1)], for: "alpha")
+        try await f.open()
+        try expect(f.count("sent") == 0 && f.count("sendFailed") == 0, "opening the chat reports nothing")
+
+        let actions: [(String, String, () async -> Void)] = [
+            ("refresh", "GET messages alpha", { f.model.refreshAll() }),
+            ("stop reply", "POST stop", { await f.model.stopActiveReply() }),
+            ("new conversation", "POST new-conversation", { await f.model.startNewConversation() }),
+            ("model change", "POST model", { await f.model.changeConversationModel(to: "sonnet") })
+        ]
+        for (name, route, action) in actions {
+            await f.server.setStatus(500, for: route)
+            let failed = try await f.results(action)
+            try expect(failed == ["sendFailed"], "a failed \(name) reports one failure, not \(failed)")
+            await f.server.setStatus(nil, for: route)
+            let accepted = try await f.results(action)
+            try expect(accepted == ["sent"], "an accepted \(name) reports one success, not \(accepted)")
+        }
+
+        await f.server.setStatus(500, for: "GET messages alpha")
+        let failedOlder = try await f.results { f.model.loadOlderMessages { _ in } }
+        try expect(failedOlder == ["sendFailed"], "older messages that do not load report one failure")
+        let automatic = try await f.results { f.model.refreshAll(force: false) }
+        try expect(automatic.isEmpty, "an automatic refresh that fails reports nothing")
+        await f.server.setStatus(nil, for: "GET messages alpha")
+        let recovered = try await f.results { f.model.refreshAll(force: false) }
+        try expect(recovered.isEmpty, "an automatic refresh that works reports nothing")
+        let older = try await f.results { f.model.loadOlderMessages { _ in } }
+        try expect(older == ["sent"], "older messages report one success")
     }
 
     private static func conversationControls(_ folder: URL) async throws {

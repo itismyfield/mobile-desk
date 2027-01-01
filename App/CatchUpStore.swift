@@ -299,6 +299,13 @@ final class CatchUpStore {
         await task.value
     }
 
+    func reload() async {
+        guard demoMode == nil else { return }
+        let previous = lastSyncedAt
+        await refreshFromBridge()
+        haptics.finished(lastSyncedAt != previous && partialErrors.isEmpty)
+    }
+
     private static func agentNameMap(from agents: [BridgeAgent], locale: Locale) -> [String: String] {
         Dictionary(uniqueKeysWithValues: agents.map { ($0.id, $0.title(locale)) })
     }

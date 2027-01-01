@@ -86,11 +86,7 @@ struct CallView: View {
                         Spacer()
                         Button(profileText("다시 보내기", "Retry", locale: locale)) {
                             Task {
-                                if await runtime.retryFailedPCAgentUtterance() {
-                                    AppHaptics.shared.replySent()
-                                } else {
-                                    AppHaptics.shared.replyFailed()
-                                }
+                                AppHaptics.shared.finished(await runtime.retryFailedPCAgentUtterance())
                             }
                         }
                         .buttonStyle(TouchTargetButtonStyle(.bordered))
@@ -136,7 +132,12 @@ struct CallView: View {
                     Section {
                         CallLiveStatusBanner(
                             canStop: true,
-                            onStop: { Task { await runtime.stopControlAndPauseMac() } }
+                            onStop: {
+                                Task {
+                                    await runtime.stopControlAndPauseMac()
+                                    AppHaptics.shared.finished(!runtime.macControlPauseFailed)
+                                }
+                            }
                         )
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
@@ -250,12 +251,12 @@ struct CallView: View {
                         .foregroundStyle(.secondary)
                     HStack(spacing: 10) {
                         Button("cellularContinueWithoutAirplane") {
-                            Task { await runtime.continueScreenShareWithoutAirplaneMode() }
+                            Task { await runtime.continueScreenShareWithoutAirplaneMode(report: AppHaptics.shared.finished) }
                         }
                         .buttonStyle(TouchTargetButtonStyle(.bordered))
                         .accessibilityIdentifier("cellularBypassButton")
                         Button("cancel", role: .cancel) {
-                            Task { await runtime.cancelCellularPreparation() }
+                            Task { await AppHaptics.shared.reporting { await runtime.cancelCellularPreparation() } }
                         }
                         .buttonStyle(TouchTargetButtonStyle(.bordered))
                         .accessibilityIdentifier("cellularCancelButton")
@@ -268,7 +269,7 @@ struct CallView: View {
                             .accessibilityIdentifier("cellularGuidanceTitle")
                     }
                     Button("cancel", role: .cancel) {
-                        Task { await runtime.cancelCellularPreparation() }
+                        Task { await AppHaptics.shared.reporting { await runtime.cancelCellularPreparation() } }
                     }
                     .buttonStyle(TouchTargetButtonStyle(.bordered))
                     .accessibilityIdentifier("cellularCancelButton")
@@ -281,7 +282,7 @@ struct CallView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Button("cancel", role: .cancel) {
-                        Task { await runtime.cancelCellularPreparation() }
+                        Task { await AppHaptics.shared.reporting { await runtime.cancelCellularPreparation() } }
                     }
                     .buttonStyle(TouchTargetButtonStyle(.bordered))
                     .accessibilityIdentifier("cellularCancelButton")
@@ -291,7 +292,7 @@ struct CallView: View {
                         .foregroundStyle(.green)
                         .accessibilityIdentifier("cellularGuidanceTitle")
                     Button("cancel", role: .cancel) {
-                        Task { await runtime.cancelCellularPreparation() }
+                        Task { await AppHaptics.shared.reporting { await runtime.cancelCellularPreparation() } }
                     }
                     .buttonStyle(TouchTargetButtonStyle(.bordered))
                     .accessibilityIdentifier("cellularCancelButton")
@@ -424,7 +425,7 @@ struct CallView: View {
                     #if os(iOS)
                     if runtime.isScreenSharing || runtime.screenSharePending {
                         Button {
-                            Task { await runtime.stopScreenShare() }
+                            Task { await AppHaptics.shared.reporting { await runtime.stopScreenShare() } }
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "rectangle.on.rectangle.slash").accessibilityHidden(true)
@@ -441,7 +442,11 @@ struct CallView: View {
                         Button {
                             errorMessage = nil
                             errorCode = nil
-                            Task { await runtime.startScreenShare(audioMode: audioMode, canInteract: { interactive }) }
+                            Task {
+                                await runtime.startScreenShare(
+                                    audioMode: audioMode, canInteract: { interactive }, report: AppHaptics.shared.finished
+                                )
+                            }
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "rectangle.inset.filled.and.person.filled").accessibilityHidden(true)
@@ -612,6 +617,7 @@ struct CallView: View {
                 errorMessage = nil
                 errorCode = nil
                 runtime.switchToChatGPTDirect()
+                AppHaptics.shared.replySent()
             } label: {
                 Text(verbatim: isKorean ? "ChatGPT로 전환" : "Switch to ChatGPT")
                     .font(.footnote.weight(.semibold))
@@ -690,8 +696,10 @@ struct CallView: View {
         Task {
             guard interactive else { return }
             do {
-                if signIn { try await runtime.signIn() }
-                else { try await runtime.signOut() }
+                try await AppHaptics.shared.reporting {
+                    if signIn { try await runtime.signIn() }
+                    else { try await runtime.signOut() }
+                }
             } catch is CancellationError {
             } catch {
                 errorMessage = "callAccountFailed"
@@ -708,19 +716,25 @@ struct CallView: View {
             defer { if !Task.isCancelled { dialing = nil } }
             do {
                 if runtime.callAISelection.usesScreenControl && !resume {
-                    await runtime.startScreenShare(audioMode: audioMode, canInteract: { interactive })
+                    await runtime.startScreenShare(
+                        audioMode: audioMode, canInteract: { interactive }, report: AppHaptics.shared.finished
+                    )
                     return
                 }
                 #if MOBILE_DESK_LOCAL_TUNNEL_TEST
                 let syntheticSize: (width: Int, height: Int)? =
                     (!resume && runtime.diagnostics.videoMode != .solid)
                     ? (CallTestSyntheticGeometry.width, CallTestSyntheticGeometry.height) : nil
-                try await runtime.startCall(
-                    audioMode: audioMode, resume: resume, computerVideoSize: syntheticSize,
-                    canInteract: { interactive }
-                )
+                try await AppHaptics.shared.reporting {
+                    try await runtime.startCall(
+                        audioMode: audioMode, resume: resume, computerVideoSize: syntheticSize,
+                        canInteract: { interactive }
+                    )
+                }
                 #else
-                try await runtime.startCall(audioMode: audioMode, resume: resume, canInteract: { interactive })
+                try await AppHaptics.shared.reporting {
+                    try await runtime.startCall(audioMode: audioMode, resume: resume, canInteract: { interactive })
+                }
                 #endif
             } catch {
                 if !Task.isCancelled { show(error) }
@@ -748,12 +762,9 @@ struct CallView: View {
         sendingText = true
         Task {
             defer { sendingText = false }
-            if await runtime.sendText(text) {
-                draftText = ""
-                AppHaptics.shared.replySent()
-            } else {
-                AppHaptics.shared.replyFailed()
-            }
+            let sent = await runtime.sendText(text)
+            if sent { draftText = "" }
+            AppHaptics.shared.finished(sent)
         }
     }
 
@@ -763,7 +774,7 @@ struct CallView: View {
         errorMessage = nil
         errorCode = nil
         draftText = ""
-        Task { await runtime.stop() }
+        Task { await AppHaptics.shared.reporting { await runtime.stop() } }
     }
 
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST

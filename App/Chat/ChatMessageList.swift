@@ -165,6 +165,11 @@ struct ChatMessageList: View {
                     } else {
                         voice.play(message.text)
                     }
+                    if voice.warning == nil {
+                        AppHaptics.shared.tapFeedback()
+                    } else {
+                        AppHaptics.shared.replyFailed()
+                    }
                 },
                 onPreviewImage: onPreviewImage
             )

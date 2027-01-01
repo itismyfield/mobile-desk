@@ -458,16 +458,20 @@ final class ChatModel {
                     clearInaccessibleConversation(agentID: selectedAgentID, channelID: selectedChannelID)
                 }
                 offlineCache = false
+                if force { onEvent(hasMissingSelection ? .sendFailed : .sent) }
             } catch BridgeError.unauthorized {
+                if force { onEvent(.sendFailed) }
                 await clearLocalState(clearStore: true)
                 notice = "deviceDenied"
             } catch BridgeError.forbidden, BridgeError.notFound {
                 guard conversationSwitchToken == token else { return }
+                if force { onEvent(.sendFailed) }
                 clearInaccessibleConversation(agentID: selectedAgentID, channelID: selectedChannelID)
                 offlineCache = false
                 notice = "bridgeSelectedAgentUnavailable"
             } catch where Self.isCancellation(error) {
             } catch {
+                if force { onEvent(.sendFailed) }
                 if Self.isTransportOffline(error) {
                     offlineCache = true
                 } else {
@@ -558,17 +562,21 @@ final class ChatModel {
                         restorePosition(anchorID)
                     }
                 }
+                onEvent(.sent)
             } catch BridgeError.unauthorized {
+                onEvent(.sendFailed)
                 await clearLocalState(clearStore: true)
                 notice = "deviceDenied"
             } catch BridgeError.forbidden, BridgeError.notFound {
                 guard selectedAgentID == ids.agentID,
                       selectedChannelID == ids.channelID,
                       conversationSwitchToken == token else { return }
+                onEvent(.sendFailed)
                 clearInaccessibleConversation(agentID: ids.agentID, channelID: ids.channelID)
                 notice = "bridgeSelectedAgentUnavailable"
             } catch where Self.isCancellation(error) {
             } catch {
+                onEvent(.sendFailed)
                 if Self.isTransportOffline(error) {
                     offlineCache = true
                 } else {

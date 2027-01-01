@@ -313,11 +313,11 @@ final class Voice {
         requesting = requestPermissions
         let allowed = requestPermissions ? await permission() : AVAudioApplication.shared.recordPermission == .granted
         guard acceptsInput(id) else { return }
-        guard allowed else { end(warning: "permission"); return }
+        guard allowed else { failDictation("permission"); return }
         if dictationBackend.requiresLegacySpeechPermission {
             let status = requestPermissions ? await speechPermission() : SFSpeechRecognizer.authorizationStatus()
             guard acceptsInput(id) else { return }
-            guard status == .authorized else { end(warning: "permission"); return }
+            guard status == .authorized else { failDictation("permission"); return }
         }
         requesting = false
         let handle: TranscriptHandler = { [weak self] event in
@@ -328,7 +328,7 @@ final class Voice {
             switch event {
             case .partial: break
             case .final: self.end(naturally: true)
-            case .failure: self.end(warning: "audioError")
+            case .failure: self.failDictation("audioError")
             }
         }
         if let start {
@@ -338,8 +338,13 @@ final class Voice {
         }
     }
 
+    private func failDictation(_ reason: LocalizedStringKey) {
+        end(warning: reason)
+        AppHaptics.shared.replyFailed()
+    }
+
     private func startRecognition(_ language: String, autoFinish: Bool, handle: @escaping TranscriptHandler) {
-        guard UIApplication.shared.applicationState == .active else { end(warning: "tryAgain"); return }
+        guard UIApplication.shared.applicationState == .active else { failDictation("tryAgain"); return }
         do {
             let session = AVAudioSession.sharedInstance()
             try CallAudioPolicy.saved.activate(session)
@@ -354,7 +359,7 @@ final class Voice {
                     self.finish()
                 }
             )
-        } catch { end(warning: "audioError") }
+        } catch { failDictation("audioError") }
     }
 
     private enum CaptureError: Error { case invalidState, invalidFormat }

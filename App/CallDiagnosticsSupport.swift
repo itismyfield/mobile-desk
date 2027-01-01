@@ -868,6 +868,7 @@ struct DiagnosticIssueView: View {
         let report = snapshot.formattedReport(now: Date())
         #if os(iOS)
         UIPasteboard.general.string = report
+        AppHaptics.shared.replySent()
         #else
         _ = report
         #endif
