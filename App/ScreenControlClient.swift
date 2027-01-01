@@ -35,7 +35,7 @@ struct ScreenControlFrame: Sendable {
 
 struct ScreenControlExchange: Sendable, Equatable {
     let request: String
-    let question: String
+    let question: String?
 }
 
 struct ScreenControlTurn: Sendable {
@@ -48,7 +48,10 @@ struct ScreenControlTurn: Sendable {
     var lateMemories: [String] = []
 
     var message: String {
-        var lines = lateMemories + dialogue.map { "User: \($0.request)\nYou asked: \($0.question)" }
+        var lines = lateMemories + dialogue.map { exchange in
+            "User: \(exchange.request)\n" + (exchange.question.map { "You asked: " + $0 }
+                ?? "You were still working on this when the user spoke again. Continue it with the change unless the user replaced it.")
+        }
         lines.append(dialogue.isEmpty ? prompt : "User now: " + prompt)
         if !completed.isEmpty {
             lines.append("Actions already dispatched: " + completed.map(\.screenControlSummary).joined(separator: ", "))

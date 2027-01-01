@@ -999,8 +999,9 @@ struct AutomationEditorSheet: View {
             } label: {
                 Text(item.key)
                     .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .padding(dynamicTypeSize.isAccessibilitySize ? 10 : 0)
                     .frame(maxWidth: .infinity)
-                    .frame(minHeight: 44)
+                    .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? 72 : 44)
                     .background(
                         selected ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
                         in: Circle()
@@ -1047,7 +1048,7 @@ struct AutomationEditorSheet: View {
                 if draft.repeatMode == .weekly {
                     Group {
                         if dynamicTypeSize.isAccessibilitySize {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 0)], spacing: 8) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 4)], spacing: 8) {
                                 weekdayButtons
                             }
                         } else {

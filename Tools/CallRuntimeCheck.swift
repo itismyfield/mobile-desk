@@ -551,6 +551,8 @@ private enum CallRuntimeCheck {
         runtime.bridgeSpeechPlaybackDidFinish()
         voice.emit?(.final("open settings"))
         try await eventually("delayed SSE") { voice.release != nil }
+        try check(await runtime.sendText("그래"), "an acknowledgement is accepted during work")
+        try check(voice.requests == 3 && runtime.activeBridgeCall?.hasActiveTurn == true, "an acknowledgement keeps the work running")
         voice.emit?(.partial("그만해"))
         try await eventually("voice stop") { runtime.activeBridgeCall?.hasActiveTurn == false }
         voice.emit?(.final("그만해"))

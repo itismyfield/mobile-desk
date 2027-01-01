@@ -544,7 +544,9 @@ extension CallRuntime {
                 return await stopPCAgentCurrentTurn()
             }
             if let pending = active.pendingStopTask { _ = await pending.value }
+            let isAcknowledgement = await loop.isAcknowledgementDuringWork(trimmed)
             guard activeBridgeCall === active else { return false }
+            if isAcknowledgement { return true }
             stopInkSpeech()
             coordinator.cancelCurrentControl()
             if taskStatus.card?.state == .needsAnswer {

@@ -153,6 +153,26 @@ enum BridgeCallStopDetector {
     }
 }
 
+enum CallAcknowledgement {
+    private static let words: Set<String> = [
+        "응", "응응", "어", "음", "네", "네네", "예", "넵", "넹", "그래", "그래그래", "그래요",
+        "알겠어", "알겠어요", "알겠습니다", "알았어", "알았어요", "오케이", "오키", "좋아", "좋아요",
+        "맞아", "맞아요", "그렇구나", "그렇군요", "아하", "고마워", "고마워요", "계속", "계속해", "계속해요",
+        "계속해줘", "계속해주세요",
+        "ok", "okay", "yeah", "yes", "yep", "sure", "right", "alright", "cool", "thanks"
+    ]
+    private static let phrases: Set<String> = [
+        "계속 해", "계속 해줘", "계속 해 줘", "계속해 줘", "계속해 주세요",
+        "got it", "i see", "go on", "go ahead", "keep going", "thank you"
+    ]
+
+    static func matches(_ text: String) -> Bool {
+        let tokens = text.lowercased().split { $0.isWhitespace || $0.isPunctuation }.map(String.init)
+        guard !tokens.isEmpty else { return false }
+        return tokens.allSatisfy(words.contains) || phrases.contains(tokens.joined(separator: " "))
+    }
+}
+
 struct BridgeSSEByteLineDecoder: Sendable {
     private var buffer: [UInt8] = []
 

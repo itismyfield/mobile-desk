@@ -47,10 +47,25 @@ actor ScreenControlCallLoop {
     private var active: Task<Void, Error>?
     private var closed = false
     private var pending = Pending()
+    private var working: Work?
 
     private struct Pending {
         var dialogue: [ScreenControlExchange] = []
         var completed: [ControlStep] = []
+        var failure: String?
+    }
+
+    private struct Work {
+        let id: UUID
+        let prompt: String
+        let dialogue: [ScreenControlExchange]
+        var completed: [ControlStep]
+        var dispatching: ControlStep?
+
+        var interrupted: Pending {
+            .init(dialogue: dialogue + [.init(request: prompt, question: nil)], completed: completed,
+                  failure: dispatching.map { "\($0.screenControlSummary) may have partly run." })
+        }
     }
 
     init(model: any ScreenControlModelClient, instructions: String, hooks: Hooks) {
@@ -65,6 +80,10 @@ actor ScreenControlCallLoop {
         return true
     }
 
+    func isAcknowledgementDuringWork(_ text: String) -> Bool {
+        working != nil && CallAcknowledgement.matches(text)
+    }
+
     func receive(_ event: DictationEvent) async throws {
         guard !closed else { return }
         if let text = event.draftText, BridgeCallStopDetector.isStopUtterance(text) {
@@ -74,10 +93,15 @@ actor ScreenControlCallLoop {
         }
         if case .failure = event { throw ScreenControlError.dictationFailed }
         guard case .final = event, let prompt = event.draftText else { return }
+        let prior = working?.interrupted ?? pending
         if active != nil { stop() }
-        let prior = pending
         pending = Pending()
-        let task = Task { try await run(prompt, after: prior) }
+        let id = UUID()
+        working = Work(id: id, prompt: prompt, dialogue: prior.dialogue, completed: prior.completed)
+        let task = Task {
+            defer { endWork(id) }
+            try await run(prompt, after: prior, id: id)
+        }
         active = task
         defer { if active == task { active = nil } }
         try await withTaskCancellationHandler {
@@ -85,6 +109,16 @@ actor ScreenControlCallLoop {
         } onCancel: {
             task.cancel()
         }
+    }
+
+    private func updateWork(_ id: UUID, completed: [ControlStep], dispatching: ControlStep? = nil) {
+        guard working?.id == id else { return }
+        working?.completed = completed
+        working?.dispatching = dispatching
+    }
+
+    private func endWork(_ id: UUID) {
+        if working?.id == id { working = nil }
     }
 
     private static func hasRemainingWork(in commands: [ScreenControlCommand], after index: Int) -> Bool {
@@ -122,9 +156,9 @@ actor ScreenControlCallLoop {
         return Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
     }
 
-    private func run(_ prompt: String, after prior: Pending) async throws {
+    private func run(_ prompt: String, after prior: Pending, id: UUID) async throws {
         var completed = prior.completed
-        var failure: String?
+        var failure = prior.failure
         var lastDigest: SHA256.Digest?
         var lastCommands = [ScreenControlCommand]()
         var repeats = 0
@@ -148,6 +182,7 @@ actor ScreenControlCallLoop {
                 try Task.checkCancellation()
                 switch error {
                 case .rateLimited, .usageUnavailable, .http(429), .http(503):
+                    working = nil
                     pending = Pending(dialogue: prior.dialogue, completed: completed)
                 default: break
                 }
@@ -188,6 +223,7 @@ actor ScreenControlCallLoop {
                 case .act(let step):
                     do {
                         let mapped = try frame.normalized(step)
+                        updateWork(id, completed: completed, dispatching: step)
                         defer { lastActionCompletion = .now }
                         guard try await hooks.dispatch(mapped) else { throw ScreenControlError.actionFailed }
                     } catch let error where !(error is CancellationError) {
@@ -195,6 +231,7 @@ actor ScreenControlCallLoop {
                         break batch
                     }
                     completed.append(step)
+                    updateWork(id, completed: completed)
                     switch step {
                     case .openApp, .openSetting, .openURL: break batch
                     default: break
@@ -213,6 +250,7 @@ actor ScreenControlCallLoop {
                         await hooks.speak(text)
                         continue batch
                     }
+                    working = nil
                     for next in commands[(index + 1)...] {
                         if case .goal(let g) = next {
                             await hooks.goal(g)
@@ -223,6 +261,7 @@ actor ScreenControlCallLoop {
                     await hooks.speak(text)
                     return
                 case .fail(let reason):
+                    working = nil
                     for next in commands[(index + 1)...] {
                         if case .goal(let g) = next {
                             await hooks.goal(g)
@@ -240,6 +279,8 @@ actor ScreenControlCallLoop {
     }
 
     private func ask(_ question: String, about prompt: String, after prior: Pending, completed: [ControlStep]) async {
+        guard !Task.isCancelled else { return }
+        working = nil
         pending = Pending(dialogue: prior.dialogue + [.init(request: prompt, question: question)], completed: completed)
         await hooks.onAsk?(question)
         await hooks.speak(question)
@@ -249,6 +290,7 @@ actor ScreenControlCallLoop {
         if clearContext { pending = Pending() }
         active?.cancel()
         active = nil
+        working = nil
         hooks.hardStop()
     }
 

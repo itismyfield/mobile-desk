@@ -52,6 +52,20 @@ private actor SlowModel: ScreenControlModelClient {
     }
 }
 
+private actor PausingModel: ScreenControlModelClient {
+    var turns: [ScreenControlTurn] = []
+    let paused = AsyncStream<Void>.makeStream()
+    func turn(_ input: ScreenControlTurn) async throws -> [ScreenControlCommand] {
+        turns.append(input)
+        if turns.count == 1 { return [.goal("send a photo"), .act(.home)] }
+        if input.prompt == "send yesterday's photo" || input.prompt == "no, the blue one" {
+            paused.continuation.yield()
+            try await Task.sleep(for: .seconds(30))
+        }
+        return [.answer("done")]
+    }
+}
+
 private actor ScriptedModel: ScreenControlModelClient {
     var turns: [ScreenControlTurn] = []
     var batches: [[ScreenControlCommand]]
@@ -348,10 +362,73 @@ struct ScreenControlCheck {
         let first = ScreenControlExchange(request: "엄마에게 문자 써 줘", question: "보낼까요?")
         check(turns[1].prompt == "응" && turns[1].dialogue == [first] && turns[1].completed == [type])
         let message = turns[1].message
-        for part in [first.request, first.question, "User now: 응", "Actions already dispatched: type"] { check(message.contains(part)) }
+        for part in [first.request, "You asked: 보낼까요?", "User now: 응", "Actions already dispatched: type"] { check(message.contains(part)) }
         check(!message.contains("private words"))
         check(turns[2].dialogue == [first, .init(request: "응", question: "정말요?")] && turns[2].completed == [type])
         check(turns[3].dialogue.isEmpty && turns[3].completed.isEmpty && turns[4].dialogue.isEmpty)
+    }
+
+    static func speakingDuringWork() async throws {
+        for text in ["그래", "응, 알겠어.", "네네", "오케이!", "계속 해 줘", "OK", "got it"] { check(CallAcknowledgement.matches(text)) }
+        for text in ["", "아니", "그래 그거 말고", "좋아 보내", "파란 걸로", "멈춰", "no"] { check(!CallAcknowledgement.matches(text)) }
+
+        let model = PausingModel(), recorder = Recorder()
+        let loop = ScreenControlCallLoop(model: model, instructions: "", hooks: recorder.hooks)
+        check(!(await loop.isAcknowledgementDuringWork("응")))
+        var paused = model.paused.stream.makeAsyncIterator()
+        let first = Task { try await loop.receive(.final("send yesterday's photo")) }
+        await paused.next()
+        check(await loop.isAcknowledgementDuringWork("응"))
+        check(!(await loop.isAcknowledgementDuringWork("no, the blue one")))
+        let second = Task { try await loop.receive(.final("no, the blue one")) }
+        await paused.next()
+        try await loop.receive(.final("and send it to Dad"))
+        for task in [first, second] {
+            do { try await task.value; fatalError("not cancelled") } catch is CancellationError {}
+        }
+        check(!(await loop.isAcknowledgementDuringWork("응")))
+        try await loop.receive(.final("something else"))
+        let turns = await model.turns
+        check(turns.count == 5)
+        let original = ScreenControlExchange(request: "send yesterday's photo", question: nil)
+        let change = ScreenControlExchange(request: "no, the blue one", question: nil)
+        check(turns[2].dialogue == [original] && turns[2].completed == [.home])
+        check(turns[3].dialogue == [original, change] && turns[3].completed == [.home])
+        for part in [original.request, change.request, "User now: and send it to Dad", "Actions already dispatched: home"] {
+            check(turns[3].message.contains(part))
+        }
+        check(turns[4].dialogue.isEmpty && turns[4].completed.isEmpty && turns[4].message == "something else")
+
+        let stopped = PausingModel(), stopRecorder = Recorder()
+        let stopLoop = ScreenControlCallLoop(model: stopped, instructions: "", hooks: stopRecorder.hooks)
+        var stopPaused = stopped.paused.stream.makeAsyncIterator()
+        let work = Task { try await stopLoop.receive(.final("send yesterday's photo")) }
+        await stopPaused.next()
+        try await stopLoop.receive(.final("그만해"))
+        do { try await work.value; fatalError("not cancelled") } catch is CancellationError {}
+        try await stopLoop.receive(.final("something else"))
+        check(await stopped.turns.last!.dialogue.isEmpty)
+
+        let partial = Recorder(), base = partial.hooks
+        let entered = AsyncStream<Void>.makeStream()
+        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, dispatch: { _ in
+            entered.continuation.yield()
+            try await Task.sleep(for: .seconds(30))
+            return true
+        }, speak: base.speak, goal: base.goal, hardStop: base.hardStop, teardown: base.teardown)
+        let partialModel = ScriptedModel([[.act(.home)], [.answer("done")]])
+        let partialLoop = ScreenControlCallLoop(model: partialModel, instructions: "", hooks: hooks)
+        let acting = Task { try await partialLoop.receive(.final("go")) }
+        for await _ in entered.stream { break }
+        try await partialLoop.receive(.final("no, back"))
+        do { try await acting.value; fatalError("not cancelled") } catch is CancellationError {}
+        let last = await partialModel.turns.last!
+        check(last.completed.isEmpty && last.failure == "home may have partly run." && last.dialogue.count == 1)
+
+        let asking = Recorder()
+        let askLoop = ScreenControlCallLoop(model: ScriptedModel([[.ask("보낼까요?")]]), instructions: "", hooks: asking.hooks)
+        try await askLoop.receive(.final("사진 보내"))
+        check(!(await askLoop.isAcknowledgementDuringWork("응")))
     }
 
     static func interruption() async throws {
@@ -430,6 +507,7 @@ struct ScreenControlCheck {
         try await recovery()
         try await answerOrderingAndFail()
         try await context()
+        try await speakingDuringWork()
         try await interruption()
         let vault = Vault()
         let unauthorized = ScreenControlHTTPResponse(status: 401, data: Data())
