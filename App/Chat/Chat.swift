@@ -273,6 +273,7 @@ struct Chat: View {
         switch result {
         case .failure:
             model.notice = "chatAttachmentReadFailed"
+            handle(.sendFailed)
         case .success(let urls):
             Task { await attach(urls, to: target, read: ChatAttachmentImport.file) }
         }
@@ -285,21 +286,21 @@ struct Chat: View {
     ) async {
         guard let target else { return }
         var added = false
+        var failed = false
         for item in items {
             if let payload = await read(item) {
                 model.addAttachment(payload, to: target)
                 added = true
             } else {
-                model.attachmentReadFailed(for: target)
+                failed = true
             }
         }
-        if added {
-            await model.finishAttaching(to: target)
-        }
+        await model.finishAttaching(to: target, added: added, failed: failed)
     }
 
     private func toggleDictation() {
         editing = false
+        AppHaptics.shared.tapFeedback()
         if voice.listening {
             voice.finish()
         } else {

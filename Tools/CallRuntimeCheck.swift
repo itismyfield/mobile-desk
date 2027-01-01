@@ -547,6 +547,7 @@ private enum CallRuntimeCheck {
         try await networkChangeWhileWaiting()
         try await networkChangeDuringCall()
         try await networkChangeKeepsCallState()
+        try await pressResults()
         try await upgrade()
         try await commands()
         try await nonBlockingMemento()
@@ -1889,6 +1890,56 @@ private enum CallRuntimeCheck {
         }
         await pcRuntime.stop()
         await pcBox.finish()
+    }
+
+    private static func pressResults() async throws {
+        let d = Devices()
+        let runtime = d.runtime(screenShareReconnectDelays: [.milliseconds(5)])
+        let haptics = AppHaptics()
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        do {
+            try await haptics.reporting { try await runtime.startCall() }
+            throw Failure(scenario: "anonymous call", line: #line)
+        } catch SkydiveAuthError.unauthorized {}
+        try check(haptics.recordedEvents == [.replyFailed], "a call that cannot start reports one failure")
+        try await haptics.reporting { try await runtime.signIn() }
+        try await haptics.reporting { try await runtime.startCall() }
+        try check(haptics.recordedEvents == [.replyFailed, .replySent, .replySent], "sign-in and a started call report one success each")
+        try? await haptics.reporting { throw CancellationError() }
+        try check(haptics.recordedEvents.count == 3, "a cancelled action reports nothing")
+
+        var results: [Bool] = []
+        func share(_ capture: Capture) async {
+            await runtime.startScreenShare(
+                audioMode: .a2dpMediaCoexistence, canInteract: { true }, capture: capture.start, report: { results.append($0) }
+            )
+        }
+        let cancelled = Capture()
+        await share(cancelled)
+        cancelled.callbacks?.ended(.cancelled)
+        try check(results.isEmpty && runtime.screenShareID == nil, "closing the screen picker reports nothing")
+        let failed = Capture()
+        await share(failed)
+        failed.callbacks?.ended(.captureFailed)
+        try check(results == [false], "screen sharing that cannot start reports one failure")
+        let capture = Capture()
+        await share(capture)
+        try check(results == [false], "waiting for the screen picker reports nothing")
+        guard let layout = ScreenVideoLayout(screenWidth: 2048, screenHeight: 1536) else {
+            throw Failure(scenario: "layout", line: #line)
+        }
+        capture.ready(layout)
+        try await eventually("screen shared") { results.count == 2 && !runtime.connecting }
+        try check(results == [false, true], "screen sharing that starts reports one success")
+
+        let posts = d.posts.count
+        await d.peers.last?.disconnect()
+        try await eventually("automatic reconnect") { d.posts.count > posts && isLive(runtime) }
+        try check(results.count == 2 && haptics.recordedEvents.count == 3, "an automatic reconnect reports nothing")
+        capture.callbacks?.ended(.captureFailed)
+        try await eventually("sharing ends") { !runtime.hasSession }
+        try check(results.count == 2 && haptics.recordedEvents.count == 3, "sharing that ends later reports nothing")
     }
 
     private static func upgrade() async throws {

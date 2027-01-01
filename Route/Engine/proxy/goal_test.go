@@ -247,14 +247,7 @@ func TestGoalClearedOnRevokeAndActivityPushTokensEndpoint(t *testing.T) {
 	macConn, _, _ := startAttach(t, relay.handleConn, macA, tokA)
 	defer func() { _ = macConn.Close() }()
 
-	fetchTokens := func(ip, tok string) string {
-		s, c := net.Pipe()
-		go relay.handleConn(&spoofedAddrConn{Conn: s, remote: &net.TCPAddr{IP: net.ParseIP(ip), Port: 54322}})
-		_, _ = io.WriteString(c, "GET /proxy/activity-tokens HTTP/1.1\r\nHost: 100.64.0.1:49202\r\nAuthorization: Bearer "+tok+"\r\n\r\n")
-		out, _ := io.ReadAll(c)
-		_ = c.Close()
-		return string(out)
-	}
+	fetchTokens := func(ip, tok string) string { return fetchActivityTokens(relay, ip, tok) }
 
 	if badAuth := fetchTokens(macA, "wrong-token"); !strings.Contains(badAuth, "401") {
 		t.Fatalf("expected 401 on wrong token, got %q", badAuth)
@@ -292,6 +285,74 @@ func TestGoalClearedOnRevokeAndActivityPushTokensEndpoint(t *testing.T) {
 	if events[1].Action != "clear" {
 		t.Fatalf("RevokeMacPeer must clear active goal, got %+v", events[1])
 	}
+}
+
+func fetchActivityTokens(relay *Relay, ip, tok string) string {
+	s, c := net.Pipe()
+	go relay.handleConn(&spoofedAddrConn{Conn: s, remote: &net.TCPAddr{IP: net.ParseIP(ip), Port: 54322}})
+	_, _ = io.WriteString(c, "GET /proxy/activity-tokens HTTP/1.1\r\nHost: 100.64.0.1:49202\r\nAuthorization: Bearer "+tok+"\r\n\r\n")
+	out, _ := io.ReadAll(c)
+	_ = c.Close()
+	return string(out)
+}
+
+func TestActivityTokenToEndAGoalOutlivesTheControlConnection(t *testing.T) {
+	relay, _, cleanup := newAttachTestRelay(t)
+	defer cleanup()
+
+	macA := "100.64.0.10"
+	tokA := authorizeAndClaim(t, relay, macA)
+	startTok := strings.Repeat("ab", 32)
+	actTok := strings.Repeat("cd", 32)
+	if err := relay.SetActivityPushTokens(ActivityPushTokens{
+		Environment:      "sandbox",
+		BundleID:         "org.example.mobiledesk",
+		PushToStartToken: startTok,
+		ActivityToken:    actTok,
+		ActivityID:       "act-1",
+	}); err != nil {
+		t.Fatalf("SetActivityPushTokens: %v", err)
+	}
+
+	expect := func(reason string) {
+		t.Helper()
+		raw := fetchActivityTokens(relay, macA, tokA)
+		head, body, _ := strings.Cut(raw, "\r\n\r\n")
+		if !strings.Contains(head, "409") {
+			t.Fatalf("expected 409 %s, got %q", reason, head)
+		}
+		var got map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(body)), &got); err != nil {
+			t.Fatalf("decode %q: %v", body, err)
+		}
+		if got["error"] != reason || got["activity_push_token"] != actTok || got["activity_id"] != "act-1" ||
+			got["environment"] != "sandbox" || got["bundle_id"] != "org.example.mobiledesk" {
+			t.Fatalf("%s must carry what ends the activity, got %v", reason, got)
+		}
+		if strings.Contains(raw, startTok) {
+			t.Fatalf("%s must not carry the push-to-start token", reason)
+		}
+	}
+	refuse := func(ip, tok, reason string) {
+		t.Helper()
+		raw := fetchActivityTokens(relay, ip, tok)
+		if !strings.Contains(raw, reason) || strings.Contains(raw, actTok) || strings.Contains(raw, startTok) {
+			t.Fatalf("%s must not carry tokens, got %q", reason, raw)
+		}
+	}
+
+	expect("not_owner")
+	refuse(macA, "wrong-token", "unauthorized")
+	refuse("100.64.0.99", tokA, "peer_not_allowed")
+
+	macB := "100.64.0.20"
+	tokB := authorizeAndClaim(t, relay, macB)
+	macConn, _, _ := startAttach(t, relay.handleConn, macB, tokB)
+	defer func() { _ = macConn.Close() }()
+	refuse(macA, tokA, "busy")
+
+	relay.SetControlPaused(true)
+	expect("control_paused")
 }
 
 func authorizeAndClaim(t *testing.T, relay *Relay, ip string) string {

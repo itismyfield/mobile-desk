@@ -15,6 +15,7 @@ const APNS_SANDBOX_BASE: &str = "https://api.sandbox.push.apple.com";
 const APNS_PRODUCTION_BASE: &str = "https://api.push.apple.com";
 const APNS_REQUEST_TIMEOUT_SECS: u64 = 10;
 pub const APNS_STALE_AFTER_SECS: u64 = 180;
+const APNS_SHOW_WITHIN_SECS: u64 = 120;
 pub const APNS_MIN_UPDATE_INTERVAL_MS: u64 = 1500;
 pub const APNS_START_COOLDOWN_MS: u64 = 5000;
 
@@ -429,6 +430,7 @@ pub fn build_live_activity_payload(
                     "attributes-type": "ControlActivityAttributes",
                     "attributes": {
                         "title": title,
+                        "showBefore": timestamp.saturating_add(APNS_SHOW_WITHIN_SECS),
                     },
                     "content-state": {
                         "active": true,
@@ -876,6 +878,11 @@ mod tests {
         assert_eq!(
             seen[0].2["aps"]["attributes-type"],
             "ControlActivityAttributes"
+        );
+        let sent_at = seen[0].2["aps"]["timestamp"].as_u64().unwrap();
+        assert_eq!(
+            seen[0].2["aps"]["attributes"]["showBefore"].as_u64(),
+            Some(sent_at + 120)
         );
         assert_eq!(seen[0].2["aps"]["content-state"]["source"], "homeAgent");
         assert_eq!(seen[0].2["aps"]["alert"]["title"], "집 에이전트");

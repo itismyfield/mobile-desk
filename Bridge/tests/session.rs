@@ -2,7 +2,7 @@ use mobile_call_bridge::control::batch::{
     BatchError, BatchInput, NO_APP_SWITCH_LIMIT_MS, NO_CHANGE_LIMIT_MS, SETTLE_LIMIT_MS,
     SETTLE_POLL_MS, execute_batch_with_options,
 };
-use mobile_call_bridge::control::goal_daemon::{GoalDaemon, default_min_update_interval};
+use mobile_call_bridge::control::goal_daemon::{GoalDaemon, GoalTimings};
 use mobile_call_bridge::control::session::{
     CommandResult, DeviceCommand, DeviceHandle, DeviceLine, DeviceRequest, ProxyLine,
 };
@@ -265,12 +265,7 @@ impl Daemon {
             .unwrap();
         let sock = dir.path().join("goal.sock");
         let device = DeviceHandle::spawn(FakeLine(phone.clone()), LONG);
-        let daemon = GoalDaemon::new(
-            ADDR.into(),
-            "tok".into(),
-            None,
-            default_min_update_interval(),
-        );
+        let daemon = GoalDaemon::new(ADDR.into(), "tok".into(), None, GoalTimings::default());
         let served = sock.clone();
         let server = tokio::spawn(async move { daemon.serve(&served, Some(device)).await });
         while tokio::net::UnixStream::connect(&sock).await.is_err() {

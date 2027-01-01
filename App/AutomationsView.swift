@@ -364,7 +364,7 @@ struct AutomationsView: View {
             if isPaired {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        Task { await refreshRemote() }
+                        Task { await reload() }
                     } label: {
                         if isLoading {
                             ProgressView()
@@ -508,7 +508,7 @@ struct AutomationsView: View {
         }
         .listStyle(.insetGrouped)
         .refreshable {
-            await refreshRemote()
+            await reload()
         }
         .modifier(ReadableColumn())
         .onChange(of: showsEnded) {
@@ -574,7 +574,7 @@ struct AutomationsView: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 Button("retry") {
-                    Task { await refreshRemote() }
+                    Task { await reload() }
                 }
                 .font(.footnote.weight(.semibold))
                 .accessibilityIdentifier("automationsOfflineRetry")
@@ -785,10 +785,17 @@ struct AutomationsView: View {
         }
     }
 
-    private func refreshRemote(force: Bool = true) async {
+    private func reload() async {
+        if let accepted = await refreshRemote(force: true) {
+            AppHaptics.shared.finished(accepted)
+        }
+    }
+
+    @discardableResult
+    private func refreshRemote(force: Bool) async -> Bool? {
         #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
         if AutomationsDemoMode.current() != nil {
-            return
+            return nil
         }
         #endif
 
@@ -806,10 +813,11 @@ struct AutomationsView: View {
                 isOffline = false
                 errorBanner = nil
             }
+            return true
         } catch is CancellationError {
-            return
+            return nil
         } catch let urlError as URLError where urlError.code == .cancelled {
-            return
+            return nil
         } catch let bridgeError as BridgeError {
             withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
                 switch bridgeError {
@@ -835,15 +843,18 @@ struct AutomationsView: View {
                     errorBanner = .key("autoLoadFailed")
                 }
             }
+            return false
         } catch is URLError {
             withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
                 isOffline = true
             }
+            return false
         } catch {
             withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
                 isOffline = false
                 errorBanner = .key("autoLoadFailed")
             }
+            return false
         }
     }
 
@@ -932,7 +943,7 @@ struct AutomationsView: View {
     }
 
     private func rollbackToggle(previous: BridgeAutomation, bridgeError: BridgeError?) {
-        AppHaptics.shared.replyFailed()
+        if bridgeError != nil { AppHaptics.shared.replyFailed() }
         withAnimation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion)) {
             if let currentIdx = automations.firstIndex(where: { $0.id == previous.id }) {
                 automations[currentIdx] = previous
@@ -1014,6 +1025,7 @@ struct AutomationsView: View {
         }
         #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
         if AutomationsDemoMode.current() != nil {
+            AppHaptics.shared.replySent()
             return
         }
         #endif
@@ -1022,6 +1034,7 @@ struct AutomationsView: View {
         defer { inFlightDeleteIDs.remove(staged.id) }
         do {
             try await client.deleteAutomation(id: staged.automation.id)
+            AppHaptics.shared.replySent()
         } catch let bridgeError as BridgeError {
             restoreAfterDeleteFailure(staged: staged, bridgeError: bridgeError)
         } catch is URLError {

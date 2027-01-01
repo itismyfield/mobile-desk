@@ -88,7 +88,18 @@ extension CallRuntime {
         #endif
     }
 
+    private func reportScreenShare(_ accepted: Bool?) {
+        let report = screenShareReport
+        screenShareReport = nil
+        if let accepted { report?(accepted) }
+    }
+
     func completeScreenShareStart(id: UUID?, result: ScreenShareStartResult) {
+        switch result {
+        case .started: reportScreenShare(true)
+        case .failed: reportScreenShare(false)
+        default: reportScreenShare(nil)
+        }
         guard let waiter = screenShareWaiter else { return }
         if let id, waiter.id != id { return }
         screenShareWaiter = nil
@@ -200,6 +211,7 @@ extension CallRuntime {
         cellularNotificationCallback?(notification)
         switch notification {
         case .failed:
+            reportScreenShare(false)
             if !coordinator.isForeground {
                 lastBackgroundNotice = notification.message
                 #if os(iOS)
@@ -341,29 +353,34 @@ extension CallRuntime {
             bypassCellularCheck: true,
             requiresForeground: pending.requiresForeground
         )
+        settleScreenShareReport(started: false)
     }
 
     func resumePendingScreenShareIfReady() async {
         await resumePendingScreenShare()
     }
 
-    func continueScreenShareWithoutAirplaneMode() async {
+    func continueScreenShareWithoutAirplaneMode(report: ((Bool) -> Void)? = nil) async {
         let pending = pendingScreenShare
+        screenShareReport = report
         pendingScreenShare = nil
         endCellularBackgroundTask()
         await cellularMachine?.cancel()
         syncCellularPhase()
-        guard let pending else { return }
-        await startScreenShare(
-            audioMode: pending.audioMode,
-            canInteract: pending.canInteract,
-            capture: pending.capture,
-            bypassCellularCheck: true,
-            requiresForeground: pending.requiresForeground
-        )
+        if let pending {
+            await startScreenShare(
+                audioMode: pending.audioMode,
+                canInteract: pending.canInteract,
+                capture: pending.capture,
+                bypassCellularCheck: true,
+                requiresForeground: pending.requiresForeground
+            )
+        }
+        settleScreenShareReport(started: false)
     }
 
     func cancelCellularPreparation() async {
+        screenShareReport = nil
         pendingScreenShare = nil
         endCellularBackgroundTask()
         await cellularMachine?.cancel()
@@ -429,6 +446,23 @@ extension CallRuntime {
             syncCellularPhase()
         }
         return ready
+    }
+
+    func startScreenShare(
+        audioMode: CallAudioRouteMode,
+        canInteract: @escaping @MainActor () -> Bool,
+        capture: ScreenShareCapture.Start? = nil,
+        report: @escaping (Bool) -> Void
+    ) async {
+        let hadSession = hasSession
+        screenShareReport = report
+        await startScreenShare(audioMode: audioMode, canInteract: canInteract, capture: capture)
+        settleScreenShareReport(started: hasSession && !hadSession)
+    }
+
+    private func settleScreenShareReport(started: Bool) {
+        guard screenShareID == nil, pendingScreenShare == nil else { return }
+        reportScreenShare(started)
     }
 
     func startScreenShare(

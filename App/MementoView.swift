@@ -141,7 +141,7 @@ struct MementoView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Button(profileText("다시 불러오기", "Retry", locale: locale)) {
-                            loadCallStartMemories()
+                            loadCallStartMemories(pressed: true)
                         }
                         .disabled(callStartWork != nil || work != nil)
                     }
@@ -157,7 +157,7 @@ struct MementoView: View {
                         }
                     }
                     Button(profileText("새로고침", "Refresh", locale: locale)) {
-                        loadCallStartMemories()
+                        loadCallStartMemories(pressed: true)
                     }
                     .disabled(callStartWork != nil || work != nil)
                     .accessibilityIdentifier("mementoCallStartRefresh")
@@ -357,7 +357,7 @@ struct MementoView: View {
         return profileText("전역 · 읽기 전용", "Global · Read-only", locale: locale)
     }
 
-    private func loadCallStartMemories() {
+    private func loadCallStartMemories(pressed: Bool = false) {
         callStartGeneration += 1
         let generation = callStartGeneration
         callStartWork?.cancel()
@@ -379,9 +379,11 @@ struct MementoView: View {
                 let notes = try await client.recallForCall()
                 guard !Task.isCancelled, callStartGeneration == generation else { return }
                 callStartState = .loaded(notes)
+                if pressed { AppHaptics.shared.replySent() }
             } catch {
                 guard !Task.isCancelled, callStartGeneration == generation else { return }
                 callStartState = .failed(((error as? MementoError) ?? .unavailable).message(locale: locale))
+                if pressed { AppHaptics.shared.replyFailed() }
             }
         }
     }
@@ -401,9 +403,11 @@ struct MementoView: View {
                 let result = try await client.recallForQuery(term)
                 try Task.checkCancellation()
                 queryResult = result
+                AppHaptics.shared.replySent()
             } catch {
                 guard !Task.isCancelled else { return }
                 status = ((error as? MementoError) ?? .unavailable).message(locale: locale)
+                AppHaptics.shared.replyFailed()
             }
         }
     }

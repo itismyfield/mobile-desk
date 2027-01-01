@@ -5,6 +5,7 @@
 - 공개된 화면 동작과 이 저장소의 명세만 보고 새로 구현한다. 다른 제품의 소스 코드, 문구, 로고, 사진, 영상은 가져오지 않는다.
 - 시트, 메뉴, 스위치, Liquid Glass 버튼처럼 iOS가 제공하는 컨트롤은 다시 만들지 않고 SwiftUI 기본 컨트롤을 쓴다.
 - [Apple Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/)를 따른다. 움직임은 `App/AppMotion.swift`, 진동은 `App/AppHaptics.swift`를 쓴다.
+- 사람이 누른 동작의 결과는 `AppHaptics`의 `finished`나 `reporting`으로 한 번만 알린다. 받아들여지면 성공, 실패하면 오류 진동이다. 누른 사람이 취소했거나 자동 재시도, 다시 연결, 뒤에서 온 소식이면 진동하지 않는다.
 - 화면 문구는 한국어와 영어를 함께 넣는다.
 - iPhone과 iPad, 라이트와 다크, 큰 글자(Dynamic Type), 동작 줄이기(Reduce Motion)에서 확인한다.
 - 되돌리기가 있는 동안에는 되돌릴 수 없는 동작을 실행하지 않는다.
