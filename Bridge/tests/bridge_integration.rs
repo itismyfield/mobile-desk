@@ -1151,6 +1151,50 @@ async fn call_session_idle_teardown_respects_active_sse_subscribers() {
 }
 
 #[tokio::test]
+async fn call_session_keeps_an_answer_that_finished_without_subscribers() {
+    let h = TestHarness::new(80);
+    let session = mobile_call_bridge::bridge::runner::CallSession::start(
+        Uuid::new_v4(),
+        "alpha".to_owned(),
+        mobile_call_bridge::bridge::runner::CallStartOptions::default(),
+        Arc::clone(&h.app.config),
+        Arc::clone(&h.app.catalog),
+    )
+    .await
+    .unwrap();
+
+    let (_, mut rx, _, guard) = session.subscribe(None).await;
+    session
+        .submit_turn("turn-1".to_owned(), "slow".to_owned())
+        .await
+        .unwrap();
+    let seen = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(seen.event, "answer");
+    drop((rx, guard));
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let answer = loop {
+        let (missed, _, _, _) = session.subscribe(Some(seen.seq)).await;
+        let answers: Vec<_> = missed.iter().filter(|ev| ev.event == "answer").collect();
+        if let [answer] = answers.as_slice() {
+            break (*answer).clone();
+        }
+        assert!(answers.is_empty());
+        assert!(tokio::time::Instant::now() < deadline, "no answer");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(answer.data["text"], "완료했습니다 ok");
+    assert!(!session.is_closed());
+
+    let (rest, _, _, _) = session.subscribe(Some(answer.seq)).await;
+    assert!(rest.iter().all(|ev| ev.event != "answer"));
+    session.teardown("user_ended").await;
+}
+
+#[tokio::test]
 async fn call_session_emits_ack_goal_interim_plain_answer_and_uses_secure_runner_flags() {
     let h = TestHarness::new(80);
     let signer = DeviceSigner::generate();

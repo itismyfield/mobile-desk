@@ -118,6 +118,28 @@ private final class MockDictationBackend: DictationBackend, @unchecked Sendable 
     }
 }
 
+private actor GatedAudio: CallAudioActivator {
+    private var open = true
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private(set) var activations = 0
+    private var failing = false
+
+    func setFailing(_ value: Bool) { failing = value }
+
+    func activate(policy: CallAudioPolicy) async throws {
+        activations += 1
+        if failing { throw URLError(.unknown) }
+        if !open { await withCheckedContinuation { waiting.append($0) } }
+    }
+
+    func deactivate(policy: CallAudioPolicy) async {}
+
+    func setOpen(_ value: Bool) {
+        open = value
+        if value { waiting.forEach { $0.resume() }; waiting.removeAll() }
+    }
+}
+
 private actor MockBridgeServer {
     var agentsReachable = true
     var failStartCall = false
@@ -387,6 +409,7 @@ private func makeRuntime(
     onBridgeSpeak: (@MainActor (String) -> Void)? = nil,
     bridgeSpeechPermission: (@MainActor () async -> Bool)? = nil,
     bridgeDictationRetryDelays: [Duration] = [.milliseconds(10), .milliseconds(10)],
+    bridgeAudioActivator: (any CallAudioActivator)? = nil,
     loadContext: (@Sendable () async throws -> CallRuntime.Context)? = { (CallProfile(), []) },
     loadProfile: @escaping @Sendable () throws -> CallProfile = { CallProfile() },
     loadMemories: @escaping @Sendable () async -> [CallInstructionAssembler.MemoryNote]? = { [] },
@@ -433,6 +456,7 @@ private func makeRuntime(
         pcBridgeProbe: bridgeProbe,
         bridgeCallSessionFactory: bridgeCallSessionFactory ?? { BridgeCallSession(client: .shared) },
         dictationBackend: dictationBackend,
+        bridgeAudioActivator: bridgeAudioActivator,
         onBridgeSpeak: onBridgeSpeak,
         bridgeSpeechPermission: bridgeSpeechPermission,
         bridgeDictationRetryDelays: bridgeDictationRetryDelays
@@ -472,6 +496,9 @@ enum CallAISelectorCheck {
         try await verifyP1PartialStopAndIdleStopPhrases()
         try await verifyP1MemoryLoadingProfileErrorAnd400NotUnreachable()
         try await verifyP1ControlCenterStartsPCAgentWhenAccountRestoreFails()
+        try await verifyInterruptionKeepsAgentWork(routeLost: false)
+        try await verifyInterruptionKeepsAgentWork(routeLost: true)
+        try await verifyInterruptionEdges()
         try await verifyAuditCoordinatorInterruptLockAndControlParity()
         #endif
         print("CallAISelectorCheck passed \(checks.withLock { $0 }) checks")
@@ -1591,6 +1618,167 @@ enum CallAISelectorCheck {
         await runtime.stop()
     }
 
+    private static func verifyInterruptionKeepsAgentWork(routeLost: Bool) async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+        let dictation = MockDictationBackend()
+        let audio = GatedAudio()
+        var spoken: [String] = []
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            dictationBackend: dictation,
+            onBridgeSpeak: { spoken.append($0) },
+            bridgeAudioActivator: audio
+        )
+        func count(_ method: String, _ suffix: String) async -> Int {
+            await server.recordedPaths().filter { $0.0 == method && $0.1.hasSuffix(suffix) }.count
+        }
+        func answer(_ seq: Int, _ text: String, turn: String) -> String {
+            "id: \(seq)\nevent: answer\ndata: {\"call_id\":\"call1234\",\"turn_id\":\(turn),\"origin_id\":null,\"text\":\"\(text)\"}\n\n"
+        }
+        try await runtime.startCall()
+        let id = runtime.connectionID!
+        _ = await runtime.sendText("빌드 돌려줘")
+        let microphone = dictation.latestSession
+        await audio.setOpen(false)
+
+        let interruption = Task { await runtime.interrupted(connectionID: id, routeLost: routeLost) }
+        try await wait { microphone?.cancelledCount == 1 }
+        if !routeLost { await interruption.value }
+        let deleted = await count("DELETE", "/calls/call1234")
+        try expect(deleted == 0, "the interruption does not delete the call on the Mac")
+        try expect(runtime.isPCAgentCallActive && runtime.connectionID == id, "the same call stays")
+        try expect(runtime.isReconnecting && dictation.startCount == 1, "the microphone stays off and the screen says so")
+        spoken.removeAll()
+
+        await server.closeSSE()
+        await server.pushSSE(answer(1, "백그라운드 작업이 끝났어요.", turn: "null"))
+        await server.pushSSE(answer(2, "빌드가 끝났어요.", turn: "\"turn1\""))
+        await server.pushSSE("id: 3\nevent: interim\ndata: {\"call_id\":\"call1234\",\"turn_id\":\"turn2\",\"origin_id\":null}\n\n")
+        try await wait { runtime.inkText == "빌드가 끝났어요." }
+        try expect(spoken.isEmpty, "nothing is spoken during the interruption")
+
+        await audio.setOpen(true)
+        if routeLost { await interruption.value } else { try await runtime.startCall(resume: true) }
+        try expect(!runtime.isReconnecting && dictation.startCount == 2, "the microphone is back")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        try expect(spoken == ["백그라운드 작업이 끝났어요.", "빌드가 끝났어요."], "each result is spoken once: \(spoken)")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        runtime.enteredForeground()
+        try await Task.sleep(for: .milliseconds(30))
+        try expect(spoken.count == 2, "returning to the app does not repeat a result")
+
+        _ = await runtime.sendText("다음 일 해줘")
+        let starts = await count("POST", "/calls")
+        let turns = await count("POST", "/calls/call1234/turns")
+        try expect(starts == 1 && turns == 2, "the next request goes to the same conversation")
+
+        await runtime.interrupted(connectionID: id, routeLost: false)
+        await runtime.stop()
+        let ended = await count("DELETE", "/calls/call1234")
+        try expect(ended == 1 && !runtime.hasSession, "ending the call during an interruption stops the work")
+    }
+
+    private static func verifyInterruptionEdges() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+        let dictation = MockDictationBackend()
+        let audio = GatedAudio()
+        var spoken: [String] = []
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults, signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { try await server.openSSE($0) })
+            },
+            dictationBackend: dictation, onBridgeSpeak: { spoken.append($0) }, bridgeAudioActivator: audio
+        )
+        func push(_ seq: Int, _ text: String) async {
+            await server.pushSSE("id: \(seq)\nevent: answer\ndata: {\"call_id\":\"call1234\",\"turn_id\":\"t\(seq)\",\"origin_id\":null,\"text\":\"\(text)\"}\n\n")
+        }
+        try await runtime.startCall()
+        let id = runtime.connectionID!
+        await push(1, "첫 결과")
+        try await wait { spoken == ["첫 결과"] }
+        await runtime.interrupted(connectionID: id, routeLost: false)
+        runtime.bridgeSpeechPlaybackDidFinish(finished: false)
+        _ = await runtime.resumeBridgeAudio()
+        try expect(spoken == ["첫 결과", "첫 결과"], "a result cut by a phone call is read again")
+        await push(2, "둘째 결과")
+        try await wait { runtime.inkText == "둘째 결과" }
+        try expect(spoken.count == 2, "a new result waits for the one being read")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        try expect(spoken.last == "둘째 결과", "the waiting result is read next")
+        await runtime.interrupted(connectionID: id, routeLost: false)
+        await server.pushSSE("id: 3\nevent: error\ndata: {\"call_id\":\"call1234\",\"turn_id\":\"t3\",\"origin_id\":null,\"error\":\"실패\"}\n\n")
+        try await wait { runtime.inkText?.contains("실패") == true }
+        _ = await runtime.stopPCAgentCurrentTurn()
+        _ = await runtime.resumeBridgeAudio()
+        try expect(Array(spoken.dropFirst(3)) == ["둘째 결과"], "only the result that was cut is read again: \(spoken)")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        try expect(spoken.count == 5 && spoken.last?.contains("실패") == true, "an error during the pause is read, also after a stop")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        try expect(spoken.count == 5, "nothing is left to read")
+
+        for _ in 0..<2 {
+            let starts = dictation.startCount
+            dictation.emit(.failure)
+            try await wait { dictation.startCount > starts }
+        }
+        dictation.emit(.failure)
+        try expect(spoken.count == 6, "speech recognition gives up after the retries")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        let starts = dictation.startCount
+        await runtime.interrupted(connectionID: id, routeLost: false)
+        _ = await runtime.resumeBridgeAudio()
+        try expect(dictation.startCount == starts + 1, "the microphone comes back after speech recognition failed")
+
+        await audio.setOpen(false)
+        let before = await audio.activations
+        let unplugged = Task { await runtime.interrupted(connectionID: id, routeLost: true) }
+        try await wait { await audio.activations == before + 1 }
+        await runtime.interrupted(connectionID: id, routeLost: false)
+        await audio.setOpen(true)
+        await unplugged.value
+        try expect(runtime.isCallAudioPaused, "a phone call right after unplugging keeps the pause")
+        await runtime.interrupted(connectionID: id, routeLost: true)
+        try expect(runtime.isCallAudioPaused, "unplugging during a phone call keeps the pause")
+
+        await audio.setFailing(true)
+        do {
+            try await runtime.startCall(resume: true)
+            throw CheckFailure(message: "expected a failed resume", line: #line)
+        } catch CallRuntime.Failure.unavailable {}
+        try expect(runtime.isCallAudioPaused && runtime.isPCAgentCallActive, "a failed resume keeps the call")
+        await audio.setFailing(false)
+        let (ended, other) = (runtime.hasSession, spoken.count)
+        runtime.handleIncomingTaskEvent(BridgeTaskFinishedEvent(
+            eventID: "notifier:e1", source: "notifier", kind: "completed", agentID: "beta", agentName: "Beta", title: "정리", summary: "끝"))
+        try await Task.sleep(for: .milliseconds(30))
+        try expect(ended && spoken.count == other, "another task is not announced during the pause")
+        try await runtime.startCall(resume: true)
+        try await wait { spoken.count == other + 1 }
+        try expect(spoken.count == other + 1, "another task is announced after the pause")
+        await runtime.stop()
+    }
+
     private static func verifyAuditCoordinatorInterruptLockAndControlParity() async throws {
         let (defaults, suite) = try makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -1627,26 +1815,12 @@ enum CallAISelectorCheck {
         try expect(runtime.goalText != nil && runtime.liveActivityText != nil, "screenLocked preserves Live Activity goal text when no screen share")
         runtime.screenUnlocked()
 
-        await runtime.interrupted(connectionID: connID, routeLost: true)
-        try expect(!runtime.isPCAgentCallActive, "headphone unplug / routeLost tears down active PC call session")
-        try expect(runtime.connectionID == nil, "routeLost clears active connectionID")
-        guard case .reconnecting(let live, _) = runtime.state, live.request.route == .agentDesk else {
-            throw CheckFailure(message: "interrupted PC call should enter reconnecting state via CallCoordinator", line: #line)
-        }
-
-        try await runtime.startCall(resume: true)
-        try expect(runtime.isPCAgentCallActive && runtime.connectionID != nil && runtime.connectionID != connID,
-                   "PC Agent call resumes cleanly through CallCoordinator without ChatGPT sign-in")
-        guard let resumedID = runtime.connectionID else {
-            throw CheckFailure(message: "Missing resumed PC call connection", line: #line)
-        }
+        await runtime.interrupted(connectionID: connID + 1, routeLost: false)
+        try expect(!runtime.isReconnecting, "A stale interruption cannot pause the call")
         await runtime.interrupted(connectionID: connID, routeLost: false)
-        try expect(runtime.connectionID == resumedID, "A stale interruption cannot stop the resumed call")
-        await runtime.interrupted(connectionID: resumedID, routeLost: false)
-        try expect(!runtime.isPCAgentCallActive && runtime.connectionID == nil, "A phone call interrupts PC audio")
         try expect(!runtime.canStartScreenShare && !runtime.canControl, "PC call stays voice-only during interruption")
         try await runtime.startCall(resume: true)
-        try expect(runtime.isPCAgentCallActive && runtime.connectionID != resumedID, "PC audio resumes after a phone call")
+        try expect(runtime.isPCAgentCallActive && runtime.connectionID == connID, "PC audio resumes after a phone call")
 
         let cachedAgents = await client.cachedSnapshot().agents
         try expect(cachedAgents.first?.id == "alpha", "BridgeLocalStore is the single source of truth for cached PC agents")
