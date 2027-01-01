@@ -51,6 +51,12 @@ final class CatchUpStore {
     static var partialErrorMessage: String {
         AppStrings.text("catchUpErrorPartialLoad", defaultValue: "일부 소식을 불러오지 못했습니다")
     }
+    static var hiddenDecisionsMessage: String {
+        AppStrings.text(
+            "catchUpHiddenDirectDecisions",
+            defaultValue: "DM으로만 온 결정은 숨겨져 있습니다. 보려면 Mac에서 Discord 연결이 필요합니다."
+        )
+    }
 
     private struct CardReplyTaskEntry {
         let id: UUID
@@ -171,12 +177,18 @@ final class CatchUpStore {
         partialErrors.isEmpty ? nil : Self.partialErrorMessage
     }
 
+    var hiddenDecisionsNotice: String? {
+        ownerSessionReady || partialErrors.contains { $0.source == "owner_session" } ? nil : Self.hiddenDecisionsMessage
+    }
+
     var bannerWarningMessage: String? {
-        loadErrorMessage ?? partialErrorsNotice
+        if let loadErrorMessage { return loadErrorMessage }
+        let notices = [partialErrorsNotice, hiddenDecisionsNotice].compactMap { $0 }
+        return notices.isEmpty ? nil : notices.joined(separator: "\n")
     }
 
     var showsBundleBanner: Bool {
-        engine.showsBundleBanner || loadErrorMessage != nil || !partialErrors.isEmpty
+        engine.showsBundleBanner || bannerWarningMessage != nil
     }
 
     var canUndo: Bool {
@@ -251,7 +263,7 @@ final class CatchUpStore {
         graceTask = nil
         loadErrorMessage = nil
         partialErrors = []
-        ownerSessionReady = false
+        ownerSessionReady = true
         isDeckPresented = false
         engine = CatchUpDeckEngine(cards: [], triageSnapshot: triageStore.load())
     }

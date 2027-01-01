@@ -649,6 +649,7 @@
 "catchUpErrorPairingRequired" = "Connect your Mac first.";
 "catchUpErrorLoadFailed" = "Couldn’t load updates";
 "catchUpErrorPartialLoad" = "Couldn’t load some updates";
+"catchUpHiddenDirectDecisions" = "Decisions sent only by DM are hidden. Connect Discord on your Mac to see them.";
 "catchUpBlockedSwipeNotice" = "For questions without a recommendation, choose an option on the card.";
 "catchUpDeliveredToAgent" = "Sent to the agent.";
 "catchUpAlreadyApplied" = "Confirmed this was already applied.";
