@@ -167,6 +167,18 @@ def stdin_reader():
 
 threading.Thread(target=stdin_reader, daemon=True).start()
 
+def write_line(**line):
+    print(json.dumps(line), flush=True)
+
+def write_replay(message):
+    write_line(type="user", isReplay=True, uuid=message["uuid"], message=message["message"])
+
+def write_answer(message, result, **extra):
+    write_line(type="result", subtype="success", is_error=False, user_message_uuids=[message["uuid"]], result=result, **extra)
+
+def write_background(result, subtype="success", is_error=False):
+    write_line(type="result", subtype=subtype, is_error=is_error, origin={{"kind": "task-notification"}}, result=result)
+
 while True:
     msg = inbox.get()
     if msg is None:
@@ -242,6 +254,42 @@ while True:
         steer_text = steer_msg["message"]["content"][0]["text"]
         print(json.dumps({{"type": "user", "isReplay": True, "message": {{"role": "user", "content": [{{"type": "text", "text": steer_text}}]}}}}), flush=True)
         print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "result": f"fresh_after_stale:{{steer_text}}"}}), flush=True)
+    elif text.startswith("numbered:"):
+        write_replay(msg)
+        write_answer(msg, f"answered:{{text}}")
+    elif text.startswith("background_while_idle:"):
+        write_replay(msg)
+        write_answer(msg, "started")
+        time.sleep(0.1)
+        write_background("[[mobiledesk:goal:정리 중]]빌드가 **끝났어요**")
+        write_background("[[mobiledesk:goal:정리 중]]")
+    elif text.startswith("background_first:"):
+        write_background("빌드가 **끝났어요**")
+        write_replay(msg)
+        write_answer(msg, f"answered:{{text}}")
+    elif text.startswith("background_merged:"):
+        write_replay(msg)
+        write_answer(msg, f"answered:{{text}}", origin={{"kind": "task-notification"}})
+    elif text.startswith("background_error:"):
+        write_background("API Error", "error_during_execution", True)
+        write_replay(msg)
+        write_answer(msg, f"answered:{{text}}")
+    elif text.startswith("other_message_first:"):
+        write_answer({{"uuid": "00000000-0000-4000-8000-000000000000"}}, "STALE_OTHER_MESSAGE")
+        write_replay(msg)
+        write_answer(msg, f"answered:{{text}}")
+    elif text.startswith("writing_answer:"):
+        write_replay(msg)
+        write_line(type="assistant", message={{"content": [{{"type": "text", "text": "[[mobiledesk:goal:답 쓰는 중]]"}}]}})
+        release = os.path.join(marker_dir, "finish_answer")
+        give_up = time.monotonic() + 4
+        while not os.path.exists(release) and time.monotonic() < give_up:
+            time.sleep(0.01)
+        write_answer(msg, f"answered:{{text}}")
+    elif text.startswith("exit_while_idle:"):
+        write_replay(msg)
+        write_answer(msg, f"answered:{{text}}")
+        os._exit(0)
     elif text.startswith("close_stdin_wait:"):
         os.close(0)
         print(json.dumps({{"type": "assistant", "message": {{"content": [{{"type": "text", "text": "[[mobiledesk:goal:대기 중]]"}}]}}}}), flush=True)
@@ -284,16 +332,21 @@ while True:
     script
 }
 
-fn pid_alive(pid: i32) -> bool {
+fn pid_stat(pid: i32) -> String {
     std::process::Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "stat="])
         .output()
-        .map(|o| {
-            let s = String::from_utf8_lossy(&o.stdout);
-            let t = s.trim();
-            !t.is_empty() && !t.starts_with('Z')
-        })
-        .unwrap_or(false)
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_default()
+}
+
+fn pid_listed(pid: i32) -> bool {
+    !pid_stat(pid).is_empty()
+}
+
+fn pid_alive(pid: i32) -> bool {
+    let stat = pid_stat(pid);
+    !stat.is_empty() && !stat.starts_with('Z')
 }
 
 struct TestHarness {
@@ -6522,4 +6575,266 @@ async fn chat_conversation_controls_stop_clear_and_switch_model_with_channel_iso
     assert!(default_resp["model"].is_null());
 
     server_handle.abort();
+}
+
+impl TestHarness {
+    async fn start_call(&self, signer: &DeviceSigner, grant: &str) -> String {
+        let (st, _, started) = self
+            .device_req(
+                signer,
+                Method::POST,
+                "/api/mobile/v1/calls",
+                Some(grant),
+                Some(json!({ "agent_id": "alpha" })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED);
+        started["call_id"].as_str().unwrap().to_owned()
+    }
+
+    async fn say(
+        &self,
+        signer: &DeviceSigner,
+        grant: &str,
+        call_id: &str,
+        origin: &str,
+        text: &str,
+    ) -> Value {
+        let (st, _, receipt) = self
+            .device_req(
+                signer,
+                Method::POST,
+                &format!("/api/mobile/v1/calls/{call_id}/turns"),
+                Some(grant),
+                Some(json!({ "origin_id": origin, "text": text })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::ACCEPTED);
+        receipt
+    }
+
+    async fn events_until<F>(
+        &self,
+        signer: &DeviceSigner,
+        grant: &str,
+        call_id: &str,
+        done: F,
+    ) -> Vec<(String, Value)>
+    where
+        F: FnMut(&str, &Value) -> bool,
+    {
+        collect_sse_until_pred(
+            self.device(),
+            signer,
+            self.now.load(Ordering::SeqCst),
+            call_id,
+            grant,
+            done,
+        )
+        .await
+    }
+
+    fn marker_lines(&self, name: &str) -> Vec<Value> {
+        fs::read_to_string(self.marker_dir.join(name))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+fn spoken_answers(events: &[(String, Value)]) -> Vec<(Option<&str>, &str)> {
+    events
+        .iter()
+        .filter(|(name, _)| name == "answer")
+        .map(|(_, val)| (val["origin_id"].as_str(), val["text"].as_str().unwrap()))
+        .collect()
+}
+
+#[tokio::test]
+async fn background_result_while_idle_is_spoken_once_and_not_used_for_the_next_question() {
+    let h = TestHarness::new(5000);
+    let signer = DeviceSigner::generate();
+    let grant = h.pair_and_grant(&signer, &["alpha"]).await;
+    let call = h.start_call(&signer, &grant).await;
+
+    h.say(&signer, &grant, &call, "q1", "background_while_idle:빌드")
+        .await;
+    let events = h
+        .events_until(&signer, &grant, &call, |name, val| {
+            name == "answer" && val["origin_id"].is_null()
+        })
+        .await;
+    assert_eq!(
+        spoken_answers(&events),
+        [(Some("q1"), "started"), (None, "빌드가 끝났어요")]
+    );
+    assert!(events.last().unwrap().1["turn_id"].is_null());
+
+    h.say(&signer, &grant, &call, "q2", "numbered:날씨").await;
+    let events = h
+        .events_until(&signer, &grant, &call, |name, val| {
+            name == "answer" && val["origin_id"] == "q2"
+        })
+        .await;
+    assert_eq!(
+        spoken_answers(&events),
+        [
+            (Some("q1"), "started"),
+            (None, "빌드가 끝났어요"),
+            (Some("q2"), "answered:numbered:날씨"),
+        ]
+    );
+    assert!(events.iter().all(|(_, val)| val["text"] != "정리 중"));
+
+    h.app.calls.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn background_result_waiting_before_the_replay_line_is_not_the_answer() {
+    let h = TestHarness::new(5000);
+    let signer = DeviceSigner::generate();
+    let grant = h.pair_and_grant(&signer, &["alpha"]).await;
+    let call = h.start_call(&signer, &grant).await;
+
+    h.say(&signer, &grant, &call, "q1", "background_first:날씨")
+        .await;
+    h.events_until(&signer, &grant, &call, |name, val| {
+        name == "answer" && val["origin_id"] == "q1"
+    })
+    .await;
+    h.say(&signer, &grant, &call, "q2", "numbered:일정").await;
+    let events = h
+        .events_until(&signer, &grant, &call, |name, val| {
+            name == "answer" && val["origin_id"] == "q2"
+        })
+        .await;
+    assert_eq!(
+        spoken_answers(&events),
+        [
+            (None, "빌드가 끝났어요"),
+            (Some("q1"), "answered:background_first:날씨"),
+            (Some("q2"), "answered:numbered:일정"),
+        ]
+    );
+
+    h.app.calls.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn message_ids_decide_the_answer_before_the_origin_of_the_result() {
+    for text in [
+        "background_merged:날씨",
+        "background_error:날씨",
+        "other_message_first:날씨",
+    ] {
+        let h = TestHarness::new(5000);
+        let signer = DeviceSigner::generate();
+        let grant = h.pair_and_grant(&signer, &["alpha"]).await;
+        let call = h.start_call(&signer, &grant).await;
+
+        h.say(&signer, &grant, &call, "q1", text).await;
+        let events = h
+            .events_until(&signer, &grant, &call, |name, _| {
+                name == "answer" || name == "error"
+            })
+            .await;
+        let expected = format!("answered:{text}");
+        assert_eq!(
+            spoken_answers(&events),
+            [(Some("q1"), expected.as_str())],
+            "{text}"
+        );
+        assert_eq!(h.marker_lines("invocations.jsonl").len(), 1, "{text}");
+
+        h.app.calls.shutdown_all().await;
+    }
+}
+
+#[tokio::test]
+async fn acknowledgement_while_an_answer_is_written_keeps_that_answer() {
+    for mode in [SteeringMode::StreamJson, SteeringMode::CancelAndRestart] {
+        let h = TestHarness::with_steering_mode(5000, mode);
+        let signer = DeviceSigner::generate();
+        let grant = h.pair_and_grant(&signer, &["alpha"]).await;
+        let call = h.start_call(&signer, &grant).await;
+
+        let first = h
+            .say(&signer, &grant, &call, "q1", "writing_answer:날씨")
+            .await;
+        h.events_until(&signer, &grant, &call, |name, val| {
+            name == "goal" && val["text"] == "답 쓰는 중"
+        })
+        .await;
+        let thanks = h.say(&signer, &grant, &call, "thanks", "고마워").await;
+        let again = h.say(&signer, &grant, &call, "thanks", "고마워").await;
+        fs::write(h.marker_dir.join("finish_answer"), "").unwrap();
+
+        let events = h
+            .events_until(&signer, &grant, &call, |name, _| name == "answer")
+            .await;
+        assert_eq!(
+            spoken_answers(&events),
+            [(Some("q1"), "answered:writing_answer:날씨")]
+        );
+        assert!(events.iter().all(|(name, _)| name != "steered"));
+        assert!(events.iter().all(|(_, val)| val["origin_id"] != "thanks"));
+        assert_eq!(thanks["turn_id"], first["turn_id"]);
+        assert_eq!(thanks["steered"], false);
+        assert_eq!(thanks["stopped"], false);
+        assert!(thanks["ack_text"].is_null());
+        assert_eq!(again, thanks);
+        assert_eq!(h.marker_lines("steer_prompts.jsonl").len(), 1);
+        assert_eq!(h.marker_lines("invocations.jsonl").len(), 1);
+
+        h.say(&signer, &grant, &call, "yes", "네").await;
+        let events = h
+            .events_until(&signer, &grant, &call, |name, val| {
+                name == "answer" && val["origin_id"] == "yes"
+            })
+            .await;
+        assert_eq!(
+            spoken_answers(&events).last(),
+            Some(&(Some("yes"), "echo:네:1"))
+        );
+
+        h.app.calls.shutdown_all().await;
+    }
+}
+
+#[tokio::test]
+async fn runner_exit_while_idle_is_cleaned_up_and_the_next_question_resumes() {
+    let h = TestHarness::new(5000);
+    let signer = DeviceSigner::generate();
+    let grant = h.pair_and_grant(&signer, &["alpha"]).await;
+    let call = h.start_call(&signer, &grant).await;
+
+    h.say(&signer, &grant, &call, "q1", "exit_while_idle:날씨")
+        .await;
+    h.events_until(&signer, &grant, &call, |name, _| name == "answer")
+        .await;
+    let pid = h.marker_lines("invocations.jsonl")[0]["pid"]
+        .as_i64()
+        .unwrap() as i32;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while pid_listed(pid) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!pid_listed(pid), "exited runner was not reaped");
+
+    h.say(&signer, &grant, &call, "q2", "numbered:일정").await;
+    let events = h
+        .events_until(&signer, &grant, &call, |name, val| {
+            name == "answer" && val["origin_id"] == "q2"
+        })
+        .await;
+    assert_eq!(
+        spoken_answers(&events).last(),
+        Some(&(Some("q2"), "answered:numbered:일정"))
+    );
+    let invocations = h.marker_lines("invocations.jsonl");
+    assert_eq!(invocations.len(), 2);
+    assert_ne!(invocations[1]["resume"], "");
+
+    h.app.calls.shutdown_all().await;
 }
