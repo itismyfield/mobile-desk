@@ -18,7 +18,6 @@ extension Conversation {
         sending = true
         notice = nil
 
-        let priorAssistantIDs = Set(messages.filter { $0.role == "assistant" }.map(\.id))
         let grant = conversations.grantVersion
         let endedBefore = endedTurns
 
@@ -34,14 +33,7 @@ extension Conversation {
 
             let receipt: BridgeSendReceipt
             do {
-                receipt = try await client.sendMessage(
-                    agentID: agentID,
-                    text: text,
-                    originID: retryRecord.originID,
-                    channelID: channelID,
-                    attachments: attachmentsToSend,
-                    awaitingReplyAfter: priorAssistantIDs
-                )
+                receipt = try await deliver(text, originID: retryRecord.originID, attachments: attachmentsToSend)
             } catch where Self.isCancellation(error) {
                 return
             } catch {
@@ -50,7 +42,6 @@ extension Conversation {
                 return
             }
 
-            conversations.offlineCache = false
             screen?.onEvent(.sent)
             let sentIDs = Set(attachmentsToSend.map(\.id))
             attachments.removeAll { sentIDs.contains($0.id) }
@@ -63,16 +54,45 @@ extension Conversation {
             }
             await client.setPendingRetry(nil, agentID: agentID, channelID: channelID)
 
-            guard !Task.isCancelled, grant != nil, conversations.grantVersion == grant, endedTurns == endedBefore else {
-                await client.removePendingTurns(originIDs: [receipt.originID])
-                return
-            }
-            messages = withPendingMessages(messages)
-            for shown in screens {
-                shown.messageSent(fromHere: shown === screen)
-            }
-            waitForReply()
+            await showSent(receipt, grant: grant, endedBefore: endedBefore, from: screen)
         }
+    }
+
+    func send(_ text: String, originID: String) async throws {
+        if !isShown { try? await loadNewest(for: nil) }
+        let grant = conversations.grantVersion
+        let endedBefore = endedTurns
+        let receipt = try await deliver(text, originID: originID)
+        await showSent(receipt, grant: grant, endedBefore: endedBefore)
+    }
+
+    private func deliver(
+        _ text: String, originID: String, attachments: [BridgeAttachmentPayload] = []
+    ) async throws -> BridgeSendReceipt {
+        let receipt = try await client.sendMessage(
+            agentID: agentID,
+            text: text,
+            originID: originID,
+            channelID: channelID,
+            attachments: attachments,
+            awaitingReplyAfter: Set(messages.filter { $0.role == "assistant" }.map(\.id))
+        )
+        conversations.offlineCache = false
+        return receipt
+    }
+
+    private func showSent(
+        _ receipt: BridgeSendReceipt, grant: String?, endedBefore: Int, from screen: ChatModel? = nil
+    ) async {
+        guard !Task.isCancelled, grant != nil, conversations.grantVersion == grant, endedTurns == endedBefore else {
+            await client.removePendingTurns(originIDs: [receipt.originID])
+            return
+        }
+        messages = withPendingMessages(messages)
+        for shown in screens {
+            shown.messageSent(fromHere: shown === screen)
+        }
+        waitForReply()
     }
 
     private func explainFailedSend(_ error: Error, grant: String?) async {
@@ -269,14 +289,11 @@ extension Conversation {
         }
         guard !stoppingReply else { return false }
         let grant = conversations.grantVersion
-        let originsToStop = Set(pendingTurns.map(\.originID))
         stoppingReply = true
         defer { stoppingReply = false }
         do {
-            let result = try await client.stopAgentReply(agentID: agentID, channelID: channelID)
-            guard conversations.grantVersion == grant else { return false }
+            let result = try await stopReply()
             screen.onEvent(.sent)
-            await endTurns(originsToStop)
             await refresh(
                 for: screen,
                 thenSay: result.stopped ? "chatStopReplySucceeded" : "chatStopReplyAlreadyIdle"
@@ -286,6 +303,15 @@ extension Conversation {
             await explainFailedControl(error, from: screen, grant: grant, notice: "chatStopReplyFailed")
             return false
         }
+    }
+
+    func stopReply() async throws -> BridgeStopReplyResult {
+        let grant = conversations.grantVersion
+        let originsToStop = Set(pendingTurns.map(\.originID))
+        let result = try await client.stopAgentReply(agentID: agentID, channelID: channelID)
+        guard conversations.grantVersion == grant else { throw BridgeError.notPaired }
+        await endTurns(originsToStop)
+        return result
     }
 
     func startOver(from screen: ChatModel) async -> Bool {

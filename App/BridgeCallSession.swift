@@ -432,10 +432,10 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
             payload["effort"] = effort
         }
 
-        if let instructions = CallAction.instructions(for: .agentDesk) {
+        if let instructions = CallAction.instructions(for: .agentDesk, agents: true) {
             payload["actions"] = [
                 "instructions": instructions,
-                "waits": Dictionary(uniqueKeysWithValues: CallAction.all.map { ($0.name, $0.waits) })
+                "waits": Dictionary(uniqueKeysWithValues: CallAction.offered(agents: true).map { ($0.name, $0.waits) })
             ] as [String: Any]
         }
         var (data, status) = try await postCall(payload)

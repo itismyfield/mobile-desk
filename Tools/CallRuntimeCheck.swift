@@ -637,6 +637,7 @@ private enum CallRuntimeCheck {
         try await nonBlockingMemento()
         try await proactiveAutoRemember()
         try await onDemandRecall()
+        try await agentActionsInACall()
         try await injectedMemoriesTracking()
         try await liveControlDriverDDI()
         try await liveControlDriverFrontApp()
@@ -832,6 +833,31 @@ private enum CallRuntimeCheck {
         }
         try check(saved.value == ["user_stated 선호|아메리카노"] && runtime.memoryNotice == "기억했습니다 · 선호",
                   "screen control saves through the same code as a voice call")
+        guard case .live(let alone) = runtime.state else { throw Failure(scenario: "ScreenControl call", line: #line) }
+        try check(alone.request.packet.instructions.contains("recall(query)") && !alone.request.packet.instructions.contains("send_message"),
+                  "screen control does not offer agents without a Mac")
+        await runtime.stop()
+
+        let actions = StandInAgentActions()
+        runtime.agentActions = actions
+        voice.emit = nil
+        try await runtime.startCall()
+        capture.ready(ScreenVideoLayout(screenWidth: 1024, screenHeight: 768)!)
+        try await eventually("ScreenControl agent dictation") { voice.emit != nil }
+        guard case .live(let live) = runtime.state else { throw Failure(scenario: "ScreenControl agent call", line: #line) }
+        try check(live.request.packet.instructions.contains("send_message(to,text)"), "screen control offers agents with a Mac")
+        for call in StandInAgentActions.everyCall {
+            voice.spoken.removeAll()
+            let names = CallAction.named(call.name)?.fields.map(\.name) ?? []
+            let values = call.value.split(separator: "|", maxSplits: 1).map(String.init)
+            let fields = [#""type":"\#(call.name)""#] + zip(names, values).map { #""\#($0)":"\#($1)""# }
+            voice.script = ["{\(fields.joined(separator: ","))}", #"{"type":"answer","text":"네"}"#]
+            voice.emit?(.final("\(call.name) \(call.value)"))
+            try await eventually("ScreenControl \(call.name)") { !voice.spoken.isEmpty && runtime.activeBridgeCall?.hasActiveTurn == false }
+            try check(actions.ran.last == call.ran && voice.spoken == ["네"], "\(call.name) runs in screen control: \(actions.ran)")
+            try check(voice.messages.last?.contains("done: \(call.ran)") == true, "the model sees the result of \(call.name)")
+            runtime.bridgeSpeechPlaybackDidFinish()
+        }
         await runtime.stop()
     }
 
@@ -3383,6 +3409,104 @@ private enum CallRuntimeCheck {
                   recallChunks.allSatisfy { $0.hasPrefix(recallHeader) && $0.utf8.count <= 3_800 } &&
                   (1...8).allSatisfy { idx in recallChunks.contains { $0.contains("아이템\(idx):") } },
                   "a long result delivers every note in ordered <=3800B chunks")
+    }
+
+    private static func agentActionsInACall() async throws {
+        func instructions(_ runtime: CallRuntime) -> String {
+            guard case .live(let live) = runtime.state else { return "" }
+            return live.request.packet.instructions
+        }
+        func results(_ d: Devices) -> [String] {
+            d.replies.compactMap { data in
+                let sent = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                return sent?["type"] as? String == "input.text.append" ? sent?["text"] as? String : nil
+            }
+        }
+        func ask(_ d: Devices, _ name: String, _ value: String) async throws {
+            guard let peer = d.peers.last else { throw Failure(scenario: "agent action peer", line: #line) }
+            await peer.receive(try JSONSerialization.data(withJSONObject: ["type": "computer.commands", "updates": [
+                ["op": "ready", "command_id": UUID().uuidString, "command": [
+                    "type": "computer.text", "text": "[[mobiledesk:\(name):\(value)]]"
+                ]]
+            ]]))
+        }
+        for (connected, size) in [(false, nil), (true, nil), (true, (400, 800))] as [(Bool, (width: Int, height: Int)?)] {
+            let d = Devices(), actions = StandInAgentActions()
+            let runtime = d.runtime()
+            actions.isConnected = connected
+            runtime.agentActions = actions
+            runtime.enteredForeground()
+            runtime.screenUnlocked()
+            try await runtime.signIn()
+            try await runtime.startCall(computerVideoSize: size)
+            try check(instructions(runtime).contains("[[mobiledesk:recall:") &&
+                      instructions(runtime).contains("[[mobiledesk:send_message:") == connected,
+                      "a ChatGPT call offers agents only with a Mac")
+            await runtime.stop()
+        }
+
+        let header = CallAction.resultHeader(label: "에이전트 결과")
+        let d = Devices(), actions = StandInAgentActions()
+        let runtime = d.runtime()
+        runtime.agentActions = actions
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.signIn()
+        try await runtime.startCall()
+        for (index, call) in StandInAgentActions.everyCall.enumerated() {
+            try await ask(d, call.name, call.value)
+            try await eventually("\(call.name) reaches ChatGPT") { results(d).count == index + 1 }
+            try check(actions.ran.last == call.ran && results(d).last == header + "done: \(call.ran)\nid 41", "\(call.name) runs once and its result is told")
+        }
+        actions.isConnected = false
+        let before = actions.ran.count
+        try await ask(d, "send_message", "alpha|안녕")
+        try await eventually("a lost Mac is told") { results(d).last == header + "Mac 연결이 필요합니다." }
+        try check(actions.ran.count == before, "nothing runs without a Mac")
+        actions.isConnected = true
+
+        for (name, value, succeeds, notice) in [
+            ("send_message", "alpha|늦은 말", false, "failed: send 늦은 말 to alpha"), ("stop_agent", "alpha", true, nil),
+            ("last_answer", "alpha", false, nil), ("choose_option", "d-1|1", false, "failed: choose 1 for d-1")
+        ] as [(String, String, Bool, String?)] {
+            if !runtime.hasSession { try await runtime.startCall() }
+            runtime.clearSetupNotice()
+            let gate = AsyncStream<Void>.makeStream()
+            actions.gate = gate.stream
+            actions.succeeds = succeeds
+            let ran = actions.ran.count, told = results(d).count
+            try await ask(d, name, value)
+            try await eventually("\(name) begins") { actions.ran.count == ran + 1 }
+            await runtime.stop()
+            await runtime.enteredBackground()
+            gate.continuation.finish()
+            if let notice {
+                try await eventually("a failure after the call is shown") { runtime.setupNotice == notice }
+                try check(runtime.lastBackgroundNotice == notice, "it is also shown outside the app")
+            } else {
+                try await Task.sleep(for: .milliseconds(30))
+                try check(runtime.setupNotice == nil, "\(name) needs no notice")
+            }
+            try check(results(d).count == told, "a call that is over gets no result")
+            runtime.enteredForeground()
+        }
+
+        let gate = AsyncStream<Void>.makeStream()
+        actions.gate = gate.stream
+        actions.succeeds = true
+        runtime.clearSetupNotice()
+        if !runtime.hasSession { try await runtime.startCall() }
+        let ran = actions.ran.count, told = results(d).count
+        try await ask(d, "send_message", "alpha|다시 연결")
+        try await eventually("a message begins before the next connection") { actions.ran.count == ran + 1 }
+        await runtime.stop()
+        try await runtime.startCall()
+        gate.continuation.finish()
+        try await eventually("a message that the next connection was not told about is shown") {
+            runtime.setupNotice == "done: send 다시 연결 to alpha"
+        }
+        try check(results(d).count == told, "a result never goes to another connection")
+        await runtime.stop()
     }
 
     private actor OptionalMemoryGate {

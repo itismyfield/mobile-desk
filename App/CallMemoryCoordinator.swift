@@ -343,7 +343,18 @@ extension CallRuntime {
     }
 
     func runAction(_ request: CallActionRequest, callID: Int) async -> CallActionResult {
-        await request.run(on: self, callID: callID)
+        guard !request.action.needsMac || agentActions?.isConnected == true else {
+            return .init(succeeded: false, lines: [
+                AppStrings.text("catchUpErrorPairingRequired", defaultValue: "Mac 연결이 필요합니다.")
+            ])
+        }
+        let result = await request.run(on: self, callID: callID)
+        let isUntold = connectionID != callID || Task.isCancelled
+        if request.action.outlivesCall, isUntold, !result.succeeded || hasSession, let notice = result.lines.first {
+            setupNotice = notice
+            postBackgroundFailureNotice(notice)
+        }
+        return result
     }
 
     func clearMemoryInjection() {
