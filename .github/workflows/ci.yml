@@ -86,3 +86,14 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B Tools/secret_scan.py
+
+  required:
+    name: CI required
+    if: always()
+    needs: [rust, go, swift-offline, ios-simulator, release-contents, secret-scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: test "$RESULTS" = "success success success success success success"
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
