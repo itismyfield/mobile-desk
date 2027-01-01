@@ -232,6 +232,7 @@ private enum ChatModelCheck {
         try await conversationControls(folder)
         try cardPlaces()
         try await cardInbox()
+        try await cardPageEdges()
         try await cardsInChat(folder)
         print("ChatModelCheck passed (\(checks) checks)")
     }
@@ -315,6 +316,42 @@ private enum ChatModelCheck {
         server.cards = Array(server.cards.prefix(50).dropFirst(2))
         await inbox.refresh(back: nil)
         try expect(inbox.sessions["c1"] == nil && pressed.phase == .withdrawn, "a card gone from the server leaves unless it was being answered")
+    }
+
+    private static func cardPageEdges() async throws {
+        let server = CardServer(), inbox = CardInbox(post: server.post)
+        func stamp(_ index: Int) -> String {
+            switch index {
+            case 97...99: "2027-01-01T05:00:00.123457Z"
+            case 100...102: "2027-01-01T05:00:00.123456Z"
+            case 199...201: "2027-01-01T03:00:00Z"
+            default: "2027-01-01T0\(index < 97 ? 9 : index < 199 ? 4 : 2):\(String(format: "%02d", 59 - index % 100 / 2)):\(index % 2 == 0 ? 30 : 10)Z"
+            }
+        }
+        func name(_ index: Int) -> String { "p" + String(format: "%03d", index) }
+        server.cards = (0..<230).map { (name($0), cardJSON(name($0), at: stamp($0))) }
+        let oldest = BridgeTimestamp.date("2027-01-01T01:00:00Z")
+        server.reply = .lost
+        await inbox.refresh(back: oldest)
+        try expect(inbox.sessions.count == 230, "every card of three pages stays, got \(inbox.sessions.count)")
+        let edges = [97, 98, 99, 100, 101, 102, 198, 199, 200, 201].map { inbox.sessions[name($0)]! }
+        let failed = inbox.sessions["p099"]!, typed = inbox.sessions["p199"]!
+        typed.drafts["form"] = AgentCardDraft(inputs: ["note": "kept"])
+        await failed.press(failed.surface.components["root"]!)
+        try expect(failed.phase == .failed, "the last card of a page can be checked after a lost answer")
+        server.queries = []
+        await inbox.refresh(back: oldest)
+        try expect(server.queries.map { $0.known.count } == [100, 100, 30] && server.queries[1].known["p099"] == nil, "each page asks only about its own cards, got \(server.queries.map { $0.known.count })")
+        try expect(edges.allSatisfy { inbox.sessions[$0.id] === $0 } && failed.phase == .failed && typed.drafts["form"] != nil, "cards at page edges keep their state")
+
+        server.cards.insert(("newest", cardJSON("newest", at: "2027-01-01T09:59:59Z")), at: 0)
+        await failed.retry()
+        try expect(failed.phase == .failed, "a card pushed to the next page is still found")
+        await inbox.refresh(back: oldest)
+        try expect(inbox.sessions.count == 231 && edges.allSatisfy { inbox.sessions[$0.id] === $0 }, "a new card pushes others over page edges without losing them")
+        server.cards.removeAll { $0.id == "p100" }
+        await inbox.refresh(back: oldest)
+        try expect(inbox.sessions["p100"] == nil && inbox.sessions.count == 230, "a card gone from the edge of a page still leaves")
     }
 
     private static func cardsInChat(_ folder: URL) async throws {

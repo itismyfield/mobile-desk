@@ -162,9 +162,10 @@ struct AgentCardSurface {
     }
 
     func summary(of answer: String) -> String? {
+        let offered = dataModel["answers"].items.map(\.text).filter { answer == $0 || answer.hasSuffix("\n\n" + $0) }
+        if let chosen = offered.max(by: { $0.count < $1.count }), !chosen.isEmpty { return chosen }
         let body = answer.components(separatedBy: "\n\n").last ?? answer
-        guard body.hasPrefix("{") else { return answer }
-        guard let sent = try? JSONDecoder().decode(CardValue.self, from: Data(body.utf8)) else { return nil }
+        guard body.hasPrefix("{"), let sent = try? JSONDecoder().decode(CardValue.self, from: Data(body.utf8)) else { return answer }
         var shown: [String]
         if let action = sent.fields["action"] {
             guard let node = mounted.first(where: { $0.id == action["sourceComponentId"].text }) else { return nil }
@@ -180,7 +181,7 @@ struct AgentCardSurface {
             let form = mounted.first { node in
                 node.kind == "Modal" && Set((node["fields"].items + node["selections"].items).map(\.id)) == Set(sent.fields.keys)
             }
-            guard let form else { return nil }
+            guard let form else { return answer }
             shown = form["selections"].items.flatMap { field in
                 let value = sent[field.id], menu = components[field["menu"].text] ?? .null
                 return (value.items.isEmpty ? [value] : value.items).compactMap { name(of: $0, in: menu) }
@@ -504,7 +505,10 @@ struct AgentCardDraft: Equatable {
             case .unsent:
                 phase = .failed
                 return
-            case .refused, .lost:
+            case .refused:
+                await check(refused: true)
+                return
+            case .lost:
                 await check()
                 return
             }
@@ -517,9 +521,9 @@ struct AgentCardDraft: Equatable {
         notice = reason
     }
 
-    private func check() async {
+    private func check(refused: Bool = false) async {
         switch await transport?.read(id) ?? .unavailable {
-        case .card(let fresh): settle(fresh)
+        case .card(let fresh): settle(fresh, refused: refused)
         case .gone:
             pending = nil
             card.state = .withdrawn
@@ -528,9 +532,10 @@ struct AgentCardDraft: Equatable {
         }
     }
 
-    private func settle(_ fresh: AgentCard) {
+    private func settle(_ fresh: AgentCard, refused: Bool = false) {
         let waiting = pending
         let changed = fresh.revision != card.revision
+        let delivered = !refused && fresh.revision == card.revision + 1 && fresh.answer != nil && fresh.answeredBy == "app"
         let answering = waiting != nil || writing || !drafts.isEmpty || !picks.isEmpty
         show(fresh)
         phase = Self.phase(fresh.state)
@@ -549,7 +554,7 @@ struct AgentCardDraft: Equatable {
            let rest = try? prepare(Array(waiting.steps.dropFirst())) {
             pending = rest
             phase = .failed
-        } else if let waiting, fresh.answer != nil, fresh.answeredBy == "app" {
+        } else if let waiting, delivered {
             drafts[waiting.steps.last?.component ?? ""] = nil
             notice = nil
         } else if answering {

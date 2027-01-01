@@ -24,8 +24,22 @@ final class CardInbox: AgentCardTransport {
         let after: String?
     }
 
+    private struct Position: Comparable {
+        let at: String
+        let id: String
+
+        init(_ card: AgentCard) {
+            at = card.createdAt.hasSuffix("Z") ? String(card.createdAt.dropLast()) : card.createdAt
+            id = card.id
+        }
+
+        var date: Date? { BridgeTimestamp.date(at + "Z") }
+
+        static func < (lhs: Self, rhs: Self) -> Bool { lhs.at == rhs.at ? lhs.id < rhs.id : lhs.at > rhs.at }
+    }
+
     private struct Known {
-        let at: Date
+        let position: Position
         var mark: String?
     }
 
@@ -43,10 +57,10 @@ final class CardInbox: AgentCardTransport {
     }
 
     func refresh(back oldest: Date?) async {
-        var cursor: String?, from: Date?
+        var cursor: String?, from: Position?
         while let page = await fetch(after: cursor, from: from) {
-            let last = (page.more ? page.cards.last?.id : page.order.last).flatMap { known[$0]?.at }
-            if let oldest, let last, last < oldest { return }
+            let last = (page.more ? page.cards.last?.id : page.order.last).flatMap { known[$0]?.position }
+            if let oldest, let date = last?.date, date < oldest { return }
             if page.more { continue }
             guard oldest != nil, let next = page.next_after else { return }
             (cursor, from) = (next, last)
@@ -55,7 +69,7 @@ final class CardInbox: AgentCardTransport {
 
     func read(_ id: String) async -> AgentCardReading {
         known[id]?.mark = nil
-        var cursor: String?, from: Date?
+        var cursor: String?, from: Position?
         while let page = await fetch(after: cursor, from: from) {
             if let card = page.cards.first(where: { $0.id == id }) {
                 known[id]?.mark = card.mark
@@ -63,8 +77,8 @@ final class CardInbox: AgentCardTransport {
             }
             if page.more { continue }
             guard !page.order.contains(id) else { return .unavailable }
-            let last = page.order.last.flatMap { known[$0]?.at }
-            guard let next = page.next_after, let last, let at = known[id]?.at, at <= last else { return .gone }
+            let last = page.order.last.flatMap { known[$0]?.position }
+            guard let next = page.next_after, let last, let wanted = known[id]?.position, last < wanted else { return .gone }
             (cursor, from) = (next, last)
         }
         return .unavailable
@@ -90,9 +104,9 @@ final class CardInbox: AgentCardTransport {
         }
     }
 
-    private func fetch(after cursor: String?, from: Date?) async -> Page? {
-        let asked = known.filter { from == nil || $0.value.at <= from! }
-            .sorted { ($1.value.at, $0.key) < ($0.value.at, $1.key) }.prefix(Self.pageSize)
+    private func fetch(after cursor: String?, from: Position?) async -> Page? {
+        let asked = known.filter { card in from.map { $0 < card.value.position } ?? true }
+            .sorted { $0.value.position < $1.value.position }.prefix(Self.pageSize)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         let marks = Dictionary(uniqueKeysWithValues: asked.compactMap { id, card in card.mark.map { (id, $0) } })
@@ -103,10 +117,12 @@ final class CardInbox: AgentCardTransport {
             var shown = true
             if let session = sessions[card.id] { shown = session.update(card) }
             else { sessions[card.id] = try? AgentCardSession(card, transport: self) }
-            known[card.id] = Known(at: BridgeTimestamp.date(card.createdAt) ?? .distantPast, mark: shown ? card.mark : nil)
+            known[card.id] = Known(position: Position(card), mark: shown ? card.mark : nil)
         }
-        let end = page.order.count < Self.pageSize ? .distantPast : page.order.last.flatMap { known[$0]?.at } ?? .distantFuture
-        for (id, card) in asked where card.at > end && !page.order.contains(id) {
+        let end = page.order.last.flatMap { known[$0]?.position }
+        for (id, card) in asked where !page.order.contains(id) {
+            guard page.order.count < Self.pageSize || end.map({ card.position < $0 }) == true,
+                  sessions[id]?.busy != true else { continue }
             known[id] = nil
             guard let session = sessions[id] else { continue }
             if session.pressed { session.remove() } else { sessions[id] = nil }

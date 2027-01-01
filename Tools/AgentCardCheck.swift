@@ -264,6 +264,16 @@ import Foundation
         await session.press(send)
         precondition(session.phase == .live && session.notice == .off)
 
+        let shared = try Self.server(), other = try shared.session()
+        shared.replies = [.refused, .lost]
+        shared.readings = [.card(try shared.next(.open, by: "app", answer: "First"))]
+        await other.press(send)
+        precondition(other.phase == .live && other.notice == .changed)
+        _ = try shared.next(.open, by: "app", answer: "Second")
+        shared.readings = [.card(try shared.next(.open, by: "app", answer: "Second"))]
+        await other.press(send)
+        precondition(other.phase == .live && other.notice == .changed && other.answer == "Second")
+
         let form = session.surface.components["form"]!
         session.drafts["form"] = AgentCardDraft(inputs: ["cost": "12", "gone": "x"], choices: ["size": ["s", "old"]])
         let newer = try server.next(.open)
@@ -290,9 +300,14 @@ import Foundation
         for (answer, shown) in [
             ("Use red", "Use red"), (#"{"action":{"sourceComponentId":"send","context":{}}}"#, "Blue"),
             ("Asked yesterday\n\n" + #"{"action":{"sourceComponentId":"pick","context":{"values":["r"]}}}"#, "Red"),
-            (#"{"cost":12,"size":"s"}"#, "Small, 12"), (#"{"action":{"sourceComponentId":"missing"}}"#, nil), ("{", nil)
+            (#"{"cost":12,"size":"s"}"#, "Small, 12"), (#"{"action":{"sourceComponentId":"missing"}}"#, nil),
+            ("{", "{"), ("{note} use red", "{note} use red"), (#"{"my":"json"}"#, #"{"my":"json"}"#), ("One\n\nTwo", "One\n\nTwo")
         ] as [(String, String?)] {
             precondition(surface.summary(of: answer) == shown, answer)
+        }
+        let buttons = try server(model: #"{"answers":["Yes","Yes, do it"]}"#).session().surface
+        for answer in ["Yes, do it", "Asked yesterday\n> Go?\n\nYes, do it"] {
+            precondition(buttons.summary(of: answer) == "Yes, do it")
         }
     }
 }
