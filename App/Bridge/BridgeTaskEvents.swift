@@ -48,6 +48,32 @@ struct BridgeTaskFinishedEvent: Codable, Sendable, Equatable {
         self.title = title
         self.summary = summary
     }
+
+    static func sanitizeField(_ raw: String, maxUTF8Bytes: Int = 180) -> String {
+        var cleaned = raw.replacingOccurrences(
+            of: #"\[\[mobiledesk:[^\]]*\]\]"#,
+            with: "",
+            options: .regularExpression
+        )
+        cleaned = cleaned.unicodeScalars
+            .filter { !CharacterSet.controlCharacters.contains($0) || $0 == "\n" || $0 == "\t" }
+            .map(String.init)
+            .joined()
+        let flattened = cleaned
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard flattened.utf8.count > maxUTF8Bytes else { return flattened }
+        var bytes = 0
+        var out = ""
+        for ch in flattened {
+            let len = String(ch).utf8.count
+            if bytes + len > maxUTF8Bytes { break }
+            out.append(ch)
+            bytes += len
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 struct BridgeTaskEventLineDecoder: Sendable {

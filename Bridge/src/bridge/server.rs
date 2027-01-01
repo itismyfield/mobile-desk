@@ -10,7 +10,7 @@ use crate::bridge::notifier::spawn_notifier;
 use crate::bridge::proof::{self, ReplayCache};
 use crate::bridge::reply::{Failure, not_found, respond};
 use crate::bridge::revocation::{CHECK_TIMEOUT, PARTIAL_REVOKE, RevocationState};
-use crate::bridge::runner::{CallManager, CallSession, CallStartOptions};
+use crate::bridge::runner::{CallManager, CallSession, CallStartOptions, CompletedTaskContext};
 use crate::bridge::state::{StateStore, constant_time_eq};
 use crate::bridge::task_events::{TaskEventHub, TurnWatchTarget};
 use axum::body::{Body, Bytes};
@@ -169,6 +169,7 @@ impl BridgeApp {
             .route("/calls", post(start_call))
             .route("/calls/{call_id}", delete(delete_call))
             .route("/calls/{call_id}/turns", post(submit_turn))
+            .route("/calls/{call_id}/context", post(append_call_context))
             .route("/calls/{call_id}/events", get(call_events))
             .route("/calls/{call_id}/stop", post(stop_call))
             .route("/events", get(task_events_stream))
@@ -1669,6 +1670,66 @@ async fn submit_turn(
         payload["ack_text"] = Value::String(ack_text);
     }
     Ok(respond(StatusCode::ACCEPTED, payload))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallContextRequest {
+    event_id: String,
+    #[serde(default)]
+    agent: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    summary: String,
+}
+
+async fn append_call_context(
+    State(app): State<BridgeApp>,
+    Extension(DeviceKey(key)): Extension<DeviceKey>,
+    call_id: Result<Path<Uuid>, PathRejection>,
+    headers: HeaderMap,
+    body: Result<Json<CallContextRequest>, JsonRejection>,
+) -> Result<Response, Failure> {
+    let now = app.now();
+    let version = proof::only_header(&headers, "mobile-grant-version");
+    let grant = app
+        .store
+        .lock()
+        .map_err(|_| Failure::INTERNAL)?
+        .versioned_grant(&key, version, now)?;
+    let Path(call_id) = call_id?;
+    let session = app
+        .calls
+        .get_for_grant(call_id, grant.grant_version)
+        .await?;
+    let Json(req) = body?;
+    if !valid_text(&req.event_id, 256)
+        || req.agent.contains('\0')
+        || req.kind.contains('\0')
+        || req.title.contains('\0')
+        || req.summary.contains('\0')
+    {
+        return Err(Failure::INVALID);
+    }
+    let accepted = session
+        .append_completed_task(CompletedTaskContext {
+            event_id: req.event_id,
+            agent: req.agent,
+            kind: req.kind,
+            title: req.title,
+            summary: req.summary,
+        })
+        .await?;
+    Ok(respond(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "accepted": accepted,
+        }),
+    ))
 }
 
 async fn call_events(

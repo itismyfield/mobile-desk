@@ -287,6 +287,8 @@ protocol BridgeCallSessionProtocol: Sendable {
     ) async throws -> BridgeCallStartResult
     func events() async -> AsyncStream<BridgeCallEvent>
     func sendUtterance(_ text: String, originID: String) async throws -> BridgeCallTurnReceipt
+    @discardableResult
+    func recordCompletedTask(_ event: BridgeTaskFinishedEvent) async -> Bool
     func stopCurrentTurn() async throws
     @discardableResult
     func close() async -> BridgeError?
@@ -295,6 +297,8 @@ protocol BridgeCallSessionProtocol: Sendable {
 
 extension BridgeCallSessionProtocol {
     func setStreamStateHandler(_ handler: (@Sendable (Bool) -> Void)?) async {}
+    @discardableResult
+    func recordCompletedTask(_ event: BridgeTaskFinishedEvent) async -> Bool { true }
 }
 
 actor BridgeCallSession: BridgeCallSessionProtocol {
@@ -331,6 +335,7 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
     private var hasActiveTurn = false
     private var streamStateHandler: (@Sendable (Bool) -> Void)?
     private var streamReconnecting = false
+    private var pendingContextEvents: [BridgeTaskFinishedEvent] = []
 
     func setStreamStateHandler(_ handler: (@Sendable (Bool) -> Void)?) {
         streamStateHandler = handler
@@ -453,6 +458,7 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
             "origin_id": originID,
             "text": trimmed
         ]
+        await flushPendingCompletedTasks(callID: callID)
         let body = try JSONSerialization.data(withJSONObject: payload)
         let (data, status) = try await client.sendAuthorized(
             method: "POST",
@@ -481,6 +487,67 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
         )
     }
 
+    @discardableResult
+    func recordCompletedTask(_ event: BridgeTaskFinishedEvent) async -> Bool {
+        guard !closed, let callID else { return false }
+        let eventID = event.eventID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !eventID.isEmpty, eventID.utf8.count <= 256 else { return false }
+        if await postCompletedTask(event, callID: callID, retries: 2) {
+            return true
+        }
+        if !closed && !pendingContextEvents.contains(where: { $0.eventID == event.eventID }) {
+            if pendingContextEvents.count >= 20 {
+                pendingContextEvents.removeFirst()
+            }
+            pendingContextEvents.append(event)
+        }
+        return false
+    }
+
+    private func flushPendingCompletedTasks(callID: String) async {
+        let snapshot = pendingContextEvents
+        guard !snapshot.isEmpty else { return }
+        for event in snapshot {
+            if closed { return }
+            if await postCompletedTask(event, callID: callID, retries: 1) {
+                pendingContextEvents.removeAll { $0.eventID == event.eventID }
+            }
+        }
+    }
+
+    private func postCompletedTask(_ event: BridgeTaskFinishedEvent, callID: String, retries: Int) async -> Bool {
+        let eventID = event.eventID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let agent = BridgeTaskFinishedEvent.sanitizeField(
+            event.agentName.isEmpty ? event.agentID : event.agentName,
+            maxUTF8Bytes: 60
+        )
+        let title = BridgeTaskFinishedEvent.sanitizeField(event.title, maxUTF8Bytes: 100)
+        let summary = BridgeTaskFinishedEvent.sanitizeField(event.summary, maxUTF8Bytes: 160)
+        let payload: [String: Any] = [
+            "event_id": eventID,
+            "agent": agent,
+            "kind": event.kind,
+            "title": title,
+            "summary": summary
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return false }
+        for attempt in 0..<max(1, retries) {
+            if closed { return false }
+            if let (_, status) = try? await client.sendAuthorized(
+                method: "POST",
+                path: "/api/mobile/v1/calls/\(callID)/context",
+                jsonBody: body,
+                retryOnServiceUnavailable: false
+            ), status == 200 {
+                return true
+            }
+            if attempt + 1 < retries {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        return false
+    }
+
     func stopCurrentTurn() async throws {
         guard !closed, let callID else { throw BridgeError.notFound }
         let (data, status) = try await client.sendAuthorized(
@@ -499,6 +566,7 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
         guard !closed else { return nil }
         closed = true
         hasActiveTurn = false
+        pendingContextEvents.removeAll()
         let activeCallID = callID
         callID = nil
         sseTask?.cancel()

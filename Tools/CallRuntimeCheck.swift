@@ -1383,6 +1383,8 @@ private enum CallRuntimeCheck {
 
         actor MockPCSession: BridgeCallSessionProtocol {
             var continuation: AsyncStream<BridgeCallEvent>.Continuation?
+            var sentUtterances: [String] = []
+            var recordedTasks: [BridgeTaskFinishedEvent] = []
             func start(agentID: String, deviceUDID: String?, callInstructionPacket: String?, model: String?, effort: String?) async throws -> BridgeCallStartResult {
                 BridgeCallStartResult(callID: "pc-task-1", agentID: agentID, status: "active")
             }
@@ -1391,7 +1393,13 @@ private enum CallRuntimeCheck {
             }
             func emit(_ ev: BridgeCallEvent) { continuation?.yield(ev) }
             func sendUtterance(_ text: String, originID: String) async throws -> BridgeCallTurnReceipt {
-                BridgeCallTurnReceipt(turnID: "t1", callID: "pc-task-1", originID: originID, steered: false, stopped: false, ackText: nil)
+                sentUtterances.append(text)
+                return BridgeCallTurnReceipt(turnID: "t1", callID: "pc-task-1", originID: originID, steered: false, stopped: false, ackText: nil)
+            }
+            @discardableResult
+            func recordCompletedTask(_ event: BridgeTaskFinishedEvent) async -> Bool {
+                recordedTasks.append(event)
+                return true
             }
             func stopCurrentTurn() async throws {}
             @discardableResult
@@ -1439,6 +1447,10 @@ private enum CallRuntimeCheck {
         try await eventually("pc call speaks result once user stops speaking") {
             pcSpoken.contains(where: { $0.contains("Gamma") }) && pcAcks.ids == ["routine:pc-3"]
         }
+        let recorded = await pcSession.recordedTasks
+        try check(recorded == [evPC], "pc call records completed task as passive data before ACK")
+        let pcUtterances = await pcSession.sentUtterances
+        try check(pcUtterances.isEmpty, "pc task context is not sent as a visible chat utterance")
         await pcSession.emit(.error(seq: 2, turnID: "t1", originID: nil, message: "Timeout"))
         try await eventually("pc error transitions card to failed with short reason") {
             pcRuntime.taskStatus.card?.state == .failed && pcRuntime.taskStatus.card?.reason == "Timeout"

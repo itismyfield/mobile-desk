@@ -173,8 +173,22 @@ extension CallRuntime {
         if let screenLoop = activeBridgeCall?.screenControl {
             let dataPayload = CallTaskStatusController.aiDataPayload(for: completed)
             Task { _ = await screenLoop.appendMemory(dataPayload) }
+            acknowledgeTaskAnnouncement(completed)
+        } else if let pcSession = activeBridgeCall?.session {
+            let eventID = completed.eventID
+            let customAck = onAckTaskEvent
+            let bridgeClient = taskEventBridgeClient
+            Task {
+                _ = await pcSession.recordCompletedTask(completed)
+                if let customAck {
+                    await customAck(eventID)
+                } else {
+                    await bridgeClient.ackTaskEvent(id: eventID)
+                }
+            }
+        } else {
+            acknowledgeTaskAnnouncement(completed)
         }
-        acknowledgeTaskAnnouncement(completed)
         if !taskStatus.pendingAnnouncements.isEmpty {
             flushTaskAnnouncementsIfReady()
         }

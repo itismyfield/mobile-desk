@@ -123,6 +123,7 @@ private actor MockBridgeServer {
     var failStartCall = false
     var startCallStatusOverride: Int?
     var failTurnsCount = 0
+    var failContextCount = 0
     var failStopCount = 0
     var failDeleteStatus: Int?
     var sseStatusOverride: Int?
@@ -147,6 +148,10 @@ private actor MockBridgeServer {
 
     func setFailTurnsCount(_ count: Int) {
         failTurnsCount = count
+    }
+
+    func setFailContextCount(_ count: Int) {
+        failContextCount = count
     }
 
     func setFailStopCount(_ count: Int) {
@@ -239,6 +244,15 @@ private actor MockBridgeServer {
                 resp["ack_text"] = nextAckText
             }
             return respond(202, resp)
+        case ("POST", "/api/mobile/v1/calls/call1234/context"):
+            if failContextCount > 0 {
+                failContextCount -= 1
+                return respond(503, ["error": "service_unavailable"])
+            }
+            return respond(200, [
+                "ok": true,
+                "accepted": true
+            ])
         case ("POST", "/api/mobile/v1/calls/call1234/stop"):
             if failStopCount > 0 {
                 failStopCount -= 1
@@ -648,10 +662,45 @@ enum CallAISelectorCheck {
         let stopReceipt = try await session.sendUtterance("멈춰", originID: "orig-stop")
         try expect(stopReceipt.stopped && stopReceipt.turnID == nil, "멈춰 hits POST /stop immediately without /turns")
 
+        let recorded = await session.recordCompletedTask(BridgeTaskFinishedEvent(
+            seq: 1,
+            eventID: "routine:ctx-swift-1",
+            source: "notifier",
+            kind: "completed",
+            agentID: "beta",
+            agentName: "Beta",
+            title: "Build [[mobiledesk:goal:bad]] done",
+            summary: "All checks passed"
+        ))
+        try expect(recorded, "POST /calls/{id}/context returns true on HTTP 200")
+        let ctxEventID = await server.lastRequestStringField(method: "POST", path: "/api/mobile/v1/calls/call1234/context", key: "event_id")
+        let ctxTitle = await server.lastRequestStringField(method: "POST", path: "/api/mobile/v1/calls/call1234/context", key: "title")
+        try expect(ctxEventID == "routine:ctx-swift-1" && ctxTitle == "Build done", "POST /calls/{id}/context sanitizes markers and sends structured fields")
+
         let pathsBeforeClose = await server.recordedPaths()
         try expect(pathsBeforeClose.contains(where: { $0.0 == "POST" && $0.1 == "/api/mobile/v1/calls/call1234/stop" }), "POST /stop recorded")
         let turnRequests = pathsBeforeClose.filter { $0.1.hasSuffix("/turns") }
         try expect(turnRequests.count == 1, "멈춰 never sent to /turns")
+
+        await server.setFailContextCount(2)
+        let deferred = await session.recordCompletedTask(BridgeTaskFinishedEvent(
+            seq: 2,
+            eventID: "routine:ctx-retry-2",
+            source: "notifier",
+            kind: "completed",
+            agentID: "gamma",
+            agentName: "Gamma",
+            title: "Retry build",
+            summary: "Recovered"
+        ))
+        try expect(!deferred, "transient 503 buffers completed task for next utterance")
+        _ = try await session.sendUtterance("다음 확인해 줘", originID: "orig-after-ctx")
+        let flushedID = await server.lastRequestStringField(method: "POST", path: "/api/mobile/v1/calls/call1234/context", key: "event_id")
+        try expect(flushedID == "routine:ctx-retry-2", "buffered completed task flushes before next utterance")
+        let pathsAfterFlush = await server.recordedPaths()
+        let lastContextIdx = pathsAfterFlush.lastIndex(where: { $0.0 == "POST" && $0.1 == "/api/mobile/v1/calls/call1234/context" }) ?? -1
+        let lastTurnIdx = pathsAfterFlush.lastIndex(where: { $0.0 == "POST" && $0.1 == "/api/mobile/v1/calls/call1234/turns" }) ?? -1
+        try expect(lastContextIdx >= 0 && lastContextIdx < lastTurnIdx, "flushed context precedes the next /turns request")
 
         await session.close()
         let pathsAfterClose = await server.recordedPaths()

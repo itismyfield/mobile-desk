@@ -216,17 +216,7 @@ final class CallTaskStatusController {
     }
 
     static func sanitizeResultText(_ raw: String, maxUTF8Bytes: Int = 180) -> String {
-        var cleaned = raw.replacingOccurrences(
-            of: #"\[\[mobiledesk:[^\]]*\]\]"#,
-            with: "",
-            options: .regularExpression
-        )
-        cleaned = cleaned.unicodeScalars
-            .filter { !CharacterSet.controlCharacters.contains($0) || $0 == "\n" || $0 == "\t" }
-            .map(String.init)
-            .joined()
-        let flattened = ControlLiveActivityFormatting.flatten(cleaned)
-        return ControlLiveActivityFormatting.boundedUTF8(flattened, limit: maxUTF8Bytes)
+        BridgeTaskFinishedEvent.sanitizeField(raw, maxUTF8Bytes: maxUTF8Bytes)
     }
 
     static func spokenAnnouncement(
