@@ -38,9 +38,13 @@ struct ScreenControlHTTPResponse: Sendable {
     let data: Data
     var retryAfter: TimeInterval? = nil
 
-    var errorCode: String? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return (object["error"] as? [String: Any])?["code"] as? String ?? object["error"] as? String
+    private var error: Any? { (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] }
+
+    var errorCode: String? { (error as? [String: Any])?["code"] as? String ?? error as? String }
+
+    var rejectsReasoning: Bool {
+        guard status == 400, let param = (error as? [String: Any])?["param"] as? String else { return false }
+        return param == "reasoning" || param.hasPrefix("reasoning.")
     }
 
     var failure: ScreenControlError {

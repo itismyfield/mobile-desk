@@ -411,6 +411,8 @@ private final class ScreenControlVoice: DictationBackend {
     var requests = 0
     var revoked = false
     var release: CheckedContinuation<Void, Never>?
+    var rejectsReasoning = false
+    var efforts = [String?]()
 
     func start(configuration: DictationBackendConfiguration,
                onEvent: @escaping @MainActor (DictationEvent) -> Void,
@@ -441,11 +443,17 @@ private final class ScreenControlVoice: DictationBackend {
         let input = body["input"] as! [[String: Any]]
         let content = input[0]["content"] as! [[String: String]]
         let message = content[0]["text"]!
-        precondition(message.contains("late approved") && !message.contains("unapproved note"))
+        precondition(rejectsReasoning || message.contains("late approved") && !message.contains("unapproved note"))
         precondition(content[1]["image_url"] == "data:image/jpeg;base64,AQID")
+        let effort = (body["reasoning"] as? [String: String])?["effort"]
+        efforts.append(effort)
+        if rejectsReasoning, effort != nil {
+            return .init(status: 400, data: Data(#"{"error":{"code":"unsupported_parameter","param":"reasoning.effort"}}"#.utf8))
+        }
         requests += 1
         let commands: String
         switch requests {
+        case _ where rejectsReasoning: commands = #"{"type":"answer","text":"Done"}"#
         case 1: commands = #"{"type":"goal","text":"Open home"},{"type":"key","name":"home"}"#
         case 2: commands = #"{"type":"answer","text":"Done"}"#
         case 3:
@@ -474,6 +482,7 @@ private enum CallRuntimeCheck {
     static func main() async throws {
         try await taskStatesAndAnnouncements()
         try await chatGPTScreenControl()
+        try await screenControlReasoning()
         try await revocationTimeout()
         try await preview()
         try await authAndMedia()
@@ -575,6 +584,54 @@ private enum CallRuntimeCheck {
         try check(capture.stops == 1 && devices.deactivated.count == 2 && !runtime.hasSession, "ScreenControl teardown")
         try check(voice.revoked, "mid-call sign-out attempts ScreenControl revocation despite selector change")
         try check(!runtime.isSignedIn && (try? credentials.load()) == nil, "ScreenControl sign-out clears credentials")
+    }
+
+    private static func screenControlReasoning() async throws {
+        let devices = Devices()
+        let voice = ScreenControlVoice()
+        voice.rejectsReasoning = true
+        let capture = Capture()
+        let credentials = ScreenControlCredentials(box: Keychain())
+        try credentials.save(.init(clientID: "fixture", subject: "mock", access: "mock",
+                                   refresh: "mock", expiresAt: .distantFuture))
+        let runtime = CallRuntime(authStore: devices.auth, transport: devices, keychain: devices.keychain,
+                                  screenShareCapture: capture.start, isLiveCallSupported: true,
+                                  tunnel: devices, controlDriver: devices, loadProfile: { CallProfile() },
+                                  loadMemories: { [] },
+                                  screenShareReconnectDelays: [.milliseconds(10)], dictationBackend: voice, bridgeAudioActivator: devices,
+                                  onBridgeSpeak: { voice.spoken.append($0) }, screenControlCredentials: credentials,
+                                  screenControlSend: { try await voice.respond($0) })
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.restoreAccount()
+        runtime.updateCallAISelection(.init(chatGPTMode: .screenControl))
+
+        func ask(_ count: Int) async throws {
+            try await eventually("ScreenControl reasoning dictation") { voice.emit != nil }
+            voice.emit?(.final("go home"))
+            try await eventually("ScreenControl reasoning answer") { voice.spoken.count == count }
+            runtime.bridgeSpeechPlaybackDidFinish()
+        }
+        func call() async throws {
+            voice.emit = nil
+            try await runtime.startCall()
+            capture.ready(ScreenVideoLayout(screenWidth: 1024, screenHeight: 768)!)
+        }
+
+        try await call()
+        try await ask(1)
+        try check(voice.efforts == ["low", nil], "a rejected reasoning effort is dropped and the request repeated")
+        let firstID = runtime.connectionID!
+        voice.emit = nil
+        await runtime.interrupted(connectionID: firstID, routeLost: false)
+        try await eventually("ScreenControl reasoning reconnect") { runtime.connectionID != nil && runtime.connectionID != firstID }
+        try await ask(2)
+        try check(voice.efforts == ["low", nil, nil], "a reconnected call still leaves out the reasoning effort")
+        await runtime.stop()
+        try await call()
+        try await ask(3)
+        try check(voice.efforts == ["low", nil, nil, "low", nil], "a new call asks for low reasoning effort again")
+        await runtime.stop()
     }
 
     private static func revocationTimeout() async throws {

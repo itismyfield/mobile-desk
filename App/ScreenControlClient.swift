@@ -179,12 +179,15 @@ actor OpenAIResponsesScreenControlClient: ScreenControlModelClient {
     private let keychain: any ScreenControlKeychain
     private let send: ScreenControlTransport
     private var refreshing: Task<ScreenControlTokens, Error>?
+    private var sendsReasoning = true
 
     init(model: String? = nil, keychain: any ScreenControlKeychain, send: @escaping ScreenControlTransport) {
         self.model = model
         self.keychain = keychain
         self.send = send
     }
+
+    func beginCall() { sendsReasoning = true }
 
     func reset() async {
         selected = nil
@@ -230,8 +233,10 @@ actor OpenAIResponsesScreenControlClient: ScreenControlModelClient {
         let image = "data:image/\(input.frame.format.rawValue);base64," + input.frame.bytes.base64EncodedString()
         var tokens = try keychain.load()
         var payload: Data?
+        var includesReasoning = sendsReasoning
+        var renewed = false
         if tokens.expiresAt.timeIntervalSinceNow <= 60 { tokens = try await renew(tokens) }
-        for attempt in 0...1 {
+        while true {
             try Task.checkCancellation()
             let slug: String
             if let model { slug = model }
@@ -244,8 +249,9 @@ actor OpenAIResponsesScreenControlClient: ScreenControlModelClient {
                 var query = URLRequest(url: URL(string: "https:" + "/" + "/api.openai.com/v1/models")!)
                 query.setValue("Bearer " + tokens.access, forHTTPHeaderField: "Authorization")
                 let reply = try await send(query)
-                if reply.status == 401 && attempt == 0 {
+                if reply.status == 401 && !renewed {
                     tokens = try await renew(tokens)
+                    renewed = true
                     continue
                 }
                 guard reply.status == 200 else { throw reply.status == 401 ? ScreenControlError.unauthorized : reply.failure }
@@ -257,7 +263,7 @@ actor OpenAIResponsesScreenControlClient: ScreenControlModelClient {
             }
             try Task.checkCancellation()
             if payload == nil {
-                let body: [String: Any] = [
+                var body: [String: Any] = [
                     "model": slug, "store": false, "stream": true,
                     "instructions": input.instructions + "\n" + ScreenControlCommand.rules,
                     "input": [["role": "user", "content": [
@@ -265,6 +271,7 @@ actor OpenAIResponsesScreenControlClient: ScreenControlModelClient {
                         ["type": "input_image", "image_url": image]
                     ]]]
                 ]
+                if includesReasoning { body["reasoning"] = ["effort": "low"] }
                 payload = try JSONSerialization.data(withJSONObject: body)
             }
             var request = URLRequest(url: URL(string: "https:" + "/" + "/api.openai.com/v1/responses")!)
@@ -276,12 +283,17 @@ actor OpenAIResponsesScreenControlClient: ScreenControlModelClient {
             try Task.checkCancellation()
             switch response.status {
             case 200: return try Self.completed(response)
-            case 401 where attempt == 0: tokens = try await renew(tokens)
+            case 401 where !renewed:
+                tokens = try await renew(tokens)
+                renewed = true
+            case 400 where includesReasoning && response.rejectsReasoning:
+                includesReasoning = false
+                sendsReasoning = false
+                payload = nil
             case 401: throw ScreenControlError.unauthorized
             default: throw response.failure
             }
         }
-        throw ScreenControlError.unauthorized
     }
 
     private static func completed(_ reply: ScreenControlHTTPResponse) throws -> [ScreenControlCommand] {
