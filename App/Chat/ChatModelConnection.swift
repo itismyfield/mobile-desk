@@ -3,11 +3,11 @@ import SwiftUI
 extension ChatModel {
     func beginPairing() {
         onEvent(.endEditing)
-        busy = true
+        working = true
         notice = nil
         work?.cancel()
         work = Task {
-            defer { busy = false }
+            defer { working = false }
             do {
                 pairing = try await client.startPairing(bridgeURL: bridgeAddress)
                 onEvent(.sent)
@@ -22,11 +22,11 @@ extension ChatModel {
     }
 
     func checkStatus(_ active: BridgePairing) {
-        busy = true
+        working = true
         notice = nil
         work?.cancel()
         work = Task {
-            defer { busy = false }
+            defer { working = false }
             do {
                 let updated = try await client.checkPairingStatus(
                     bridgeURL: bridgeAddress,
@@ -49,37 +49,24 @@ extension ChatModel {
     }
 
     func redeem(_ active: BridgePairing) {
-        busy = true
+        working = true
         notice = nil
         work?.cancel()
         work = Task {
-            defer { busy = false }
+            defer { working = false }
             do {
                 let grant = try await client.redeemPairing(bridgeURL: bridgeAddress, pairingID: active.pairingID)
                 pairing = nil
                 onEvent(.refreshUpdates)
-                selectedAgentID = grant.agents.first?.id
-                selectedChannelID = grant.agents.first?.channels.first?.id
-                let redeemToken = conversationSwitchToken
-                if let agentID = selectedAgentID {
-                    let initialChannelID = selectedChannelID
-                    let restoredKey = BridgeClient.conversationKey(agentID: agentID, channelID: initialChannelID)
-                    let snapBeforeFetch = cachedSnapshot
-                    guard selectedAgentID == agentID,
-                          selectedChannelID == initialChannelID,
-                          conversationSwitchToken == redeemToken else { return }
-                    draft = snapBeforeFetch.draftsByConversation[restoredKey] ?? ""
-                    let page = try await client.fetchMessages(agentID: agentID, channelID: initialChannelID)
-                    guard selectedAgentID == agentID,
-                          selectedChannelID == initialChannelID,
-                          conversationSwitchToken == redeemToken else { return }
-                    messages = page.messages
-                    nextBefore = page.nextBefore
+                if let agent = grant.agents.first {
+                    select(agentID: agent.id, channelID: agent.channels.first?.id)
+                    try await conversation.loadNewest(for: self)
+                    guard !Task.isCancelled else { return }
                     scroll.isNearBottom = true
                     scroll.request(to: ChatScroll.bottomID, anchor: .bottom, animated: false)
                     markLatestAssistantReadIfNeeded()
                 }
-                offlineCache = false
+                conversations.offlineCache = false
                 onEvent(.sent)
             } catch BridgeError.pairingPending {
                 notice = "pairingStillPending"
@@ -93,11 +80,11 @@ extension ChatModel {
     }
 
     func cancel(_ active: BridgePairing) {
-        busy = true
+        working = true
         notice = nil
         work?.cancel()
         work = Task {
-            defer { busy = false }
+            defer { working = false }
             do {
                 try await client.cancelPairing(bridgeURL: bridgeAddress, pairingID: active.pairingID)
                 pairing = nil
@@ -110,39 +97,36 @@ extension ChatModel {
         }
     }
 
-    private func fail(_ message: LocalizedStringKey) {
+    private func fail(_ message: LocalizedStringKey, everywhere: Bool = false) {
         notice = message
+        if everywhere { conversations.notice = message }
         if !Task.isCancelled { onEvent(.sendFailed) }
     }
 
     func disconnectBridge() {
         guard !isDemo else { return }
-        busy = true
+        working = true
         scroll.resetGeometry()
-        waitingForReply = false
         notice = nil
         onEvent(.stopVoice)
-        work?.cancel()
-        pollTask?.cancel()
-        pollTask = nil
-        scroll.stopSettling()
-        olderWork?.cancel()
+        cancelWork()
+        conversations.stopWaiting()
         work = Task {
-            defer { busy = false }
+            defer { working = false }
             do {
                 try await client.revokeGrant()
                 await clearLocalState(clearStore: false)
-                notice = "deviceRevoked"
+                conversations.notice = "deviceRevoked"
                 onEvent(.sent)
             } catch BridgeError.serverRejected(status: 502, message: "partial_revoke") {
                 await clearLocalState(clearStore: false)
-                fail("bridgePartialRevoke")
+                fail("bridgePartialRevoke", everywhere: true)
             } catch BridgeError.serviceUnavailable {
                 fail("bridgeRevokeUnavailable")
-            } catch where Self.isCancellation(error) {
+            } catch where Conversation.isCancellation(error) {
             } catch {
                 await clearLocalState(clearStore: true)
-                fail("revokeFailed")
+                fail("revokeFailed", everywhere: true)
             }
         }
     }

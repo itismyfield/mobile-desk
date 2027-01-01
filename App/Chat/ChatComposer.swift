@@ -76,8 +76,8 @@ struct ChatComposer: View {
             .frame(maxWidth: .infinity)
         }
         .background(.bar)
-        .onChange(of: model.draft) { _, newValue in
-            model.scheduleDraftPersist(newValue)
+        .onChange(of: model.draft) {
+            model.scheduleDraftPersist()
         }
     }
 

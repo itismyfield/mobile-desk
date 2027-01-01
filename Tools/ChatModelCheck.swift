@@ -28,6 +28,8 @@ private actor Server {
     private var nextTurnID = "turn-new"
     private var statuses: [String: (code: Int, error: String)] = [:]
     private var held: Set<String> = []
+    private var answersToHold: Set<String> = []
+    private(set) var heldAnswers = 0
     private var offline = false
     private var modelByKey: [String: String?] = [:]
     private var modelOutcome = "applied"
@@ -50,6 +52,8 @@ private actor Server {
     }
     func hold(_ key: String) { held.insert(key) }
     func release(_ key: String) { held.remove(key) }
+    func holdAnswer(_ key: String) { answersToHold.insert(key) }
+    func releaseAnswers() { heldAnswers = 0 }
     func setOffline(_ value: Bool) { offline = value }
     func resetCounts() { requests = [:] }
 
@@ -75,6 +79,9 @@ private actor Server {
         let key = BridgeClient.conversationKey(agentID: agentID, channelID: channel)
         while (last == "messages" || last == "events"), method == "GET",
               held.contains(key) || (query["before"] != nil && held.contains("older \(key)")) {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        while last == "messages", method == "POST", held.contains("send \(key)") {
             try? await Task.sleep(for: .milliseconds(2))
         }
         if last == "messages", method == "POST", let origin = body?["origin_id"] as? String { origins.append(origin) }
@@ -108,6 +115,10 @@ private actor Server {
             }
             let encoded = try JSONEncoder().encode((older ? olderPages : pages)[key] ?? [])
             let next = !older && olderPages[key] != nil ? #""cursor-1""# : "null"
+            if answersToHold.remove(key) != nil {
+                heldAnswers += 1
+                while heldAnswers > 0 { try? await Task.sleep(for: .milliseconds(2)) }
+            }
             return try reply(#"{"agent_id":"\#(agentID)","messages":\#(String(decoding: encoded, as: UTF8.self)),"next_before":\#(next)}"#)
         case "POST messages":
             let origin = body?["origin_id"] as? String ?? ""
@@ -192,11 +203,38 @@ private final class CardServer {
 }
 
 @MainActor
+private final class Screen {
+    let model: ChatModel
+    private(set) var events: [String] = []
+
+    init(_ model: ChatModel) {
+        self.model = model
+        model.onEvent = { [weak self] event in
+            switch event {
+            case .closeSearch: break
+            case .stopVoice: self?.events.append("stopVoice")
+            case .endEditing: self?.events.append("endEditing")
+            case .sent: self?.events.append("sent")
+            case .sendFailed: self?.events.append("sendFailed")
+            case .replyArrived(let text): self?.events.append("reply:\(text)")
+            case .refreshUpdates: self?.events.append("refreshUpdates")
+            case .disconnected: self?.events.append("disconnected")
+            }
+        }
+    }
+
+    func count(_ event: String) -> Int { events.filter { $0 == event }.count }
+}
+
+@MainActor
 private final class Fixture {
     let server: Server
-    let model: ChatModel
+    let screen: Screen
+    private let conversations: Conversations
     private let directory: URL
-    private(set) var events: [String] = []
+
+    var model: ChatModel { screen.model }
+    var events: [String] { screen.events }
 
     convenience init(_ folder: URL, paired: Bool = true, inbox: CardInbox = CardInbox(), prepare: @escaping @Sendable (inout BridgeCacheSnapshot) -> Void = { _ in }) async throws {
         let directory = folder.appendingPathComponent(UUID().uuidString)
@@ -225,19 +263,20 @@ private final class Fixture {
             store: store, keyStore: InMemoryBridgeKeyStore(), now: { 1_798_761_600 },
             retryDelay: .milliseconds(1), transport: { try await server.respond(to: $0) }
         )
-        model = ChatModel(client: client, navigationRouter: ChatNavigationRouter(), inbox: inbox, replyPollInterval: .milliseconds(10))
-        model.onEvent = { [weak self] event in
-            switch event {
-            case .closeSearch: break
-            case .stopVoice: self?.events.append("stopVoice")
-            case .endEditing: self?.events.append("endEditing")
-            case .sent: self?.events.append("sent")
-            case .sendFailed: self?.events.append("sendFailed")
-            case .replyArrived(let text): self?.events.append("reply:\(text)")
-            case .refreshUpdates: self?.events.append("refreshUpdates")
-            case .disconnected: self?.events.append("disconnected")
-            }
-        }
+        conversations = Conversations(client: client, inbox: inbox, replyPollInterval: .milliseconds(10))
+        screen = Screen(ChatModel(conversations: conversations, navigationRouter: ChatNavigationRouter()))
+    }
+
+    func openScreen(_ agentID: String) async throws -> Screen {
+        let screen = Screen(ChatModel(conversations: conversations, navigationRouter: ChatNavigationRouter()))
+        await screen.model.load()
+        await screen.model.switchConversation(toAgentID: agentID, channelID: nil)
+        try await eventually("another screen opens") { !screen.model.busy }
+        return screen
+    }
+
+    func share(_ text: String, to agentID: String) async -> Bool {
+        await conversations.appendToDraft(text, target: ChatNavigationTarget(agentID: agentID, channelID: nil))
     }
 
     func open() async throws {
@@ -245,7 +284,7 @@ private final class Fixture {
         try await eventually("the first load ends") { !model.busy }
     }
 
-    func count(_ event: String) -> Int { events.filter { $0 == event }.count }
+    func count(_ event: String) -> Int { screen.count(event) }
 
     func results(_ action: () async throws -> Void) async throws -> [String] {
         let start = events.count
@@ -285,6 +324,15 @@ private enum ChatModelCheck {
         try await revokedDevice(folder)
         try await cardPageEdges()
         try await cardsInChat(folder)
+        try await twoConversations(folder)
+        try await oneConversationTwice(folder)
+        try await closingWhileWaiting(folder)
+        try await closingWhileSending(folder)
+        try await requestCounts(folder)
+        try await cardsOnTwoScreens(folder)
+        try await hiddenConversations(folder)
+        try await endingOnEveryScreen(folder)
+        try await latePages(folder)
         print("ChatModelCheck passed (\(checks) checks)")
     }
 
@@ -945,6 +993,12 @@ private enum ChatModelCheck {
         try expect(recovered.isEmpty, "an automatic refresh that works reports nothing")
         let older = try await f.results { f.model.loadOlderMessages() }
         try expect(older == ["sent"], "older messages report one success")
+
+        let denied = try await Fixture(folder)
+        try await denied.open()
+        await denied.server.setStatus(401, for: "POST stop")
+        let stopped = await denied.model.stopActiveReply()
+        try expect(!stopped && denied.count("sendFailed") == 1 && denied.model.notice == "deviceDenied", "stopping from a refused device reports one failure and says why")
     }
 
     private static func conversationControls(_ folder: URL) async throws {
@@ -1010,6 +1064,326 @@ private enum ChatModelCheck {
         await f.model.switchConversation(toAgentID: "beta", channelID: nil)
         try expect(f.model.chosenConversationModel == nil, "a choice belongs to one conversation")
         try expect(f.model.conversationSettings == nil, "switching agent clears prior conversation settings")
+    }
+    private static func reply(_ turn: String, _ text: String, minute: Int) -> [BridgeMessage] {
+        [message(turn, "user", "to \(text)", minute: minute), message(turn, "assistant", text, minute: minute + 1)]
+    }
+
+    private static func sendFrom(_ screen: Screen, _ text: String, turn: String, on server: Server) async throws {
+        await server.setNextTurnID(turn)
+        screen.model.draft = text
+        screen.model.sendDraft()
+        try await eventually("\(text) is delivered") { screen.model.waitingForReply && !screen.model.isSendingCurrentConversation }
+    }
+
+    private static func twoConversations(_ folder: URL) async throws {
+        let f = try await Fixture(folder), a = f.screen
+        try await f.open()
+        let b = try await f.openScreen("beta")
+        await f.server.hold("alpha")
+        await f.server.hold("beta")
+        try await sendFrom(a, "to one", turn: "turn-a", on: f.server)
+        try await sendFrom(b, "to two", turn: "turn-b", on: f.server)
+        try expect(a.model.messages.map(\.text) == ["to one"] && b.model.messages.map(\.text) == ["to two"], "each conversation shows what was sent to it")
+        await f.server.setMessages(reply("turn-a", "one", minute: 1), for: "alpha")
+        await f.server.setMessages(reply("turn-b", "two", minute: 1), for: "beta")
+        await f.server.release("beta")
+        try await eventually("the later question is answered first") { !b.model.waitingForReply }
+        try expect(a.model.waitingForReply && a.model.messages.count == 1, "the other conversation keeps waiting")
+        await f.server.release("alpha")
+        try await eventually("the first question is answered") { !a.model.waitingForReply }
+        try expect(a.model.messages.map(\.text) == ["to one", "one"] && b.model.messages.map(\.text) == ["to two", "two"], "each conversation receives its own reply")
+        try expect(a.events.filter { $0.hasPrefix("reply:") } == ["reply:one"] && b.events.filter { $0.hasPrefix("reply:") } == ["reply:two"], "each reply is announced once on its own screen")
+        try expect(a.count("sent") == 1 && b.count("sent") == 1, "each screen reports its own message once")
+
+        a.model.stop()
+        try await f.open()
+        try expect(a.model.selectedAgentID == "alpha" && a.model.messages.last?.text == "one", "a screen that comes back shows its own conversation, not \(a.model.selectedAgentID ?? "none")")
+        let saved = a.model.cachedSnapshot.selectedAgentID
+        try expect(saved == "beta", "coming back does not replace the saved selection")
+    }
+
+    private static func oneConversationTwice(_ folder: URL) async throws {
+        let f = try await Fixture(folder), a = f.screen
+        await f.server.setHistory(talk(1...30), for: "alpha")
+        try await f.open()
+        let b = try await f.openScreen("alpha")
+        let file = folder.appendingPathComponent("shared.txt")
+        try Data("note".utf8).write(to: file)
+        a.model.draft = "question"
+        a.model.pendingAttachments = [try BridgeAttachmentPayload(filename: "shared.txt", mimeType: "text/plain", fileURL: file, thumbnailData: nil)]
+        try expect(b.model.draft == "question" && b.model.pendingAttachments.map(\.filename) == ["shared.txt"], "both screens show the same draft and files")
+        a.model.pendingAttachments = []
+
+        b.model.scroll.isNearBottom = false
+        b.model.scroll.viewportHeight = 100
+        b.model.scroll.setVisible("turn-15:user", midY: 50)
+        _ = b.model.scroll.takePendingTarget()
+        a.model.loadOlderMessages()
+        try await eventually("older messages load") { !a.model.loadingOlder }
+        try expect(b.model.messages == talk(1...30) && b.model.scroll.takePendingTarget() == "turn-15:user", "older messages show on both screens and the other one keeps its place")
+        try expect(a.model.scroll.takePendingTarget() == "turn-11:user" && a.count("sent") == 1 && b.count("sent") == 0, "only the screen that asked moves and reports")
+
+        await f.server.hold("alpha")
+        await f.server.setNextTurnID("turn-31")
+        let token = b.model.scroll.requestToken
+        a.model.sendDraft()
+        try expect(b.model.isSendingCurrentConversation, "the other screen cannot send at the same time")
+        b.model.sendDraft()
+        try await eventually("the message is delivered") { b.model.waitingForReply && !b.model.isSendingCurrentConversation }
+        let origins = await f.server.origins
+        try expect(origins.count == 1 && a.model.draft.isEmpty && b.model.draft.isEmpty && b.model.messages.last?.text == "question", "one message goes out and shows on both screens")
+        try expect(a.model.scroll.isNearBottom && b.model.scroll.requestToken == token, "sending moves only the screen it was sent from")
+        try expect(a.events.suffix(3) == ["endEditing", "stopVoice", "sent"] && b.count("sent") == 0, "only the screen that sent reports it")
+
+        await f.server.setHistory(talk(1...31), for: "alpha")
+        await f.server.release("alpha")
+        try await eventually("the reply arrives") { !a.model.waitingForReply }
+        try expect(a.model.messages.last?.id == "turn-31:assistant" && a.model.messages == b.model.messages, "both screens show the reply")
+        try expect(a.count("reply:assistant 31") + b.count("reply:assistant 31") == 1, "the reply is announced once")
+        try expect(!a.model.scroll.hasUnreadBelow && b.model.scroll.hasUnreadBelow && !b.model.scroll.isNearBottom, "each screen keeps its own place")
+
+        await f.server.hold("alpha")
+        try await sendFrom(a, "next", turn: "turn-32", on: f.server)
+        let asked = await f.server.requests["GET messages", default: 0]
+        b.model.refreshAll()
+        try await eventually("the refresh asks for messages") { await f.server.requests["GET messages", default: 0] > asked }
+        let heard = a.count("reply:assistant 32")
+        await f.server.setHistory(talk(1...32), for: "alpha")
+        await f.server.release("alpha")
+        try await eventually("the refresh ends the wait") { !b.model.busy && !a.model.waitingForReply }
+        try expect(heard == 0 && a.count("reply:assistant 32") + b.count("reply:assistant 32") == 1, "a refresh on one screen does not hide the reply from the other")
+    }
+
+    private static func closingWhileWaiting(_ folder: URL) async throws {
+        let f = try await Fixture(folder), a = f.screen
+        try await f.open()
+        let b = try await f.openScreen("alpha"), other = try await f.openScreen("beta")
+        await f.server.hold("alpha")
+        await f.server.hold("beta")
+        try await sendFrom(a, "to one", turn: "turn-a", on: f.server)
+        try await sendFrom(other, "to two", turn: "turn-b", on: f.server)
+        a.model.stop()
+        await f.server.setMessages(reply("turn-a", "one", minute: 1), for: "alpha")
+        await f.server.release("alpha")
+        try await eventually("the remaining screen receives the reply") { !b.model.waitingForReply }
+        try expect(b.model.messages.map(\.text) == ["to one", "one"] && b.count("reply:one") == 1 && a.count("reply:one") == 0, "closing one of two screens keeps the wait and announces on the one left")
+        try expect(other.model.waitingForReply, "closing a screen leaves other conversations waiting")
+
+        await f.server.resetCounts()
+        other.model.stop()
+        await f.server.setDelayedReply(reply("turn-b", "two", minute: 1), afterEmptyPolls: 2, for: "beta")
+        await f.server.release("beta")
+        try await Task.sleep(for: .milliseconds(60))
+        let closed = await f.server.requests
+        try expect(closed.isEmpty, "closing the last screen stops asking, not \(closed)")
+        await other.model.load()
+        try expect(other.model.selectedAgentID == "beta" && other.model.waitingForReply, "opening it again keeps waiting")
+        try await eventually("the reply arrives after opening again") { !other.model.waitingForReply }
+        try expect(other.model.messages.map(\.text) == ["to two", "two"] && other.count("reply:two") == 1, "the reply shows and is announced once")
+
+        var gone: Screen? = try await f.openScreen("alpha")
+        b.model.stop()
+        await f.server.hold("alpha")
+        await f.server.resetCounts()
+        try await sendFrom(gone!, "again", turn: "turn-c", on: f.server)
+        try await eventually("the wait subscribes") { await f.server.requests["GET events"] == 1 }
+        await f.server.resetCounts()
+        gone = nil
+        await f.server.release("alpha")
+        try await Task.sleep(for: .milliseconds(60))
+        let dropped = await f.server.requests
+        try expect(gone == nil && dropped.isEmpty, "a screen that disappears without closing does not leave a wait behind, not \(dropped)")
+    }
+
+    private static func closingWhileSending(_ folder: URL) async throws {
+        let f = try await Fixture(folder), a = f.screen
+        try await f.open()
+        a.model.draft = "question"
+        await f.server.hold("send alpha")
+        a.model.sendDraft()
+        try await eventually("the message is on its way") { await f.server.requests["POST messages"] == 1 }
+        a.model.stop()
+        await f.server.resetCounts()
+        await f.server.release("send alpha")
+        try await eventually("the message is delivered after closing") { a.count("sent") == 1 && !a.model.isSendingCurrentConversation }
+        try await Task.sleep(for: .milliseconds(40))
+        let requests = await f.server.requests
+        try expect(requests.isEmpty, "a message delivered after closing does not start a wait, not \(requests)")
+        try await eventually("the saved draft clears") { a.model.cachedSnapshot.draftsByConversation["alpha"] == nil }
+        await f.server.hold("alpha")
+        await a.model.load()
+        try expect(a.model.draft.isEmpty && a.model.messages.map(\.text) == ["question"] && a.model.waitingForReply, "opening again shows the sent message and waits")
+        await f.server.release("alpha")
+
+        let failing = try await Fixture(folder), moved = failing.screen
+        try await failing.open()
+        moved.model.draft = "keep me"
+        await failing.server.hold("send alpha")
+        await failing.server.setStatus(409, error: "conflict", for: "POST messages")
+        moved.model.sendDraft()
+        try await eventually("the message is on its way") { await failing.server.requests["POST messages"] == 1 }
+        await moved.model.switchConversation(toAgentID: "beta", channelID: nil)
+        await failing.server.release("send alpha")
+        try await eventually("the failure is reported") { moved.count("sendFailed") == 1 }
+        try expect(moved.model.notice == nil && moved.model.draft.isEmpty, "a failure in another conversation does not explain itself here")
+        await moved.model.switchConversation(toAgentID: "alpha", channelID: nil)
+        try expect(moved.model.draft == "keep me" && !moved.model.isSendingCurrentConversation, "the message that failed waits in its conversation")
+    }
+
+    private static func requestCounts(_ folder: URL) async throws {
+        let f = try await Fixture(folder), a = f.screen
+        try await f.open()
+        let b = try await f.openScreen("beta")
+        await f.server.resetCounts()
+        try await Task.sleep(for: .milliseconds(100))
+        let idle = await f.server.requests
+        try expect(idle.isEmpty, "two open conversations at rest ask for nothing, not \(idle)")
+
+        await f.server.hold("alpha")
+        await f.server.hold("beta")
+        try await sendFrom(a, "to one", turn: "turn-a", on: f.server)
+        try await sendFrom(b, "to two", turn: "turn-b", on: f.server)
+        await f.server.setMessages(reply("turn-a", "one", minute: 1), for: "alpha")
+        await f.server.setMessages(reply("turn-b", "two", minute: 1), for: "beta")
+        await f.server.release("alpha")
+        await f.server.release("beta")
+        try await eventually("both replies arrive") { !a.model.waitingForReply && !b.model.waitingForReply }
+        let both = await f.server.requests
+        try expect(both == ["POST messages": 2, "GET events": 2, "GET messages": 2], "two conversations make one request of each kind, not \(both)")
+
+        await b.model.switchConversation(toAgentID: "alpha", channelID: nil)
+        await f.server.resetCounts()
+        await f.server.hold("alpha")
+        try await sendFrom(a, "once more", turn: "turn-c", on: f.server)
+        await f.server.setMessages(reply("turn-a", "one", minute: 1) + reply("turn-c", "three", minute: 3), for: "alpha")
+        await f.server.release("alpha")
+        try await eventually("the reply arrives on both screens") { !a.model.waitingForReply && !b.model.waitingForReply }
+        let shared = await f.server.requests
+        try expect(shared == ["POST messages": 1, "GET events": 1, "GET messages": 1], "one conversation on two screens makes the requests of one, not \(shared)")
+        try expect(a.model.messages.last?.text == "three" && a.model.messages == b.model.messages, "those requests serve both screens")
+    }
+
+    private static func cardsOnTwoScreens(_ folder: URL) async throws {
+        func count(screens: Int) async throws -> Int {
+            let server = CardServer(), inbox = CardInbox(post: server.post), f = try await Fixture(folder, inbox: inbox)
+            try await f.open()
+            var open = [f.screen]
+            if screens == 2 { open.append(try await f.openScreen("beta")) }
+            let follows = open.map { screen in
+                Task { await screen.model.followCards(settle: .milliseconds(20), busy: .milliseconds(100), idle: .milliseconds(100)) }
+            }
+            try await Task.sleep(for: .milliseconds(480))
+            follows.forEach { $0.cancel() }
+            for follow in follows { await follow.value }
+            return server.queries.count
+        }
+        let one = try await count(screens: 1), two = try await count(screens: 2)
+        try expect(one > 2 && abs(two - one) <= 1, "two screens check cards as often as one, \(two) and \(one) times")
+
+        let server = CardServer(), inbox = CardInbox(post: server.post), f = try await Fixture(folder, inbox: inbox), a = f.screen
+        try await f.open()
+        let b = try await f.openScreen("beta")
+        a.model.scroll.isNearBottom = false
+        b.model.scroll.isNearBottom = false
+        let first = Task { await a.model.followCards(settle: .zero, busy: .milliseconds(5), idle: .milliseconds(5)) }
+        let second = Task { await b.model.followCards(settle: .zero, busy: .milliseconds(5), idle: .milliseconds(5)) }
+        try await eventually("both screens follow cards") { a.model.cardsFollowed == "alpha" && b.model.cardsFollowed == "beta" }
+        server.cards = [("new", cardJSON("new", at: "2027-01-01T00:06:00Z", agent: "beta"))]
+        try await eventually("a new card is announced on its screen") { b.model.scroll.hasUnreadBelow }
+        try expect(!a.model.scroll.hasUnreadBelow, "a card of another conversation is not announced")
+        second.cancel()
+        await second.value
+        let asked = server.queries.count
+        try await eventually("the other screen keeps checking") { server.queries.count > asked + 1 }
+        first.cancel()
+        await first.value
+        let ended = server.queries.count
+        try await Task.sleep(for: .milliseconds(30))
+        try expect(server.queries.count == ended, "closing both screens stops the checks")
+    }
+
+    private static func hiddenConversations(_ folder: URL) async throws {
+        let f = try await Fixture(folder), a = f.screen
+        await f.server.setHistory(talk(1...30), for: "alpha")
+        try await f.open()
+        a.model.loadOlderMessages()
+        try await eventually("older messages load") { !a.model.loadingOlder }
+        a.model.draft = "typed"
+        await a.model.switchConversation(toAgentID: "beta", channelID: nil)
+        let saved = await f.share("shared", to: "alpha")
+        try expect(saved && a.model.draft.isEmpty, "text shared to a hidden conversation does not appear in the open one")
+        a.model.draft = "for beta"
+        await a.model.switchConversation(toAgentID: "alpha", channelID: nil)
+        try expect(a.model.draft.hasPrefix("typed") && a.model.draft.hasSuffix("shared"), "shared text waits in its own conversation, not \(a.model.draft)")
+        a.model.stop()
+        try await eventually("the draft is saved with the shared text") { a.model.cachedSnapshot.draftsByConversation["alpha"]?.hasSuffix("shared") == true }
+        try await f.open()
+        try expect(a.model.messages == talk(1...30), "older messages stay loaded after coming back")
+
+        await f.server.setHistory(talk(1...80), for: "alpha")
+        _ = try await a.model.client.fetchMessages(agentID: "alpha")
+        await f.server.hold("alpha")
+        a.model.stop()
+        await a.model.load()
+        try expect(a.model.messages == talk(61...80) && a.model.nextBefore == nil, "saved messages that do not reach the loaded ones replace them")
+        await f.server.release("alpha")
+        try await eventually("the chat refreshes") { !a.model.busy }
+        try expect(a.model.messages == talk(61...80) && a.model.nextBefore != nil, "older messages can be loaded again after a gap")
+
+        let store = a.model.client.store
+        try await store.update { $0.agents.removeAll { $0.id == "alpha" } }
+        await a.model.closeIfAccessLost()
+        try expect(a.model.messages.isEmpty && a.model.hasMissingSelection, "a lost agent closes its conversation")
+        try await store.update { $0.agents.insert(BridgeAgent(id: "alpha", name: "Alpha"), at: 0) }
+        await a.model.closeIfAccessLost()
+        try await eventually("the conversation opens again") { !a.model.busy }
+        try expect(a.model.messages == talk(61...80) && a.model.currentConversationKey == "alpha", "an agent that returns can be used at once")
+    }
+
+    private static func endingOnEveryScreen(_ folder: URL) async throws {
+        let staged = FileManager.default.temporaryDirectory.appendingPathComponent("MobileDeskAttachments", isDirectory: true)
+        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
+        for revoked in [false, true] {
+            let f = try await Fixture(folder), a = f.screen
+            try await f.open()
+            let file = staged.appendingPathComponent(UUID().uuidString)
+            try Data("note".utf8).write(to: file)
+            a.model.pendingAttachments = [try BridgeAttachmentPayload(filename: "note.txt", mimeType: "text/plain", fileURL: file, thumbnailData: nil)]
+            a.model.draft = "hidden"
+            await a.model.switchConversation(toAgentID: "beta", channelID: nil)
+            let b = try await f.openScreen("beta")
+            if revoked {
+                a.model.disconnectBridge()
+            } else {
+                await f.server.setStatus(401, for: "GET agents")
+                a.model.refreshAll()
+                b.model.refreshAll()
+            }
+            try await eventually("the connection ends") { !a.model.busy && !b.model.busy && !a.model.connected }
+            let notice: LocalizedStringKey = revoked ? "deviceRevoked" : "deviceDenied"
+            for screen in [a, b] {
+                await screen.model.closeIfAccessLost()
+                try expect(screen.model.selectedAgentID == nil && screen.model.messages.isEmpty && screen.model.draft.isEmpty && screen.model.notice == notice, "every screen closes and says why")
+                try expect(screen.count("disconnected") == 1, "every screen hears about it once, not \(screen.count("disconnected")) times")
+            }
+            try expect(!FileManager.default.fileExists(atPath: file.path), "files of a hidden conversation are deleted")
+        }
+    }
+
+    private static func latePages(_ folder: URL) async throws {
+        let f = try await Fixture(folder), a = f.screen
+        try await f.open()
+        await f.server.setMessages(talk(1...1), for: "alpha")
+        await f.server.holdAnswer("alpha")
+        a.model.refreshAll()
+        try await eventually("an early page waits") { await f.server.heldAnswers == 1 }
+        await f.server.setMessages(talk(1...2), for: "alpha")
+        try await sendFrom(a, "user 2", turn: "turn-2", on: f.server)
+        try await eventually("the reply arrives first") { !a.model.waitingForReply }
+        await f.server.releaseAnswers()
+        try await eventually("the early page arrives last") { !a.model.busy }
+        try expect(a.model.messages == talk(1...2), "a page asked for before the reply does not hide it, not \(a.model.messages.map(\.text))")
     }
 }
 
