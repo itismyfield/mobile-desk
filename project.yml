@@ -36,6 +36,8 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         NSSupportsLiveActivities: true
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).widgetRefresh"]
     entitlements:
       path: build/SimulatorInfo/MobileDesk.entitlements
       properties:

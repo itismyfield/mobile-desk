@@ -73,6 +73,20 @@ public struct BotAvatarPose {
         p.w = SIMD3(state == .default ? 1 : 0, state == .working ? 1 : 0, state == .sleeping ? 1 : 0)
         return p
     }
+
+    func visiblyMoved(from other: BotAvatarPose, size: Double) -> Bool {
+        travel(from: other) * size / 100 >= 1.0 / 3
+    }
+
+    private func travel(from other: BotAvatarPose) -> Double {
+        if whirl > 0 || other.whirl > 0 { return .infinity }
+        let turn = (abs(yaw - other.yaw) + abs(pitch - other.pitch)) * 30 + abs(roll - other.roll) * 50
+        let shift = abs(x - other.x) + abs(y - other.y) + abs(lookX - other.lookX) + abs(lookY - other.lookY)
+        let stretch = abs(sx - other.sx) * 50 + abs(sy - other.sy) * 100
+        let lids = abs(eyeOpen - other.eyeOpen) + abs(blinkL - other.blinkL) + abs(blinkR - other.blinkR)
+        let blend = abs(laugh - other.laugh) + abs(w[0] - other.w[0]) + abs(w[1] - other.w[1]) + abs(w[2] - other.w[2])
+        return turn + shift + stretch + lids * 6 + blend * 16 + abs(breath - other.breath) * (0.4 + 2 * w[2])
+    }
 }
 
 private let DEG = Double.pi / 180

@@ -99,6 +99,8 @@ enum WidgetShareCheck {
         for raw in ["https://agent?id=a", "mobiledesk://agent", "mobiledesk://other"] {
             try check(SharedWidgetLink(url: URL(string: raw)!) == nil, "unknown link rejected")
         }
+        try checkUnchangedSnapshot(root: root.appendingPathComponent("unchanged"), check: check)
+        try await checkBackgroundRefresh(root: root.appendingPathComponent("background"), check: check)
         try await checkSessionCleanup(root: root.appendingPathComponent("session"), check: check)
         try await checkDelivery(root: root.appendingPathComponent("delivery"), check: check)
         try await checkShareCancellation(root: root.appendingPathComponent("share"), check: check)
@@ -136,6 +138,59 @@ enum WidgetShareCheck {
 
     private static func offlineClient(_ bridge: BridgeLocalStore) -> BridgeClient {
         BridgeClient(store: bridge, keyStore: InMemoryBridgeKeyStore(), transport: { _ in throw URLError(.notConnectedToInternet) })
+    }
+
+    private static func checkUnchangedSnapshot(root: URL, check: Check) throws {
+        let store = SharedWidgetStore(directory: root, isShared: true)
+        let start = Date(timeIntervalSince1970: 1_798_706_681)
+        func status(pending: Int = 1, grant: String = "grant-1", after: TimeInterval) -> SharedAgentStatusSnapshot {
+            SharedAgentStatusSnapshot(
+                grantVersion: grant, agents: [SharedAgentEntry(id: "alpha", name: "알파", channelID: "c1")],
+                unreadCount: 0, pendingDecisionCount: pending, workingCount: 0,
+                updatedAt: start.addingTimeInterval(after), items: []
+            )
+        }
+        let window = SharedAgentStatusSnapshot.staleInterval / 2
+        try check(store.saveSnapshot(status(after: 0)), "first status is written")
+        try check(try !store.saveSnapshot(status(after: 0)), "identical status is not written again")
+        try check(try !store.saveSnapshot(status(after: window - 1)), "same values soon after are not written again")
+        try check(store.loadSnapshot()?.updatedAt == start, "skipped write keeps the stored time")
+        try check(store.saveSnapshot(status(pending: 2, after: 60)), "changed count is written at once")
+        try check(store.saveSnapshot(status(pending: 2, grant: "grant-2", after: 61)), "another pairing is written at once")
+        try check(store.saveSnapshot(status(pending: 2, grant: "grant-2", after: 61 + window)),
+                  "same values move the time forward before it looks out of date")
+    }
+
+    private actor RequestLog {
+        private(set) var paths: [String] = []
+        func add(_ path: String) { paths.append(path) }
+    }
+
+    @MainActor
+    private static func checkBackgroundRefresh(root: URL, check: Check) async throws {
+        let bridge = BridgeLocalStore(directory: root.appendingPathComponent("bridge"))
+        try await pair(bridge, grant: "grant-1")
+        let paired = await bridge.current()
+        do {
+            _ = try await offlineClient(bridge).fetchCatchUp()
+            throw Failure(description: "offline refresh must fail")
+        } catch let error as BridgeError {
+            try check(error.isTransportOffline, "unreachable Mac is recognised")
+        }
+        try check(await bridge.current() == paired, "unreachable Mac leaves the saved values alone")
+
+        let log = RequestLog()
+        let revoked = BridgeClient(store: bridge, keyStore: InMemoryBridgeKeyStore(), transport: { request in
+            await log.add(request.url!.path)
+            return (Data(#"{"error":"unauthorized"}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!)
+        })
+        for _ in 1...2 {
+            _ = try? await revoked.fetchCatchUp()
+        }
+        try check(await log.paths == ["/api/mobile/v1/catchup"], "nothing is asked after access is revoked")
+        let cleared = await bridge.current()
+        try check(cleared.grantVersion == nil && cleared.agents.isEmpty, "revoked access clears the saved agents")
     }
 
     @MainActor

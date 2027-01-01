@@ -1,4 +1,5 @@
 import SwiftUI
+import WidgetKit
 
 struct ShareComposeView: View {
     @Bindable var model: ShareModel
@@ -50,6 +51,9 @@ struct ShareComposeView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: model.phase) { _, phase in
+                if phase == .revoked { WidgetCenter.shared.reloadAllTimelines() }
+            }
             .navigationTitle("shareTitle")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

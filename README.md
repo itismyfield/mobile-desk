@@ -34,7 +34,7 @@ The app itself runs on iOS 17 or later.
 
 **Sharing:** Send text, links, photos or files to an agent from another app. When your Mac is reachable and Keychain Sharing is configured, the share sheet sends right away; otherwise it queues delivery for the next time you open Mobile Desk. There is no limit on the number or size of files you attach. Update the app and the bridge on your Mac together.
 
-**Widgets:** Home Screen and Lock Screen widgets show the last status the app saved, not live data. Decision titles can appear on the Lock Screen.
+**Widgets:** Home Screen and Lock Screen widgets show the last status the app saved, not live data. The app updates it when you open it and in the background, at most about every 30 minutes, when iOS allows and your Mac is reachable. Background updates stop if you turn off Background App Refresh or swipe the app away in the app switcher. If your Mac is unreachable, the last status and its time stay. A new notification does not update the widget by itself yet. Decision titles can appear on the Lock Screen.
 
 **Control during calls:** A screen-sharing call controls the device through the connection that Mobile Desk VPN already keeps open. If that fails before any command is sent, the same call switches to a direct connection. Update the app and `control-ctl` on your Mac together.
 
@@ -140,7 +140,7 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 
 **공유하기:** 다른 앱에서 글, 링크, 사진, 파일을 에이전트에게 보낼 수 있습니다. Mac에 연결돼 있고 키체인 공유가 설정돼 있으면 공유 창에서 바로 보내고, 연결되지 않으면 다음에 Mobile Desk를 열 때 전송합니다. 파일 개수와 크기에는 제한이 없습니다. 앱과 Mac의 브리지는 함께 업데이트하세요.
 
-**위젯:** 홈 화면과 잠금 화면 위젯은 앱이 마지막으로 저장한 상태를 보여 줍니다. 실시간 정보가 아닙니다. 잠금 화면에 결정할 일의 제목이 보일 수 있습니다.
+**위젯:** 홈 화면과 잠금 화면 위젯은 앱이 마지막으로 저장한 상태를 보여 줍니다. 실시간 정보가 아닙니다. 앱을 열 때 새로 고치고, 앱을 열지 않아도 Mac에 닿고 iOS가 허용하면 백그라운드에서 빨라야 30분 간격으로 새로 고칩니다. 백그라운드 앱 새로 고침을 끄거나 앱 전환기에서 앱을 밀어 끄면 멈춥니다. Mac에 닿지 않으면 마지막 상태와 그 시각을 그대로 보여 줍니다. 새 알림이 왔다고 위젯이 바로 바뀌지는 않습니다. 잠금 화면에 결정할 일의 제목이 보일 수 있습니다.
 
 **통화 중 조작:** 화면을 공유하는 통화는 Mobile Desk VPN이 이미 열어 둔 연결로 기기를 조작합니다. 명령을 보내기 전에 이 연결이 실패하면 같은 통화에서 직접 연결로 바꿉니다. 앱과 Mac의 `control-ctl`은 함께 업데이트하세요.
 

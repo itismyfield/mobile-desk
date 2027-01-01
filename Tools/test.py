@@ -442,6 +442,10 @@ def portable_swift_checks():
           "-o", "build/agent-bot-avatar-check", output=None)
     check("build/agent-bot-avatar-check", output=None)
     print("build/agent-bot-avatar-check passed")
+    check("swiftc", "-swift-version", "5", "-O",
+          *(f"ThirdParty/BotAvatarsKit/Sources/BotAvatarsKit/{name}.swift" for name in ("BotAvatarEngine", "BotAvatarTypes")),
+          "Tools/BotAvatarMotionCheck.swift", "-o", "build/bot-avatar-motion-check", output=None)
+    check("build/bot-avatar-motion-check", output=None)
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "SPEECH_VOICE_CHECK",
           "App/SpeechLocale.swift", "App/SpeechVoice.swift", "App/CallVoiceSpeaker.swift", "Tools/SpeechVoiceCheck.swift",

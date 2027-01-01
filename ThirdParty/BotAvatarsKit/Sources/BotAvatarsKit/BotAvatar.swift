@@ -150,12 +150,11 @@ struct BotAvatarProps: Equatable {
     var reduceMotion: Bool
 }
 
-/// The canvas: observes the shared clock and draws the model's pose.
+/// The canvas: draws the model's pose again each time the model asks for it.
 private struct BotAvatarCanvas: View {
     let model: BotAvatarModel
     var body: some View {
-        /* reading the clock's frame here makes the canvas redraw each tick */
-        let frame = BotAvatarClock.shared.frame
+        let frame = model.redraw.count
         Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { ctx, size in
             model.draw(&ctx, size: size, frame: frame)
         }
@@ -168,11 +167,14 @@ private let REACH = 3.0
 @inline(__always) private func clamp(_ v: Double, _ lo: Double, _ hi: Double) -> Double { min(hi, max(lo, v.isFinite ? v : 1)) }
 
 /// The state behind one avatar: its rig, its draw config and the material
-/// caches. Plain class, not observed: the clock drives the redraws.
+/// caches. Plain class, not observed: `redraw` drives the canvas, and only
+/// moves when the pose has changed enough to see.
 final class BotAvatarModel {
     let sim: BotAvatarSim
     var cfg: BotAvatarDrawConfig
     let render = BotAvatarRenderState()
+    let redraw = BotAvatarRedraw()
+    private var drawnPose: BotAvatarPose?
     var props: BotAvatarProps? = nil
     var globalFrame = CGRect.zero
     private var running = false
@@ -230,6 +232,8 @@ final class BotAvatarModel {
         if p.shading == .plastic && !c.still {
             warmBotAvatarPlastic(p.type, devicePx: p.size * p.scale, depth: c.depth)
         }
+        drawnPose = nil
+        redraw.request()
         if frozen || restOnly { stop() } else { start() }
     }
 
@@ -259,6 +263,9 @@ final class BotAvatarModel {
             sim.setPointer(x: 0, y: 0, strength: 0)
         }
         sim.update(dt * p.speed)
+        if !render.settled || drawnPose.map({ sim.pose.visiblyMoved(from: $0, size: p.size) }) ?? true {
+            redraw.request()
+        }
         let cost = CFAbsoluteTimeGetCurrent() - t0
         lastTick = cost
         BotAvatarClock.shared.stats.tickSeconds += cost
@@ -271,6 +278,7 @@ final class BotAvatarModel {
         let box = size.width / BOT_AVATAR_OVERSCAN
         let pose = restOnly ? BotAvatarPose.rest(p.state) : sim.pose
         drawBotAvatarFrame(&ctx, box: box, pose: pose, cfg: cfg, state: render)
+        drawnPose = pose
         let cost = CFAbsoluteTimeGetCurrent() - t0
         lastDraw = cost
         if running && frame != lastDrawnFrame {

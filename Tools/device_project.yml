@@ -66,13 +66,14 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        UIBackgroundModes: [audio, processing, remote-notification, screen-capture]
+        UIBackgroundModes: [audio, fetch, processing, remote-notification, screen-capture]
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         NSSupportsLiveActivities: true
         NSSupportsLiveActivitiesFrequentUpdates: true
         BGTaskSchedulerPermittedIdentifiers:
           - "$(PRODUCT_BUNDLE_IDENTIFIER).control.enroll.*"
+          - "$(PRODUCT_BUNDLE_IDENTIFIER).widgetRefresh"
     entitlements:
       path: ../build/DeviceInfo/MobileDesk.entitlements
       properties:

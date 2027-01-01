@@ -427,7 +427,7 @@
 "card.collapsed" = "Collapsed";
 
 "widgetStatusName" = "Agent Status";
-"widgetStatusDescription" = "Shows decisions waiting for you and agents at work. Updates when you open the app.";
+"widgetStatusDescription" = "Shows decisions waiting for you and agents at work. Updates when you open the app and in the background when iOS allows.";
 "widgetSampleQuestion" = "Deploy tomorrow?";
 "widgetEmpty" = "Open Mobile Desk to connect your Mac";
 "widgetInlineEmpty" = "Mac not connected";

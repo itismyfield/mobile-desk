@@ -41,6 +41,7 @@ public final class BotAvatarClock {
         let proxy = LinkProxy { [weak self] link in self?.step(link) }
         self.proxy = proxy
         let l = CADisplayLink(target: proxy, selector: #selector(LinkProxy.fire(_:)))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         l.add(to: .main, forMode: .common)
         link = l
         last = 0
@@ -85,6 +86,12 @@ private final class LinkProxy: NSObject {
     let fn: (CADisplayLink) -> Void
     init(_ fn: @escaping (CADisplayLink) -> Void) { self.fn = fn }
     @objc func fire(_ link: CADisplayLink) { fn(link) }
+}
+
+@Observable
+final class BotAvatarRedraw {
+    private(set) var count = 0
+    func request() { count &+= 1 }
 }
 
 /// The pointer the avatars follow, in the global coordinate space (the

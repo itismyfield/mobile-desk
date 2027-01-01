@@ -263,6 +263,7 @@ public final class BotAvatarRenderState {
     var body = PlasticState()
     var parts = PlasticState()
     var bodyKey = "", partsKey = ""
+    var settled = true
     public init() {}
     /// the demo's counters
     public var matcapBuilds: Int { body.matcapBuilds + parts.matcapBuilds }
@@ -272,6 +273,7 @@ public final class BotAvatarRenderState {
 /// Draw one frame into a canvas `box × OVERSCAN` square, the body's centre
 /// `RISE × box` below its middle.
 public func drawBotAvatarFrame(_ ctx: inout GraphicsContext, box: Double, pose: BotAvatarPose, cfg: BotAvatarDrawConfig, state: BotAvatarRenderState) {
+    state.settled = true
     let full = box * OVERSCAN
     let S = box / 100
     let shadow = cfg.shadow, highlight = cfg.highlight
@@ -324,6 +326,7 @@ public func drawBotAvatarFrame(_ ctx: inout GraphicsContext, box: Double, pose: 
         if mode == .plastic {
             let rig = PlasticRig(cy: cy, sy: sy, cp: cp, sp: sp, facing: facing, roll: pose.roll, halfDepth: halfDepth, cap: cap, lx: lx, ly: ly, dev: dev, ctm: body, still: cfg.still)
             plasticDone = drawPlasticCap(&ctx, path: path, cgPath: cgPath, key: key, rig: rig, st: st, base: pal.base, mat: BotAvatarMaterial(shadow: shadow, highlight: highlight, spread: spread, rim: cfg.rim), merged: cfg.sides.merged)
+            if !plasticDone || st.blendT < 1 { state.settled = false }
         }
         if plasticDone { return true }
         let mode2: BotAvatarShading = mode == .plastic ? .smooth : mode

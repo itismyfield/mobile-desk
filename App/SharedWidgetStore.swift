@@ -43,7 +43,7 @@ struct SharedAgentStatusSnapshot: Codable, Sendable, Equatable {
     let unreadCount: Int
     let pendingDecisionCount: Int
     let workingCount: Int
-    let updatedAtKST: String
+    private(set) var updatedAtKST: String
     let topItems: [SharedStatusItem]
 
     init(
@@ -76,6 +76,13 @@ struct SharedAgentStatusSnapshot: Codable, Sendable, Equatable {
 
     func isStale(at now: Date) -> Bool {
         now >= staleDate
+    }
+
+    func covers(_ next: Self) -> Bool {
+        guard next.updatedAt.timeIntervalSince(updatedAt) < Self.staleInterval / 2 else { return false }
+        var aligned = next
+        aligned.updatedAtKST = updatedAtKST
+        return aligned == self
     }
 
     func updatedLabel(at now: Date) -> String {
@@ -207,9 +214,12 @@ struct SharedWidgetStore: Sendable {
     private var queueURL: URL { directory.appendingPathComponent("handoffs", isDirectory: true) }
     private var stagingRootURL: URL { directory.appendingPathComponent("staging", isDirectory: true) }
 
-    func saveSnapshot(_ snapshot: SharedAgentStatusSnapshot) throws {
+    @discardableResult
+    func saveSnapshot(_ snapshot: SharedAgentStatusSnapshot) throws -> Bool {
+        if loadSnapshot()?.covers(snapshot) == true { return false }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try write(snapshot, to: snapshotURL)
+        return true
     }
 
     func loadSnapshot() -> SharedAgentStatusSnapshot? {

@@ -37,7 +37,11 @@ class DeviceProjectTests(unittest.TestCase):
         self.assertIn("path: ../App\n", block(self.app, "sources"))
         info = block(block(self.app, "info"), "properties")
         self.assertEqual(re.findall(r"^UIBackgroundModes: (.+)$", info, re.MULTILINE),
-                         ["[audio, processing, remote-notification, screen-capture]"])
+                         ["[audio, fetch, processing, remote-notification, screen-capture]"])
+        self.assertIn('- "$(PRODUCT_BUNDLE_IDENTIFIER).widgetRefresh"\n', info)
+        self.assertIn('BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).widgetRefresh"]\n',
+                      (deps.ROOT / "project.yml").read_text(encoding="utf-8"))
+        self.assertIn('+ ".widgetRefresh"', (deps.ROOT / "App/MobileDesk.swift").read_text(encoding="utf-8"))
         self.assertIn("NSMicrophoneUsageDescription:", info)
         self.assertIn("NSSpeechRecognitionUsageDescription:", info)
         self.assertIn("UIFileSharingEnabled: true\n", info)

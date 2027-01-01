@@ -1,4 +1,5 @@
 import AVFAudio
+import BackgroundTasks
 #if canImport(NetworkExtension)
 import NetworkExtension
 #endif
@@ -7,18 +8,51 @@ import WidgetKit
 
 private extension SharedHandoffInbox {
     private static let workingWindow: TimeInterval = 2 * 60 * 60
+    private static let refreshInterval: TimeInterval = 30 * 60
+    static let refreshTaskID = (Bundle.main.bundleIdentifier ?? "MobileDesk") + ".widgetRefresh"
+
+    private static func hasWidgets() async -> Bool {
+        await withCheckedContinuation { continuation in
+            WidgetCenter.shared.getCurrentConfigurations { result in
+                continuation.resume(returning: (try? result.get())?.isEmpty == false)
+            }
+        }
+    }
+
+    @discardableResult
+    func scheduleRefresh() async -> Bool {
+        guard store.loadSnapshot() != nil, await Self.hasWidgets() else { return false }
+        let request = BGAppRefreshTaskRequest(identifier: Self.refreshTaskID)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: Self.refreshInterval)
+        try? BGTaskScheduler.shared.submit(request)
+        return true
+    }
+
+    func refresh(catchUp: CatchUpStore, client: BridgeClient, locale: Locale) async {
+        guard await scheduleRefresh() else { return }
+        do {
+            try await client.refreshLatestMessages()
+        } catch where (error as? BridgeError)?.isTransportOffline == true {
+            return
+        } catch {}
+        await catchUp.refreshFromBridge()
+        await publish(catchUp: catchUp, client: client, locale: locale)
+    }
 
     func publish(catchUp: CatchUpStore, client: BridgeClient, locale: Locale) async {
         guard catchUp.demoMode == nil else { return }
         let bridge = await client.cachedSnapshot()
         if let grantVersion = bridge.grantVersion {
-            guard let syncedAt = store.syncDate(latest: catchUp.lastSyncedAt, grantVersion: grantVersion) else { return }
+            guard catchUp.lastSyncedAt != nil || !catchUp.engine.cards.isEmpty,
+                  let syncedAt = store.syncDate(latest: catchUp.lastSyncedAt, grantVersion: grantVersion) else { return }
             let snapshot = Self.makeSnapshot(
                 engine: catchUp.engine, bridge: bridge, grantVersion: grantVersion, locale: locale, syncedAt: syncedAt
             )
-            guard (try? store.saveSnapshot(snapshot)) != nil else { return }
+            guard (try? store.saveSnapshot(snapshot)) == true else { return }
         } else {
+            let hadSnapshot = store.loadSnapshot() != nil
             clear()
+            guard hadSnapshot else { return }
         }
         WidgetCenter.shared.reloadAllTimelines()
     }
@@ -95,6 +129,7 @@ private struct SharedDataSync: ViewModifier {
                 case .background:
                     inbox.retryDeferredOnNextOpen()
                     publish()
+                    Task { await inbox.scheduleRefresh() }
                 default:
                     break
                 }
@@ -109,7 +144,7 @@ private struct SharedDataSync: ViewModifier {
             .task {
                 for await _ in NotificationCenter.default.notifications(named: .bridgeGrantCleared).map({ _ in () }) {
                     inbox.clear()
-                    publish()
+                    WidgetCenter.shared.reloadAllTimelines()
                 }
             }
             .onChange(of: inbox.presentedFailure == nil) { _, dismissed in
@@ -341,6 +376,9 @@ struct MobileDesk: App {
             #else
             desk
             #endif
+        }
+        .backgroundTask(.appRefresh(SharedHandoffInbox.refreshTaskID)) {
+            await sharedInbox.refresh(catchUp: catchUpStore, client: bridgeClient, locale: resolvedLocale)
         }
     }
 
