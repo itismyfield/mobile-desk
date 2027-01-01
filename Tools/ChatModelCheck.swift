@@ -197,7 +197,7 @@ private final class Fixture {
         return Fixture(directory: directory, store: BridgeLocalStore(directory: directory), server: server, inbox: CardInbox())
     }
 
-    private init(directory: URL, store: BridgeLocalStore, server: Server, inbox: CardInbox) {
+    init(directory: URL, store: BridgeLocalStore, server: Server, inbox: CardInbox) {
         self.directory = directory
         self.server = server
         let client = BridgeClient(
@@ -235,6 +235,7 @@ private enum ChatModelCheck {
         defer { try? FileManager.default.removeItem(at: folder) }
         try await opening(folder)
         try await switching(folder)
+        try await switchingChannelsSavedByOldVersion(folder)
         try await sending(folder)
         try await leavingWhileWaiting(folder)
         try await restartingWhileWaiting(folder)
@@ -465,6 +466,31 @@ private enum ChatModelCheck {
         try expect(requests == ["GET messages": 1], "switching makes one request")
         await f.model.switchConversation(toAgentID: "alpha", channelID: nil)
         try expect(f.model.draft == "for alpha" && f.model.messages.map(\.text) == ["from alpha"], "going back restores the draft")
+    }
+
+    private static func switchingChannelsSavedByOldVersion(_ folder: URL) async throws {
+        let directory = folder.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let saved = #"""
+        {"bridgeURL":"https://bridge.example","grantVersion":"grant-1","agents":[{"id":"alpha","name":"Alpha","channels":[{"id":"41","name":"alpha-cc","provider":"claude"},{"id":"42","name":"alpha-cdx","provider":"codex"}]}],"selectedAgentID":"alpha","selectedChannelID":"41","messagesByAgent":{"alpha#41":[{"id":"t1:assistant","turn_id":"t1","role":"assistant","text":"from 41","created_at":"2027-01-01T00:01:00Z","attachments":[]}],"alpha#42":[{"id":"t2:assistant","turn_id":"t2","role":"assistant","text":"from 42","created_at":"2027-01-01T00:02:00Z","attachments":[]}]},"draftsByConversation":{"alpha#41":"for 41","alpha#42":"for 42"}}
+        """#
+        try Data(saved.utf8).write(to: directory.appendingPathComponent("bridge-cache.json"))
+        let f = Fixture(directory: directory, store: BridgeLocalStore(directory: directory), server: Server(), inbox: CardInbox())
+        await f.server.setOffline(true)
+        try await f.open()
+        try expect(f.model.messages.map(\.text) == ["from 41"] && f.model.draft == "for 41", "a channel saved by the old version opens with its messages and draft")
+
+        let file = folder.appendingPathComponent("channel.txt")
+        try Data("note".utf8).write(to: file)
+        f.model.pendingAttachments = [try BridgeAttachmentPayload(filename: "channel.txt", mimeType: "text/plain", fileURL: file, thumbnailData: nil)]
+        await f.model.switchConversation(toAgentID: "alpha", channelID: "42")
+        try expect(f.model.messages.map(\.text) == ["from 42"] && f.model.draft == "for 42" && f.model.pendingAttachments.isEmpty,
+                   "another channel of the same agent has its own messages, draft and files")
+        f.model.draft = "changed in 42"
+        await f.model.switchConversation(toAgentID: "alpha", channelID: "41")
+        try expect(f.model.draft == "for 41" && f.model.pendingAttachments.map(\.filename) == ["channel.txt"], "going back restores the draft and files")
+        let drafts = await f.model.client.cachedSnapshot().draftsByConversation
+        try expect(drafts == ["41": "for 41", "42": "changed in 42"], "each channel keeps its draft under its own ID")
     }
 
     private static func sending(_ folder: URL) async throws {

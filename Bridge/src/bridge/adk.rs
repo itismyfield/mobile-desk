@@ -117,7 +117,10 @@ fn upstream_response(
     {
         return Err(Failure::DELIVERY_UNKNOWN);
     }
-    if body["error"] == "send_failed" || body["delivery"] == "failed" {
+    if body["error"] == "send_failed"
+        || body["delivery"] == "failed"
+        || body["status"] == "thread_parent_unverified"
+    {
         return Err(Failure::SEND_FAILED);
     }
     if status.is_server_error() || (status.is_success() && body["ok"] == false) {
