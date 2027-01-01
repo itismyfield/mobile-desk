@@ -309,8 +309,46 @@ struct AgentCardSurface {
     }
 }
 
+struct CardProse: Equatable {
+    static let pieceLength = 400
+
+    let text: String
+    let code: Bool
+
+    var pieces: [String] {
+        text.components(separatedBy: "\n").flatMap { line in
+            guard !line.isEmpty else { return [""] }
+            return stride(from: 0, to: line.count, by: Self.pieceLength).map { String(line.dropFirst($0).prefix(Self.pieceLength)) }
+        }
+    }
+
+    static func parts(_ source: String) -> [Self] {
+        var parts = [Self](), lines = [String](), fence = 0
+        func close(code: Bool) {
+            if !lines.isEmpty { parts.append(Self(text: lines.joined(separator: "\n"), code: code)) }
+            lines = []
+        }
+        for line in source.components(separatedBy: "\n") {
+            let ticks = line.prefix { $0 == "`" }.count
+            if fence == 0, ticks >= 3, !line.dropFirst(ticks).contains("`") {
+                close(code: false)
+                fence = ticks
+            } else if fence > 0, ticks >= fence, line.dropFirst(ticks).allSatisfy(\.isWhitespace) {
+                close(code: true)
+                fence = 0
+            } else {
+                lines.append(line)
+            }
+        }
+        close(code: fence > 0)
+        return parts
+    }
+}
+
 struct AgentCard: Decodable, Equatable, Sendable {
     enum State: String, Decodable, Sendable { case open, view, sending, answered, unknown, expired, withdrawn }
+
+    static let permission = "permission"
 
     let id: String
     let agentID: String
@@ -356,6 +394,7 @@ struct AgentCardDraft: Equatable {
 @MainActor @Observable final class AgentCardSession: Identifiable {
     enum Phase: Equatable { case live, sending, answered, unknown, expired, withdrawn, failed }
     enum Notice { case invalid, changed, off }
+    enum Ending { case sent, discord, device, answered, expired, timedOut, ended, withdrawn }
 
     private struct Step {
         let component: String
@@ -375,6 +414,7 @@ struct AgentCardDraft: Equatable {
     private(set) var notice: Notice?
     private(set) var busy = false
     private(set) var pressed = false
+    private var accepted: Bool?
     var drafts = [String: AgentCardDraft]()
     var writing = false
     private var served: AgentCardSurface
@@ -405,6 +445,21 @@ struct AgentCardDraft: Equatable {
 
     var answer: String? { card.answer.flatMap(surface.summary) }
 
+    var permission: Bool { card.kind == AgentCard.permission }
+
+    var ending: Ending? {
+        switch phase {
+        case .answered, .live:
+            guard phase == .answered || card.answer != nil else { return nil }
+            if card.answeredBy == "discord" { return .discord }
+            guard permission, accepted != true else { return .sent }
+            return accepted == false && card.answeredBy == "app" ? .device : .answered
+        case .expired: return permission ? .timedOut : .expired
+        case .withdrawn: return permission && card.state == .withdrawn ? .ended : .withdrawn
+        case .sending, .unknown, .failed: return nil
+        }
+    }
+
     var hidden: Bool { card.kind == "answer" && !pressed && (phase == .withdrawn || phase == .expired) }
 
     func draft(_ node: CardValue) -> AgentCardDraft {
@@ -431,7 +486,6 @@ struct AgentCardDraft: Equatable {
         guard !busy, phase != .answered else { return }
         pending = nil
         notice = nil
-        card.state = .withdrawn
         phase = .withdrawn
     }
 
@@ -496,6 +550,7 @@ struct AgentCardDraft: Equatable {
         while let sent = pending {
             switch await transport?.send(sent.body, to: id) ?? .unsent {
             case .taken(let fresh):
+                accepted = true
                 show(fresh)
                 let left = Array(sent.steps.dropFirst())
                 pending = fresh.state == .open && !left.isEmpty ? try? prepare(left) : nil
@@ -506,6 +561,7 @@ struct AgentCardDraft: Equatable {
                 phase = .failed
                 return
             case .refused:
+                accepted = false
                 await check(refused: true)
                 return
             case .lost:
@@ -526,7 +582,6 @@ struct AgentCardDraft: Equatable {
         case .card(let fresh): settle(fresh, refused: refused)
         case .gone:
             pending = nil
-            card.state = .withdrawn
             phase = .withdrawn
         case .unavailable: phase = .unknown
         }

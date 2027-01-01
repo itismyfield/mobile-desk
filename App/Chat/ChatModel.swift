@@ -80,6 +80,7 @@ final class ChatModel {
         self.isDemo = isDemo
         self.inbox = inbox
         self.replyPollInterval = replyPollInterval
+        inbox.onRevoked = { [weak self] in self?.notice = "deviceRevoked" }
     }
 
     var cachedSnapshot: BridgeCacheSnapshot { demoSnapshot ?? client.store.state.snapshot }

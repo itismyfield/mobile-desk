@@ -425,6 +425,10 @@
 "card.failed" = "Couldn’t send your reply";
 "card.thread" = "Card from a thread";
 "card.answeredDiscord" = "Answered in Discord";
+"card.answeredDevice" = "Answered on another device";
+"card.answered" = "Already answered";
+"card.permissionExpired" = "No one answered within 10 minutes, so you can’t answer this now";
+"card.permissionEnded" = "The AI ended this request, so you can’t answer it now";
 "card.unknown" = "Couldn’t confirm that your reply was delivered";
 "card.recheck" = "Check again";
 "card.withdrawn" = "This card no longer takes replies";

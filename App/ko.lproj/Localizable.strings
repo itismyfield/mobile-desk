@@ -425,6 +425,10 @@
 "card.failed" = "답을 보내지 못했습니다";
 "card.thread" = "스레드에서 온 카드";
 "card.answeredDiscord" = "Discord에서 답했습니다";
+"card.answeredDevice" = "다른 기기에서 답했습니다";
+"card.answered" = "이미 답한 요청입니다";
+"card.permissionExpired" = "10분 동안 답이 없어 이제 답할 수 없습니다";
+"card.permissionEnded" = "AI가 요청을 끝내 이제 답할 수 없습니다";
 "card.unknown" = "답이 전달됐는지 확인하지 못했습니다";
 "card.recheck" = "다시 확인";
 "card.withdrawn" = "더는 답할 수 없는 카드입니다";

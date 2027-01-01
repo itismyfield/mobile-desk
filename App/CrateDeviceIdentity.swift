@@ -434,6 +434,8 @@ final class CrateDeviceSession {
         state = .requesting(name, retryAt: nil)
     }
 
+    static let endings: Set<String> = ["device_revoked", "device_expired", "device_unknown"]
+
     enum Delivery: Sendable { case answered(Int, Data), unsent, lost }
 
     func send(_ endpoint: CrateDeviceIdentity.Endpoint) async -> Delivery {
@@ -447,7 +449,7 @@ final class CrateDeviceSession {
             guard status == 401 else { return .answered(status, data) }
             let context = try? JSONDecoder().decode(ErrorReply.self, from: data).context
             guard !resign(after: context, retried: &retried) else { continue }
-            if ["device_revoked", "device_expired", "device_unknown"].contains(context?.reason) { retry() }
+            if let reason = context?.reason, Self.endings.contains(reason) { retry() }
             return .answered(status, data)
         }
     }

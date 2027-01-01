@@ -142,6 +142,7 @@ private final class CardServer {
     var pressed: [Data] = []
     var queries: [(known: [String: String], after: String?)] = []
     var reply: CrateDeviceSession.Delivery = .lost
+    var denied: CrateDeviceSession.Delivery?
     var reachable = true
     var page = 20
 
@@ -152,6 +153,7 @@ private final class CardServer {
             pressed.append(body)
             return reply
         case .cards(let body):
+            if let denied { return denied }
             guard let query = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return .lost }
             let known = query["known"] as? [String: String] ?? [:], after = query["after"] as? String
             queries.append((known, after))
@@ -247,6 +249,7 @@ private enum ChatModelCheck {
         try await conversationControls(folder)
         try cardPlaces()
         try await cardInbox()
+        try await revokedDevice(folder)
         try await cardPageEdges()
         try await cardsInChat(folder)
         print("ChatModelCheck passed (\(checks) checks)")
@@ -331,6 +334,36 @@ private enum ChatModelCheck {
         server.cards = Array(server.cards.prefix(50).dropFirst(2))
         await inbox.refresh(back: nil)
         try expect(inbox.sessions["c1"] == nil && pressed.phase == .withdrawn, "a card gone from the server leaves unless it was being answered")
+    }
+
+    private static func revokedDevice(_ folder: URL) async throws {
+        for reason in ["device_revoked", "device_expired", "device_unknown"] {
+            for pressing in [true, false] {
+                let server = CardServer(), inbox = CardInbox(post: server.post), f = try await Fixture(folder, inbox: inbox)
+                try await f.open()
+                server.cards = [("ask", cardJSON("ask", at: "2027-01-01T00:05:00Z", kind: "permission"))]
+                await inbox.refresh(back: nil)
+                try expect(f.model.conversationCards.count == 1 && f.model.cardWatch.hurried, "an open permission request shows and speeds up checks")
+                let card = inbox.sessions["ask"]!
+                server.reply = .answered(401, Data(#"{"error":"no","context":{"reason":"\#(reason)"}}"#.utf8))
+                server.denied = server.reply
+                if pressing { await card.press(card.surface.components["root"]!) } else { await inbox.refresh(back: nil) }
+                try expect(f.model.conversationCards.isEmpty && f.model.notice == "deviceRevoked", "\(reason) hides the request and says why")
+                await inbox.refresh(back: nil)
+                try expect(f.model.conversationCards.isEmpty && server.pressed.count == (pressing ? 1 : 0), "\(reason) keeps the request hidden and unanswered")
+            }
+        }
+        let server = CardServer(), inbox = CardInbox(post: server.post), f = try await Fixture(folder, inbox: inbox)
+        try await f.open()
+        server.cards = [("ask", cardJSON("ask", at: "2027-01-01T00:05:00Z", kind: "permission"))]
+        await inbox.refresh(back: nil)
+        server.denied = .answered(401, Data(#"{"error":"no","context":{"reason":"clock_skew"}}"#.utf8))
+        await inbox.refresh(back: nil)
+        try expect(f.model.conversationCards.count == 1 && f.model.notice == nil, "another refusal does not hide the request")
+        server.denied = nil
+        server.cards[0].json = cardJSON("ask", at: "2027-01-01T00:05:00Z", revision: 2, state: "answered", kind: "permission")
+        await inbox.refresh(back: nil)
+        try expect(f.model.conversationCards.first?.phase == .answered && !f.model.cardWatch.hurried, "an answered request stays and checks slow down")
     }
 
     private static func cardPageEdges() async throws {

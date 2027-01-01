@@ -44,7 +44,7 @@ Tapping Stop ends control at once. On a locked device, iOS asks you to unlock fi
 
 **Off, unfinished or untested:**
 
-- Agent cards appear in chat only when this device is connected directly to an AgentDesk server that has cards on. Chat checks for new cards every 30 seconds while it is open, or every 10 seconds while the agent is working. We tested this with a temporary server, not with a real one or a physical device.
+- Agent cards appear in chat only when this device is connected directly to an AgentDesk server that has cards on. Chat checks for new cards every 30 seconds while it is open, or every 10 seconds while the agent is working or a permission request is waiting. When an AI asks for permission, you can read the whole command and allow or deny it in chat. Only the first answer counts, whether it comes from the app or Discord. We tested permission requests with sample data only. We tested other cards with a temporary server, not with a real one or a physical device.
 - Screen control is a ChatGPT mode that looks at screenshots and controls the device one step at a time. You can choose it instead of the default, Skydive, when you pick the AI for calls. It uses your ChatGPT plan, so you allow that once when you sign in. If the same action would run a third time on an unchanged screen, it stops and asks you what to do. We tested it on an iPad with a real ChatGPT account by having it finish a multiplication in Calculator. We have not tested other apps yet.
 - Connecting a device directly to an AgentDesk server, and answering agent cards from the app, is off by default. The server side is still in development. When you turn it on with `--device-status-base-url`, a call ends if the bridge cannot check for revoked devices for 10 minutes.
 
@@ -152,7 +152,7 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 
 **꺼져 있거나, 완성되지 않았거나, 시험하지 않은 기능:**
 
-- 대화 속 에이전트 카드는 기기를 AgentDesk 서버에 직접 연결하고 그 서버에서 카드를 켰을 때만 보입니다. 대화를 열어 둔 동안 30초마다, 에이전트가 일하는 동안은 10초마다 새 카드를 확인합니다. 임시 서버로만 시험했고 실제 서버와 기기에서는 아직 확인하지 않았습니다.
+- 대화 속 에이전트 카드는 기기를 AgentDesk 서버에 직접 연결하고 그 서버에서 카드를 켰을 때만 보입니다. 대화를 열어 둔 동안 30초마다, 에이전트가 일하거나 권한 요청이 답을 기다리는 동안은 10초마다 새 카드를 확인합니다. AI가 권한을 물으면 대화에서 명령 전체를 읽고 허용하거나 거절할 수 있습니다. 앱과 Discord 중 먼저 한 답만 전달됩니다. 권한 요청은 견본으로만 시험했습니다. 다른 카드는 임시 서버로만 시험했고 실제 서버와 기기에서는 아직 확인하지 않았습니다.
 - 화면 보고 조작은 ChatGPT가 화면 사진을 보고 한 단계씩 조작하는 방식입니다. 통화할 AI를 고를 때 기본값인 Skydive 대신 선택할 수 있습니다. ChatGPT 구독 사용량을 쓰므로 로그인할 때 한 번 허용해야 합니다. 화면이 그대로인데 같은 조작을 세 번째 하려고 하면 멈추고 어떻게 할지 묻습니다. iPad에서 실제 ChatGPT 계정으로 계산기 곱셈을 끝까지 시켜 확인했습니다. 다른 앱은 아직 시험하지 않았습니다.
 - 기기를 AgentDesk 서버에 직접 연결하는 기능과 앱에서 카드에 답하는 기능은 기본으로 꺼져 있습니다. 서버 쪽은 아직 만들고 있습니다. `--device-status-base-url`로 켜면, 브리지가 연결이 끊긴 기기 목록을 10분 동안 확인하지 못할 때 통화를 끝냅니다.
 
