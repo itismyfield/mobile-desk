@@ -71,6 +71,7 @@
 "callSignIn" = "Sign in";
 "callSignOut" = "Sign out";
 "callAccountFailed" = "Couldn’t update your ChatGPT sign-in. Try again.";
+"callAccountReadFailed" = "Couldn’t read your saved ChatGPT sign-in.";
 "callMacPauseFailed" = "Couldn’t confirm that Mac control stopped. Turn off the VPN in Settings.";
 "callVPNHelp" = "To control this device during a screen-sharing call, enroll it and turn on Mobile Desk VPN. This turns off any other VPN, which doesn’t come back on when the call ends.";
 "callA2DP" = "Car media (A2DP)";

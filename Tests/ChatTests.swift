@@ -111,20 +111,24 @@ final class ChatTests: XCTestCase {
         func pickAgent(id: String) {
             selectAgent.tap()
             let button = app.buttons["agent.\(id)"].firstMatch
-            if !button.waitForExistence(timeout: 2) || !button.isHittable {
+            func isUncovered() -> Bool {
+                button.exists && button.isHittable && button.frame.maxY < app.frame.height * 0.8
+            }
+            if !button.waitForExistence(timeout: 2) || !isUncovered() {
                 let list = app.tables.firstMatch.exists ? app.tables.firstMatch : app.collectionViews.firstMatch
-                for _ in 0..<4 where !(button.exists && button.isHittable) {
+                for _ in 0..<4 where !isUncovered() {
                     list.swipeUp()
                 }
-                for _ in 0..<4 where !(button.exists && button.isHittable) {
+                for _ in 0..<4 where !isUncovered() {
                     list.swipeDown()
                 }
             }
-            XCTAssertTrue(button.waitForExistence(timeout: 5), "agent.\(id) must exist in picker")
+            XCTAssertTrue(isUncovered(), "agent.\(id) must be reachable in picker")
             button.tap()
+            XCTAssertTrue(button.waitForNonExistence(timeout: 5), "choosing agent.\(id) must close the picker")
         }
 
-        let latestAlphaText = app.staticTexts["먼저 할 일을 골라 주시면 이어서 진행하겠습니다."]
+        let latestAlphaText = scrollView.staticTexts["먼저 할 일을 골라 주시면 이어서 진행하겠습니다."]
         XCTAssertTrue(
             waitUntilVisible(latestAlphaText, timeout: 2.0),
             "latest message must be visible within 2 seconds of opening Chat without scrolling"
@@ -132,16 +136,24 @@ final class ChatTests: XCTestCase {
 
         pickAgent(id: "beta")
 
-        let latestBetaText = app.staticTexts["어제 요청한 회의록 요약을 문서 폴더에 정리해 두었습니다."]
+        let latestBetaText = scrollView.staticTexts["어제 요청한 회의록 요약을 문서 폴더에 정리해 두었습니다."]
         XCTAssertTrue(
             waitUntilVisible(latestBetaText, timeout: 2.0),
             "switching agents must show the latest message without scrolling"
+        )
+        XCTAssertTrue(
+            app.buttons["scrollToBottom"].waitForNonExistence(timeout: 2),
+            "switching agents must open the conversation at its end"
         )
 
         pickAgent(id: "alpha")
         XCTAssertTrue(
             waitUntilVisible(latestAlphaText, timeout: 2.0),
             "switching back to a long conversation must show the latest message without scrolling"
+        )
+        XCTAssertTrue(
+            app.buttons["scrollToBottom"].waitForNonExistence(timeout: 2),
+            "switching agents must open the conversation at its end"
         )
 
         XCUIDevice.shared.press(.home)

@@ -1143,6 +1143,40 @@ struct ScreenControlCheck {
         }
     }
 
+    static func changedScreenIsProgress() async throws {
+        func run(_ screens: [UInt8]) async throws -> [String] {
+            let recorder = Recorder(), base = recorder.hooks
+            let hooks = ScreenControlCallLoop.Hooks(capture: { _ in
+                recorder.add("frame")
+                let shown = recorder.entries.filter { $0 == "frame" }.count
+                return .init(format: .png, bytes: Data([screens[shown - 1]]), layout: fullScreen)
+            }, look: base.look, dispatch: base.dispatch, speak: base.speak, goal: base.goal, act: base.act,
+               hardStop: base.hardStop, teardown: base.teardown)
+            let model = ScriptedModel(Array(repeating: [.act(.key(.right))], count: screens.count - 1) + [[.answer("done")]])
+            try await ScreenControlCallLoop(model: model, instructions: "", hooks: hooks).receive(.final("go"))
+            return recorder.entries
+        }
+        for screens: [UInt8] in [[0, 0, 1, 2], [0, 1, 1, 2]] {
+            let entries = try await run(screens)
+            check(entries.last == "say done" && entries.filter { $0 == "frame" }.count == 4)
+        }
+    }
+
+    static func cancelledRequest() async throws {
+        let model = PausingModel(), recorder = Recorder()
+        let loop = ScreenControlCallLoop(model: model, instructions: "", hooks: recorder.hooks)
+        var paused = model.paused.stream.makeAsyncIterator()
+        let ended = Mutex(false)
+        let turn = Task {
+            defer { ended.withLock { $0 = true } }
+            try await loop.receive(.final("send yesterday's photo"))
+        }
+        await paused.next()
+        turn.cancel()
+        try await eventually { ended.withLock { $0 } }
+        check(recorder.entries.filter { $0 == "frame" }.count == 2 && !recorder.entries.contains { $0.hasPrefix("say") })
+    }
+
     static func stepLog() async throws {
         check(ScreenControlStepLog(step: 1, captureMs: 120, settled: true, knowsFrontApp: true, firstMs: 900, fullMs: 2100, dispatchMs: 1500, summary: "goal,tap,tap").line
             == "T1 cap=120ms still front=pid first=900ms full=2100ms disp=1500ms goal,tap,tap")
@@ -1254,6 +1288,8 @@ struct ScreenControlCheck {
         try await heldAnswers()
         try await appChangeDuringResponse()
         try await lastActions()
+        try await changedScreenIsProgress()
+        try await cancelledRequest()
         try await stepLog()
         let vault = Vault()
         let unauthorized = ScreenControlHTTPResponse(status: 401, data: Data())

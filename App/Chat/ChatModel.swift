@@ -183,9 +183,9 @@ final class ChatModel {
             selectedChannelID = readyChannelID
             conversation = conversations.open(agentID: readyAgentID, channelID: readyChannelID)
         case .missingAgent, .missingChannel, .none:
+            if selectedAgentID != nil || agentID != nil { conversation = conversations.blank() }
             selectedAgentID = agentID
             selectedChannelID = channelID
-            conversation = conversations.blank()
         }
     }
 
