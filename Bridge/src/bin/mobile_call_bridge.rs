@@ -143,7 +143,7 @@ struct Cli {
     #[arg(
         long,
         env = "MOBILE_CALL_BRIDGE_CALL_IDLE_TIMEOUT_SECS",
-        default_value_t = 300
+        default_value_t = BridgeConfig::default_call_idle_timeout_ms() / 1000
     )]
     call_idle_timeout_secs: u64,
 

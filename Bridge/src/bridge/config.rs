@@ -398,7 +398,7 @@ impl BridgeConfig {
     }
 
     pub fn default_call_idle_timeout_ms() -> u64 {
-        300_000
+        3_600_000
     }
 }
 

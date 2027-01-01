@@ -669,7 +669,7 @@ extension CallRuntime {
 
     func scheduleScreenShareReconnectIfNeeded() {
         guard screenDial == nil, !stopping,
-              case .reconnecting(let live, _) = state, live.request.route != .agentDesk,
+              case .reconnecting = state,
               connectionID == nil, !connecting else { return }
         let audioMode = activeAudioMode ?? savedAudioRouteMode
         let hadScreenShare = isScreenSharing

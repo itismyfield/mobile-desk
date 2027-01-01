@@ -639,6 +639,7 @@ extension CallRuntime {
         spokenInkText = nil
         taskAnnouncementPlaybackDidFinish(finished: false)
         activeBridgeCall?.endSpeaking()
+        if !isCallAudioPaused { activeBridgeCall?.unreadResults.removeAll() }
         #if os(iOS)
         inkSpeaker.stop()
         #endif

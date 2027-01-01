@@ -413,7 +413,7 @@ struct CallView: View {
                     )
                     .frame(maxWidth: 380)
                 }
-                if case .reconnecting = runtime.state, runtime.connectionID == nil,
+                if runtime.isReconnecting, runtime.isCallAudioPaused || runtime.connectionID == nil,
                    !runtime.connecting, !runtime.isAutoReconnectActive {
                     Button("retry") { connect(resume: true) }
                         .buttonStyle(TouchTargetButtonStyle(.bordered))

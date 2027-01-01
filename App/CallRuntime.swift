@@ -265,7 +265,8 @@ final class CallRuntime: SkydiveCommandHost {
     }
 
     var isPCAgentCallActive: Bool { activeBridgeCall?.session != nil }
-    var isReconnecting: Bool { reconnect.isReconnecting(sessionState: state) }
+    var isCallAudioPaused: Bool { activeBridgeCall?.audioPause != nil }
+    var isReconnecting: Bool { isCallAudioPaused || reconnect.isReconnecting(sessionState: state) }
     var isAutoReconnectActive: Bool { reconnect.isAutoReconnectActive }
     var endedAfterReconnectTimeout: Bool { reconnect.timedOut }
 
@@ -532,7 +533,7 @@ final class CallRuntime: SkydiveCommandHost {
             case .cancelled:
                 self.idleMonitor.endInkPlayback(connectionID: self.connectionID, finished: false)
                 self.taskAnnouncementPlaybackDidFinish(finished: false)
-                self.bridgeSpeechPlaybackDidFinish()
+                self.bridgeSpeechPlaybackDidFinish(finished: false)
             }
         }
         notifications.install(for: self, defaults: defaults)
@@ -842,8 +843,8 @@ final class CallRuntime: SkydiveCommandHost {
         computerVideoSize: (width: Int, height: Int)? = nil,
         canInteract: @MainActor () -> Bool = { true }
     ) async throws {
-        if resume, case .reconnecting(let live, _) = state, live.request.route == .agentDesk {
-            try await resumePCAgentCall(audioMode: audioMode, canInteract: canInteract)
+        if resume, isCallAudioPaused {
+            guard await resumeBridgeAudio() else { throw Failure.unavailable }
             return
         }
         if !resume && !hasSession && screenShareID == nil &&
@@ -1128,6 +1129,12 @@ final class CallRuntime: SkydiveCommandHost {
 
     func interrupted(connectionID: Int, routeLost: Bool) async {
         guard coordinator.connectionID == connectionID else { return }
+        if let active = activeBridgeCall, active.session != nil {
+            if routeLost, active.audioPause != nil { return }
+            pauseBridgeAudio(active)
+            if routeLost { await resumeBridgeAudio() }
+            return
+        }
         if routeLost { await coordinator.voiceRouteLost() }
         else { await coordinator.audioInterrupted() }
         publish()
@@ -1243,6 +1250,7 @@ final class CallRuntime: SkydiveCommandHost {
         #endif
         lastSyncedCallActive = nil
         publish()
+        if isCallAudioPaused { Task { await resumeBridgeAudio() } }
         if pendingScreenShare != nil && cellularControlPhase == .controlLinkReady {
             Task { @MainActor [weak self] in
                 await self?.resumePendingScreenShare()

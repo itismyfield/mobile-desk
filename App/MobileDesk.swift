@@ -561,9 +561,12 @@ struct MobileDesk: App {
             }
             .observeVPNStatusForProxy()
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
-                guard notification.beganAudioInterruption,
-                      let id = callRuntime.connectionID else { return }
-                Task { await callRuntime.interrupted(connectionID: id, routeLost: false) }
+                guard let id = callRuntime.connectionID else { return }
+                let began = notification.beganAudioInterruption
+                Task {
+                    if began { await callRuntime.interrupted(connectionID: id, routeLost: false) }
+                    else { await callRuntime.resumeBridgeAudio() }
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { notification in
                 guard notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,

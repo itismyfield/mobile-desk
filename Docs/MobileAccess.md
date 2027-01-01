@@ -11,7 +11,7 @@ Each device request carries a fresh ES256 P-256 `DPoP` proof for the method and 
 | Chat | `GET /latest-messages` returns the last message of every granted agent. `GET` or `POST /agents/{id}/messages`. Keep the same origin ID across retries of one submission. |
 | Catch-Up | `GET /catchup`, then `POST /catchup/{id}/selection` or `POST /catchup/{id}/opinion`. Check the feed's `partial_errors` even on success. |
 | Automations | `GET` or `POST /automations`, `POST /automations/{id}/pause` or `/resume`, and `DELETE /automations/{id}`. |
-| Calls | `POST /calls`, then under `/calls/{call_id}` submit `POST /turns`, stream `GET /events` (SSE), or interrupt with `POST /stop`. Delete the call to end it. |
+| Calls | `POST /calls`, then under `/calls/{call_id}` submit `POST /turns`, stream `GET /events` (SSE), or interrupt with `POST /stop`. Delete the call to end it. Work continues while no device is streaming events. Once idle, a call that nobody streams ends after one hour, or after `--call-idle-timeout-secs`. |
 
 The [shared fixture](../Bridge/tests/fixtures/mobile_v1_contract.json) covers agents, chat, Catch-Up and error responses. Message acceptance (202) does not confirm delivery. A 502 with `delivery_unknown` means the upstream may have accepted the message. Check the conversation before resending. Distinguish this from `send_failed` and `upstream_denied`. A 401 means device authorization failed. For 403 `owner_session_required`, renew the Mac session with `mobile-call-bridge owner-session login`.
 
