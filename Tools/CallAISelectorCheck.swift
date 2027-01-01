@@ -401,6 +401,10 @@ private actor MockBridgeServer {
         requests.map { ($0.method, $0.path) }
     }
 
+    var lastControlAddresses: [String]? {
+        requests.last(where: { $0.path == "/api/mobile/v1/calls" })?.body?["control_addresses"] as? [String]
+    }
+
     func lastRequestStringField(method: String, path: String, key: String) -> String? {
         requests.last(where: { $0.method == method && $0.path == path })?.body?[key] as? String
     }
@@ -731,12 +735,15 @@ enum CallAISelectorCheck {
         })
         let started = try await session.start(
             agentID: "alpha",
+            controlAddresses: ["100.64.0.2:49202"],
             model: "claude-sonnet-5-6",
             effort: "max"
         )
         try expect(started.callID == "call1234" && started.agentID == "alpha", "POST /calls returns call_id")
         let startEffort = await server.lastRequestStringField(method: "POST", path: "/api/mobile/v1/calls", key: "effort")
         try expect(startEffort == "max", "POST /calls passes custom effort verbatim")
+        let startAddresses = await server.lastControlAddresses
+        try expect(startAddresses == ["100.64.0.2:49202"], "POST /calls says where the calling device is controlled")
 
         let receipt = try await session.sendUtterance("29 말고 39로 바꿔줘", originID: "orig-1")
         try expect(receipt.steered && receipt.ackText == "39로 바꿀게요.", "POST /turns returns immediate ack_text")
@@ -2085,7 +2092,8 @@ enum CallAISelectorCheck {
         let instructions = offered?.instructions ?? ""
         try expect(instructions.contains("[[mobiledesk:remember:주제|내용]]") && instructions.contains("[[mobiledesk:recall:검색어]]"),
                    "a call with a Mac agent offers saving and looking up")
-        try expect(offered?.waits == ["remember": true, "remember_auto": false, "recall": true],
+        try expect(offered?.waits == ["remember": true, "remember_auto": false, "recall": true, "agents": true, "decisions": true,
+                                      "choose_option": true, "send_opinion": true, "send_message": true, "last_answer": true, "stop_agent": true],
                    "the Mac learns which results to wait for")
 
         try await act("a1", "remember", "선호|커피는 아메리카노")
@@ -2107,6 +2115,23 @@ enum CallAISelectorCheck {
             let failed = try await result(id)
             try expect(!failed.succeeded && failed.text == text, "\(id) is reported as failed: \(failed.text)")
         }
+
+        try await act("g0", "agents", "")
+        let unpaired = try await result("g0")
+        try expect(!unpaired.succeeded && unpaired.text == "Mac 연결이 필요합니다.", "without a Mac an agent action fails with the reason")
+        let agentActions = StandInAgentActions()
+        runtime.agentActions = agentActions
+        for (index, call) in StandInAgentActions.everyCall.enumerated() {
+            try await act("g1\(index)", call.name, call.value)
+            let ended = try await result("g1\(index)")
+            try expect(agentActions.ran.last == call.ran, "\(call.name) runs in a call with a Mac agent: \(agentActions.ran)")
+            try expect(ended.succeeded && ended.text == "done: \(call.ran)\nid 41", "the Mac agent gets the result: \(ended.text)")
+        }
+        agentActions.succeeds = false
+        try await act("g2", "send_message", "alpha|안녕")
+        let refused = try await result("g2")
+        try expect(!refused.succeeded && refused.text.hasPrefix("failed: send"), "a message that failed is reported as failed")
+        try expect(runtime.setupNotice == nil, "the call tells it, not a notice")
 
         try await act("c1", "remember_auto", "앱|지도를 자주 씀")
         try await wait { saved.withLock { $0.count } == 2 }
@@ -2141,8 +2166,17 @@ enum CallAISelectorCheck {
 
         try await act("e1", "remember", "마지막|통화가 끝나도 저장")
         try await wait { saved.withLock { $0.count } == 3 }
+        let sendGate = AsyncStream<Void>.makeStream()
+        agentActions.gate = sendGate.stream
+        let begun = agentActions.ran.count
+        try await act("e2", "send_message", "alpha|늦은 말")
+        try await wait { agentActions.ran.count == begun + 1 }
         await runtime.stop()
         try expect(saved.withLock { $0.last } == "user_stated 마지막|통화가 끝나도 저장", "a save that began is finished")
+        sendGate.continuation.finish()
+        try await wait { runtime.setupNotice == "failed: send 늦은 말 to alpha" }
+        let told = await server.actionResults()
+        try expect(!told.contains { $0.id == "e2" }, "a call that is over gets no result")
     }
 
     private static func verifyAnOlderBridgeIsNotOfferedActions() async throws {

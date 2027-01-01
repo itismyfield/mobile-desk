@@ -797,23 +797,22 @@ struct DiagnosticIssueView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.dangerText)
                     .accessibilityHidden(true)
                 Text(verbatim: code.rawValue)
                     .font(.caption.monospaced().weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.dangerText)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.red.opacity(0.12), in: Capsule())
+                    .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityIdentifier(identifierPrefix + "diagnosticErrorCode")
                 Spacer(minLength: 0)
             }
             if let summaryText, !summaryText.isEmpty {
                 Text(verbatim: summaryText)
                     .font(.footnote)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.dangerText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -821,7 +820,7 @@ struct DiagnosticIssueView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(verbatim: "\(index + 1).")
                             .font(.footnote.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                         Text(verbatim: step)
                             .font(.footnote)
                             .foregroundStyle(.primary)
@@ -844,7 +843,7 @@ struct DiagnosticIssueView: View {
                 .font(.footnote.weight(.medium))
                 .padding(.leading, -2)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(TintedButtonStyle())
             .controlSize(.small)
             .background {
                 Color.clear

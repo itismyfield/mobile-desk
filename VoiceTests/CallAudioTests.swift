@@ -82,7 +82,7 @@ private struct Peer: SkydivePeerConnection {
 
 private actor MacAgent: BridgeCallSessionProtocol {
     private let stream = AsyncStream<BridgeCallEvent>.makeStream()
-    func start(agentID: String, deviceUDID: String?, callInstructionPacket: String?, model: String?,
+    func start(agentID: String, controlAddresses: [String], callInstructionPacket: String?, model: String?,
                effort: String?) async throws -> BridgeCallStartResult {
         .init(callID: "call", agentID: agentID, status: "live")
     }

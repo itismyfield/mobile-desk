@@ -118,16 +118,15 @@ extension ChatModel {
     }
 
     func followCards(settle: Duration = .milliseconds(300), busy: Duration = .seconds(10), idle: Duration = .seconds(30)) async {
-        let pause = cardWatch.hurried ? busy : idle
-        guard let key = currentConversationKey, (try? await Task.sleep(for: settle)) != nil else { return }
-        repeat {
-            let last = rows(showsCards: true).last?.id
-            await inbox.refresh(back: ChatTurn.list(messages).first?.start)
-            guard !Task.isCancelled, currentConversationKey == key else { return }
-            let opened = cardsFollowed != key
-            cardsFollowed = key
-            if let row = rows(showsCards: true).last, case .card = row, row.id != last { showLatest(quietly: opened) }
-        } while (try? await Task.sleep(for: pause)) != nil
+        guard currentConversationKey != nil else { return }
+        await conversations.followCards(for: self, settle: settle, pause: cardWatch.hurried ? busy : idle)
+    }
+
+    func cardsChecked(in key: String?, after last: String?) {
+        guard let key, currentConversationKey == key else { return }
+        let opened = cardsFollowed != key
+        cardsFollowed = key
+        if let row = rows(showsCards: true).last, case .card = row, row.id != last { showLatest(quietly: opened) }
     }
 
     private func showLatest(quietly: Bool) {
@@ -135,6 +134,37 @@ extension ChatModel {
             scroll.request(to: ChatScroll.bottomID, anchor: .bottom, animated: !quietly)
         } else if !quietly {
             scroll.hasUnreadBelow = true
+        }
+    }
+}
+
+extension Conversations {
+    func followCards(for screen: ChatModel, settle: Duration, pause: Duration) async {
+        let id = UUID(), place = ObjectIdentifier(screen)
+        cardFollowers[place] = CardFollower(id: id, screen: screen, pause: pause)
+        checkCards(after: settle)
+        while (try? await Task.sleep(for: .seconds(3600))) != nil {}
+        guard cardFollowers[place]?.id == id else { return }
+        cardFollowers[place] = nil
+        if cardFollowers.isEmpty { cardChecks?.cancel() }
+    }
+
+    private func checkCards(after settle: Duration) {
+        cardChecks?.cancel()
+        cardChecks = Task {
+            try? await Task.sleep(for: settle)
+            while !Task.isCancelled, let pause = cardFollowers.values.map(\.pause).min() {
+                let shown = cardFollowers.values.map { follower in
+                    (screen: follower.screen, key: follower.screen.currentConversationKey,
+                     last: follower.screen.rows(showsCards: true).last?.id)
+                }
+                await inbox.refresh(back: shown.compactMap { ChatTurn.list($0.screen.messages).first?.start }.min())
+                guard !Task.isCancelled else { return }
+                for (screen, key, last) in shown {
+                    screen.cardsChecked(in: key, after: last)
+                }
+                try? await Task.sleep(for: pause)
+            }
         }
     }
 }

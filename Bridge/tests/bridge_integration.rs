@@ -10,14 +10,16 @@ use mobile_call_bridge::bridge::runner::{
 };
 use mobile_call_bridge::bridge::server::{BridgeApp, Clock};
 use mobile_call_bridge::bridge::state::{StateStore, load_or_create_owner_token};
+use mobile_call_bridge::control::call_device::CallDevice;
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::time::Duration;
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -99,7 +101,7 @@ fn create_mock_runner(dir: &Path, marker_dir: &Path) -> std::path::PathBuf {
         &script,
         &format!(
             r#"#!/usr/bin/env python3
-import json, os, queue, subprocess, sys, threading, time
+import json, os, queue, re, subprocess, sys, threading, time
 
 args = sys.argv[1:]
 def flag_val(name):
@@ -207,6 +209,15 @@ while True:
         if text.startswith("handoff_slow:"):
             time.sleep(60)
         write_answer(msg, spoken)
+    elif text.endswith("look at the screen"):
+        write_replay(msg)
+        with open(prompt_file) as f:
+            shown = re.search("`control-ctl display ([^`]+)`", f.read())
+        target = shown.group(1) if shown else "guessed"
+        with open(os.path.join(marker_dir, "control_setup.json")) as f:
+            setup = json.load(f)
+        done = subprocess.run([setup["control_ctl"], "display", target], env={{**setup["env"], **os.environ}}, capture_output=True, text=True)
+        write_line(type="result", subtype="success", is_error=False, user_message_uuids=[msg["uuid"]], result=done.stdout + done.stderr)
     elif "<action_result_data" in text:
         write_replay(msg)
         states = [json.loads(line) for line in text.split("\n") if line.startswith("{{")]
@@ -990,13 +1001,16 @@ async fn system_prompt_and_markdown_stripping_match_spec() {
         &h.app.config,
         &h.app.catalog,
         "alpha",
-        Some("TEST-UDID"),
+        &CallDevice {
+            addresses: Vec::new(),
+            only: true,
+        },
         Some("Speak concisely in Korean."),
         None,
     );
     assert!(prompt.contains("You are Alpha assistant."));
     assert!(prompt.contains("Speak concisely in Korean."));
-    assert!(prompt.contains("control-ctl batch TEST-UDID"));
+    assert!(prompt.contains("control-ctl batch <udid>"));
     assert!(prompt.contains("tap_text"));
     assert!(prompt.contains("same_screen"));
     assert!(prompt.contains("wait_for_text"));
@@ -1007,7 +1021,7 @@ async fn system_prompt_and_markdown_stripping_match_spec() {
     assert!(prompt.contains("changes_since"));
     assert!(prompt.contains("`--full`"));
     assert!(prompt.contains("`--id <new unique value>`"));
-    assert!(prompt.contains("Inspect the whole screen: `control-ctl elements TEST-UDID`"));
+    assert!(prompt.contains("Inspect the whole screen: `control-ctl elements <udid>`"));
     assert!(prompt.contains("call memory"));
     assert!(prompt.contains("NEVER pass `--terminate-existing` during an active call"));
     assert!(prompt.contains("[[mobiledesk:handoff:<"));
@@ -3527,6 +3541,7 @@ async fn start_mock_adk_server() -> (String, Arc<MockAdkLog>, tokio::task::JoinH
                                         "channel_id": "ch-alpha",
                                         "model": "claude-sonnet-5-6",
                                         "created_at": "2026-12-31T04:12:00Z",
+                                        "origin": "decision",
                                         "user_message": "[사용자 결정 ref=dec-alpha-1] 1번 내부 테스트로 진행해",
                                         "assistant_message": "내부 테스트 채널로 배포 준비를 마쳤습니다."
                                     },
@@ -8168,6 +8183,230 @@ async fn work_outlives_the_call_and_its_answer_is_in_the_chat() {
         .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(chat["messages"][1]["text"], "조사를 끝냈습니다.");
+}
+
+struct FakePhone {
+    addr: String,
+    attached: Arc<AtomicUsize>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl FakePhone {
+    async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let attached = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&attached);
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0u8; 256];
+                let _ = stream.read(&mut request).await;
+                let _ = stream
+                    .write_all(b"{\"error\":\"inner_unavailable\"}\n")
+                    .await;
+            }
+        });
+        Self {
+            addr,
+            attached,
+            server,
+        }
+    }
+
+    fn touched(&self) -> bool {
+        self.attached.swap(0, Ordering::SeqCst) > 0
+    }
+}
+
+impl Drop for FakePhone {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl TestHarness {
+    fn set_up_control(&self, env: Value) {
+        let setup = json!({ "control_ctl": env!("CARGO_BIN_EXE_control-ctl"), "env": env });
+        fs::write(
+            self.marker_dir.join("control_setup.json"),
+            setup.to_string(),
+        )
+        .unwrap();
+    }
+
+    async fn look_at_the_screen(
+        &self,
+        signer: &DeviceSigner,
+        grant: &str,
+        addresses: &[&str],
+    ) -> String {
+        let mut body = json!({ "agent_id": "alpha" });
+        if !addresses.is_empty() {
+            body["control_addresses"] = json!(addresses);
+        }
+        let (status, _, started) = self
+            .device_req(
+                signer,
+                Method::POST,
+                "/api/mobile/v1/calls",
+                Some(grant),
+                Some(body),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{started}");
+        let call = started["call_id"].as_str().unwrap();
+        let (status, _, _) = self
+            .device_req(
+                signer,
+                Method::POST,
+                &format!("/api/mobile/v1/calls/{call}/turns"),
+                Some(grant),
+                Some(json!({ "origin_id": "look", "text": "look at the screen" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let now = self.now.load(Ordering::SeqCst);
+        let events = collect_sse_until_pred(self.device(), signer, now, call, grant, |event, _| {
+            event == "answer"
+        })
+        .await;
+        let (_, answer) = events.iter().find(|(event, _)| event == "answer").unwrap();
+        answer["text"].as_str().unwrap().to_owned()
+    }
+}
+
+fn phone_setup(phone: &FakePhone) -> Value {
+    json!({
+        "CONTROL_CTL_PROXY_ADDR": phone.addr,
+        "CONTROL_CTL_PROXY_TOKEN": "phone-token",
+    })
+}
+
+#[tokio::test]
+async fn two_paired_devices_are_each_controlled_only_by_their_own_call() {
+    let h = TestHarness::new(2500);
+    let (phone, tablet) = (FakePhone::start().await, FakePhone::start().await);
+    let (phone_key, tablet_key) = (DeviceSigner::generate(), DeviceSigner::generate());
+    let phone_grant = h.pair_and_grant(&phone_key, &["alpha"]).await;
+    let tablet_grant = h.pair_and_grant(&tablet_key, &["alpha"]).await;
+
+    h.set_up_control(json!({ "CONTROL_CTL_PROXY_TOKEN": "token" }));
+    let answer = h
+        .look_at_the_screen(&tablet_key, &tablet_grant, &[&tablet.addr])
+        .await;
+    assert!(tablet.touched(), "{answer}");
+    assert!(!phone.touched(), "{answer}");
+    let answer = h
+        .look_at_the_screen(&phone_key, &phone_grant, &[&phone.addr])
+        .await;
+    assert!(phone.touched(), "{answer}");
+    assert!(!tablet.touched(), "{answer}");
+
+    h.set_up_control(phone_setup(&phone));
+    let answer = h
+        .look_at_the_screen(&phone_key, &phone_grant, &[&phone.addr])
+        .await;
+    assert!(phone.touched(), "{answer}");
+    assert!(!tablet.touched(), "{answer}");
+    let answer = h
+        .look_at_the_screen(&tablet_key, &tablet_grant, &[&tablet.addr])
+        .await;
+    assert!(!phone.touched(), "{answer}");
+    assert!(!tablet.touched(), "{answer}");
+    let failure: Value = serde_json::from_str(&answer).unwrap();
+    let error = failure["error"].as_str().unwrap();
+    assert!(error.contains(&tablet.addr), "{answer}");
+    assert!(error.contains("no proxy token"), "{answer}");
+}
+
+#[tokio::test]
+async fn a_call_that_does_not_say_its_device_touches_none_of_two() {
+    let h = TestHarness::new(2500);
+    let phone = FakePhone::start().await;
+    h.set_up_control(phone_setup(&phone));
+    let (phone_key, tablet_key) = (DeviceSigner::generate(), DeviceSigner::generate());
+    h.pair_and_grant(&phone_key, &["alpha"]).await;
+    let tablet = h.pair_and_grant(&tablet_key, &["alpha"]).await;
+
+    let answer = h.look_at_the_screen(&tablet_key, &tablet, &[]).await;
+    assert!(!phone.touched(), "the other device was touched: {answer}");
+    assert!(answer.contains("call_device_unknown"), "{answer}");
+}
+
+#[tokio::test]
+async fn the_only_paired_device_is_controlled_as_before() {
+    let h = TestHarness::new(2500);
+    let phone = FakePhone::start().await;
+    h.set_up_control(phone_setup(&phone));
+    let key = DeviceSigner::generate();
+    let grant = h.pair_and_grant(&key, &["alpha"]).await;
+    for addresses in [&[][..], &[phone.addr.as_str()], &["100.64.0.2:49202"]] {
+        let answer = h.look_at_the_screen(&key, &grant, addresses).await;
+        assert!(phone.touched(), "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_restarted_call_partner_still_controls_only_the_calling_device() {
+    let h = TestHarness::new(2500);
+    let phone = FakePhone::start().await;
+    h.set_up_control(phone_setup(&phone));
+    let session = mobile_call_bridge::bridge::runner::CallSession::start(
+        Uuid::new_v4(),
+        "alpha".to_owned(),
+        mobile_call_bridge::bridge::runner::CallStartOptions::default(),
+        Arc::clone(&h.app.config),
+        Arc::clone(&h.app.catalog),
+    )
+    .await
+    .unwrap();
+    let (_, mut events, _, _guard) = session.subscribe(None).await;
+    for (origin, text) in [
+        ("first", "exit_while_idle:"),
+        ("second", "look at the screen"),
+    ] {
+        session
+            .submit_turn(origin.to_owned(), text.to_owned())
+            .await
+            .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.event == "answer" {
+                    break event.data["text"].as_str().unwrap().to_owned();
+                }
+            }
+        })
+        .await
+        .unwrap();
+        if origin == "second" {
+            assert!(answer.contains("call_device_unknown"), "{answer}");
+        }
+    }
+    assert!(!phone.touched());
+}
+
+#[tokio::test]
+async fn the_prompt_says_which_device_the_control_commands_reach() {
+    let h = TestHarness::new(2500);
+    let prompt = |addresses: &[&str], only| {
+        let addresses = addresses.iter().map(|addr| addr.parse().unwrap()).collect();
+        let device = CallDevice { addresses, only };
+        assemble_system_prompt(&h.app.config, &h.app.catalog, "alpha", &device, None, None)
+    };
+    let rule = "Never control another device instead";
+    let alone = prompt(&[], true);
+    assert_eq!(alone, prompt(&["100.64.0.2:49202"], true));
+    assert!(alone.contains("control-ctl display <udid>") && !alone.contains(rule));
+    let known = prompt(&["100.64.0.2:49202"], false);
+    assert!(known.contains("control-ctl display call-device") && known.contains(rule));
+    assert!(!known.contains("100.64.0.2"));
+    let unknown = prompt(&[], false);
+    assert!(!unknown.contains("control-ctl") && unknown.contains(rule));
+    assert!(unknown.contains("The device on this call cannot be controlled"));
+    assert!(unknown.contains("[[mobiledesk:goal:"));
 }
 
 struct ActionCall {

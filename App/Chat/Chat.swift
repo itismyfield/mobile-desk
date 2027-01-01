@@ -35,15 +35,12 @@ struct Chat: View {
     let catchUpStore: CatchUpStore
 
     init(
-        client: BridgeClient = .shared,
-        catchUpStore: CatchUpStore = CatchUpStore(),
-        navigationRouter: ChatNavigationRouter = ChatNavigationRouter()
+        conversations: Conversations,
+        catchUpStore: CatchUpStore,
+        navigationRouter: ChatNavigationRouter
     ) {
         self.catchUpStore = catchUpStore
-        let inbox = CardInbox { await CrateDeviceSession.configured?.send($0) ?? .unsent }
-        _model = State(initialValue: ChatModel(
-            client: client, navigationRouter: navigationRouter, isDemo: Self.isDemo, inbox: inbox
-        ))
+        _model = State(initialValue: ChatModel(conversations: conversations, navigationRouter: navigationRouter))
     }
 
     private var crate: CrateDeviceSession? { Self.isDemo ? nil : CrateDeviceSession.configured }
@@ -54,7 +51,7 @@ struct Chat: View {
         phase == .active && crate?.cards == true && model.connected ? model.cardWatch : nil
     }
 
-    private static var isDemo: Bool {
+    static var isDemo: Bool {
         #if DEBUG
         ChatDemoMode.isEnabled
         #else
@@ -126,11 +123,11 @@ struct Chat: View {
                 }
                 .task {
                     if Self.isDemo { return }
+                    let grant = model.grantVersion
                     do {
                         try await model.client.refreshLatestMessages()
                     } catch BridgeError.unauthorized {
-                        await model.clearLocalState(clearStore: true)
-                        model.notice = "deviceDenied"
+                        await model.conversations.deny(since: grant)
                         showingAgentPicker = false
                     } catch {}
                 }
@@ -201,7 +198,7 @@ struct Chat: View {
                     return
                 }
                 #endif
-                model.navigationRouter.appendToDraft = model.appendToDraft
+                model.navigationRouter.appendToDraft = model.conversations.appendToDraft
                 await model.load()
             }
             .task(id: cardWatch) {
@@ -212,8 +209,7 @@ struct Chat: View {
                 guard !connected else { return }
                 Task { await model.closeIfAccessLost() }
             }
-            .onChange(of: model.hasMissingSelection) { _, missing in
-                guard missing else { return }
+            .onChange(of: model.hasMissingSelection) {
                 Task { await model.closeIfAccessLost() }
             }
             .onChange(of: crate?.notice) { _, next in
@@ -281,7 +277,7 @@ struct Chat: View {
 
     private func attach<Item: Sendable>(
         _ items: [Item],
-        to target: ChatModel.ConversationTarget?,
+        to target: Conversation?,
         read: (Item) async -> BridgeAttachmentPayload?
     ) async {
         guard let target else { return }

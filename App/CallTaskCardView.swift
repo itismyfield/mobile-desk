@@ -7,12 +7,12 @@ struct CallTaskCardView: View {
 
     private var accentColor: Color {
         switch card.state {
-        case .inProgress: .accentColor
-        case .needsAnswer: .orange
-        case .done: .green
-        case .failed: .red
-        case .stopped: .secondary
-        case .unknown: .orange
+        case .inProgress: .accentText
+        case .needsAnswer: .warningText
+        case .done: .successText
+        case .failed: .dangerText
+        case .stopped: .secondaryText
+        case .unknown: .warningText
         }
     }
 
@@ -39,7 +39,7 @@ struct CallTaskCardView: View {
             if let reason = card.reason, !reason.isEmpty {
                 Text(verbatim: reason)
                     .font(.footnote)
-                    .foregroundStyle(card.state == .failed ? .red : .secondary)
+                    .foregroundStyle(card.state == .failed ? .dangerText : .secondaryText)
                     .lineSpacing(3)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
                     .fixedSize(horizontal: false, vertical: true)

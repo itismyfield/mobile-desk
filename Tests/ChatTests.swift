@@ -153,4 +153,46 @@ final class ChatTests: XCTestCase {
             "returning to the app must keep the latest message visible without scrolling"
         )
     }
+
+    @MainActor
+    func testTurnsNotWrittenByTheUserFoldIntoOneLine() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR", "-chat-demo", "-chat-demo-origins"]
+        app.launch()
+        XCTAssertTrue(app.buttons["selectAgent"].waitForExistence(timeout: 8))
+
+        func text(_ part: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+        }
+        func line(_ label: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+        }
+
+        XCTAssertTrue(text("배포가 끝나면 알려 줘.").waitForExistence(timeout: 5), "a turn without an origin stays a bubble")
+
+        for (label, hidden, answer) in [
+            ("결정 답", "배포 시각", "오늘 저녁에 배포하겠습니다."),
+            ("다른 에이전트", "고칠 곳은 두 곳입니다.", "두 곳을 고치겠습니다."),
+            ("자동 작업,", "저장 공간을 확인해 줘.", "저장 공간은 넉넉합니다."),
+            ("자동 작업 · 아침 점검", "밤사이 쌓인 로그를", "실패한 작업은 없습니다.")
+        ] {
+            let row = line(label)
+            for _ in 0..<6 where !(row.exists && row.isHittable) {
+                app.scrollViews.firstMatch.swipeDown(velocity: .slow)
+            }
+            XCTAssertTrue(row.isHittable, label)
+            XCTAssertEqual(row.value as? String, "접힘", label)
+            XCTAssertTrue(text(answer).exists, answer)
+            XCTAssertFalse(text(hidden).exists, hidden)
+            let top = row.frame.minY
+            row.tap()
+            XCTAssertTrue(text(hidden).waitForExistence(timeout: 3), hidden)
+            XCTAssertEqual(row.value as? String, "펼쳐짐", label)
+            XCTAssertEqual(row.frame.minY, top, accuracy: 8, "the tapped line stays in place: \(label)")
+            XCTAssertEqual(text("overnight-report.txt").exists, label.contains("아침 점검"), label)
+            row.tap()
+            XCTAssertTrue(text(hidden).waitForNonExistence(timeout: 3), hidden)
+            XCTAssertEqual(row.value as? String, "접힘", label)
+        }
+    }
 }

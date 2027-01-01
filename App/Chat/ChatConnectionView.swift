@@ -25,13 +25,13 @@ struct ChatConnectionView: View {
 
                     Text("bridgePairToChat")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                    TextField("bridgeAddressPlaceholder", text: $model.bridgeAddress)
+                    WrappingTextField(label: "bridgeAddress", placeholder: "bridgeAddressPlaceholder", text: $model.bridgeAddress, focused: $editingAddress)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                        .focused($editingAddress)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
                         .frame(minHeight: 44)
@@ -45,7 +45,7 @@ struct ChatConnectionView: View {
 
                     Text("bridgeConnectionFooter")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("bridgeConnectionFooter")
 
@@ -55,7 +55,7 @@ struct ChatConnectionView: View {
                             .accessibilityIdentifier("pairingCode")
                         Text(pairing.approved ? "approvedPairing" : "bridgePairingHint")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                         HStack(spacing: 12) {
                             Button(pairing.approved ? "finishPairing" : "checkApproval") {
                                 if pairing.approved {
@@ -65,6 +65,7 @@ struct ChatConnectionView: View {
                                 }
                             }
                             .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
+                            .tint(.accentFill)
                             .frame(minHeight: 44)
                             .disabled(model.busy)
                             .accessibilityIdentifier("pairingAction")
@@ -84,6 +85,7 @@ struct ChatConnectionView: View {
                             model.beginPairing()
                         }
                         .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
+                        .tint(.accentFill)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .disabled(model.busy || model.bridgeAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("beginPairing")
@@ -92,7 +94,7 @@ struct ChatConnectionView: View {
                     if let notice = model.notice {
                         Text(notice)
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondaryText)
                             .accessibilityIdentifier("status")
                     }
                 }
@@ -139,7 +141,7 @@ struct ChatConnectionView: View {
 
             Text("finishOnPauseHelp")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondaryText)
         }
         .padding(16)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))

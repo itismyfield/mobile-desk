@@ -307,7 +307,7 @@ struct BridgeSSEParser: Sendable {
 protocol BridgeCallSessionProtocol: Sendable {
     func start(
         agentID: String,
-        deviceUDID: String?,
+        controlAddresses: [String],
         callInstructionPacket: String?,
         model: String?,
         effort: String?
@@ -406,7 +406,7 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
 
     func start(
         agentID: String,
-        deviceUDID: String? = nil,
+        controlAddresses: [String] = [],
         callInstructionPacket: String? = nil,
         model: String? = nil,
         effort: String? = nil
@@ -419,8 +419,8 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
         if let channelID = await client.store.state.snapshot.chosenChannelID(agentID: trimmedAgent) {
             payload["channel_id"] = channelID
         }
-        if let deviceUDID, !deviceUDID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            payload["device_udid"] = deviceUDID
+        if !controlAddresses.isEmpty {
+            payload["control_addresses"] = controlAddresses
         }
         if let callInstructionPacket, !callInstructionPacket.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             payload["call_instruction_packet"] = callInstructionPacket
@@ -432,10 +432,10 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
             payload["effort"] = effort
         }
 
-        if let instructions = CallAction.instructions(for: .agentDesk) {
+        if let instructions = CallAction.instructions(for: .agentDesk, agents: true) {
             payload["actions"] = [
                 "instructions": instructions,
-                "waits": Dictionary(uniqueKeysWithValues: CallAction.all.map { ($0.name, $0.waits) })
+                "waits": Dictionary(uniqueKeysWithValues: CallAction.offered(agents: true).map { ($0.name, $0.waits) })
             ] as [String: Any]
         }
         var (data, status) = try await postCall(payload)

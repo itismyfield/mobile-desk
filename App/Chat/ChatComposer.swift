@@ -30,7 +30,7 @@ struct ChatComposer: View {
                         }
                         .font(.caption.weight(.semibold))
                         .buttonStyle(TouchTargetButtonStyle(.automatic))
-                        .frame(minWidth: 44, minHeight: 36)
+                        .frame(minWidth: 44, minHeight: 44)
                         .accessibilityIdentifier("stop")
                     }
                     .padding(.horizontal, 12)
@@ -40,7 +40,7 @@ struct ChatComposer: View {
                 if let warning = voice.warning {
                     Text(warning)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondaryText)
                         .padding(.horizontal, 12)
                         .padding(.top, 4)
                 }
@@ -76,8 +76,8 @@ struct ChatComposer: View {
             .frame(maxWidth: .infinity)
         }
         .background(.bar)
-        .onChange(of: model.draft) { _, newValue in
-            model.scheduleDraftPersist(newValue)
+        .onChange(of: model.draft) {
+            model.scheduleDraftPersist()
         }
     }
 
@@ -119,7 +119,7 @@ struct ChatComposer: View {
     }
 
     private var textField: some View {
-        TextField("draft", text: $model.draft, axis: .vertical)
+        TextField("draft", text: $model.draft, prompt: Text("draft").foregroundStyle(.secondaryText), axis: .vertical)
             .lineLimit(1...maxLines)
             .focused($editing)
             .disabled(voice.listening || model.isSendingCurrentConversation || model.hasMissingSelection)
@@ -148,7 +148,7 @@ struct ChatComposer: View {
                 .frame(width: 44, height: 44)
                 .background(
                     Circle()
-                        .fill(voice.listening ? Color.red : Color(uiColor: .tertiarySystemFill))
+                        .fill(voice.listening ? Color.dangerFill : Color(uiColor: .tertiarySystemFill))
                 )
                 .clipShape(Circle())
         }
@@ -170,13 +170,13 @@ struct ChatComposer: View {
                 } else {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(canSend ? Color.white : Color.secondary)
+                        .foregroundStyle(canSend ? Color.white : Color.secondaryText)
                 }
             }
             .frame(width: 44, height: 44)
             .background(
                 Circle()
-                    .fill((canSend || model.isSendingCurrentConversation) ? Color.accentColor : Color(uiColor: .tertiarySystemFill))
+                    .fill((canSend || model.isSendingCurrentConversation) ? Color.accentFill : Color(uiColor: .tertiarySystemFill))
             )
             .clipShape(Circle())
         }
@@ -215,7 +215,7 @@ struct ChatComposer: View {
                                         .lineLimit(1)
                                     Text(verbatim: AttachmentFormatting.byteCount(item.sizeBytes))
                                         .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.secondaryText)
                                 }
                             }
                             .padding(.horizontal, 10)

@@ -488,6 +488,10 @@ struct TunnelStatus: Codable, Sendable, Equatable {
     let footprint: UInt64
     let peakFootprint: UInt64
 
+    var controlAddresses: [String] {
+        tailscaleIPs.map { $0.contains(":") ? "[\($0)]:49202" : "\($0):49202" }
+    }
+
     init(
         state: String,
         selfName: String = "",

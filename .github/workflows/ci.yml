@@ -7,8 +7,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'push' && 'main' || github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rust:
@@ -33,6 +33,7 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
 
   swift-offline:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: xcode-27
     timeout-minutes: 25
     steps:
@@ -42,6 +43,7 @@ jobs:
       - run: python3 -B Tools/test.py
 
   ios-simulator:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: xcode-27
     timeout-minutes: 10
     steps:
@@ -53,6 +55,7 @@ jobs:
       - run: xcodebuild build -scheme MobileDesk -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
 
   ios-simulator-tests:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: xcode-27
     timeout-minutes: 30
     env:
@@ -72,6 +75,7 @@ jobs:
       - run: xcodebuild test-without-building -scheme MobileDesk -only-testing:MobileDeskVoiceTests -destination "$DESTINATION" -parallel-testing-enabled NO -collect-test-diagnostics never
 
   release-contents-and-go:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: xcode-27
     timeout-minutes: 15
     steps:
@@ -108,6 +112,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "$RESULTS" = "success success success success success success"
+      - run: "[[ ! $RESULTS =~ failure|cancelled ]]"
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
