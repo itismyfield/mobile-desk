@@ -6,6 +6,7 @@ struct MessageRow: View {
     let agent: BridgeAgent?
     let locale: Locale
     let isSpeaking: Bool
+    @Binding var expanded: Bool
     let onReadAloud: () -> Void
     let onPreviewImage: (String, Data) -> Void
 
@@ -26,10 +27,65 @@ struct MessageRow: View {
     }
 
     var body: some View {
-        if isUser {
+        if isUser, let origin = message.origin {
+            foldedRow(origin)
+        } else if isUser {
             userBubbleRow
         } else {
             assistantProseRow
+        }
+    }
+
+    private func foldedRow(_ origin: BridgeMessageOrigin) -> some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                if !message.attachments.isEmpty {
+                    MessageAttachmentsView(
+                        attachments: message.attachments,
+                        isUserBubble: false,
+                        onPreviewImage: onPreviewImage
+                    )
+                }
+                if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(verbatim: message.text)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .contextMenu {
+                            copyAndShareMenuItems
+                        }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            AdaptiveAccessibilityStack(horizontalAlignment: .firstTextBaseline, horizontalSpacing: 8, verticalSpacing: 4) {
+                originLabel(origin)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                if let badge = channelBadgeText, (agent?.channels.count ?? 0) > 1 {
+                    Text(verbatim: badge)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                if let formattedTime {
+                    Text(verbatim: formattedTime)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+        }
+        .disclosureGroupStyle(CardDisclosureStyle())
+        .frame(maxWidth: 660, alignment: .leading)
+    }
+
+    private func originLabel(_ origin: BridgeMessageOrigin) -> Text {
+        switch origin {
+        case .routine(let name?): Text("chatOriginRoutineNamed \(name)")
+        case .routine(nil): Text("chatOriginRoutine")
+        case .agent: Text("chatOriginAgent")
+        case .decision: Text("chatOriginDecision")
         }
     }
 

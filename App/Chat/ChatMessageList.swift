@@ -8,6 +8,7 @@ struct ChatMessageList: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var openMessages: Set<String> = []
 
     let model: ChatModel
     let voice: Voice
@@ -61,6 +62,8 @@ struct ChatMessageList: View {
                     updateNearBottomFromGeometry()
                 }
                 .defaultScrollAnchor(.bottom)
+                .defaultScrollAnchor(openMessages.isEmpty ? .bottom : .top, for: .sizeChanges)
+                .onChange(of: model.currentConversationKey) { openMessages = [] }
                 .scrollDismissesKeyboard(.interactively)
                 .onAppear {
                     performPendingScroll(using: proxy)
@@ -159,6 +162,12 @@ struct ChatMessageList: View {
                 agent: model.selectedAgent,
                 locale: locale,
                 isSpeaking: voice.playing,
+                expanded: Binding(
+                    get: { openMessages.contains(message.id) },
+                    set: { open in
+                        if open { openMessages.insert(message.id) } else { openMessages.remove(message.id) }
+                    }
+                ),
                 onReadAloud: {
                     if voice.playing {
                         voice.stop()

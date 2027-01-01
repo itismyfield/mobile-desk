@@ -217,6 +217,10 @@
           "created_at": "2026-12-31T04:12:00Z",
           "id": "turn-102:user",
           "model": null,
+          "origin": {
+            "kind": "decision",
+            "name": null
+          },
           "role": "user",
           "text": "[사용자 결정 ref=dec-alpha-1] 1번 내부 테스트로 진행해",
           "turn_id": "turn-102"

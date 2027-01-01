@@ -14,6 +14,38 @@ enum BridgeTimestamp {
     }
 }
 
+enum BridgeMessageOrigin: Codable, Sendable, Equatable {
+    case routine(name: String?)
+    case agent
+    case decision
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, name
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .kind) {
+        case "routine": self = .routine(name: try container.decodeIfPresent(String.self, forKey: .name))
+        case "agent": self = .agent
+        case "decision": self = .decision
+        case let kind:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: kind)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .routine(let name):
+            try container.encode("routine", forKey: .kind)
+            try container.encodeIfPresent(name, forKey: .name)
+        case .agent: try container.encode("agent", forKey: .kind)
+        case .decision: try container.encode("decision", forKey: .kind)
+        }
+    }
+}
+
 struct BridgeMessage: Identifiable, Codable, Sendable, Equatable {
     let id: String
     let turnID: String
@@ -23,9 +55,10 @@ struct BridgeMessage: Identifiable, Codable, Sendable, Equatable {
     let channelID: String?
     let model: String?
     let attachments: [BridgeMessageAttachment]
+    let origin: BridgeMessageOrigin?
 
     private enum CodingKeys: String, CodingKey {
-        case id, role, text, model, attachments
+        case id, role, text, model, attachments, origin
         case turnID = "turn_id"
         case createdAt = "created_at"
         case channelID = "channel_id"
@@ -39,7 +72,8 @@ struct BridgeMessage: Identifiable, Codable, Sendable, Equatable {
         createdAt: String,
         channelID: String?,
         model: String?,
-        attachments: [BridgeMessageAttachment] = []
+        attachments: [BridgeMessageAttachment] = [],
+        origin: BridgeMessageOrigin? = nil
     ) {
         self.id = id
         self.turnID = turnID
@@ -49,6 +83,7 @@ struct BridgeMessage: Identifiable, Codable, Sendable, Equatable {
         self.channelID = channelID
         self.model = model
         self.attachments = attachments
+        self.origin = origin
     }
 
     init(from decoder: Decoder) throws {
@@ -61,6 +96,7 @@ struct BridgeMessage: Identifiable, Codable, Sendable, Equatable {
         self.channelID = try container.decodeIfPresent(String.self, forKey: .channelID)
         self.model = try container.decodeIfPresent(String.self, forKey: .model)
         self.attachments = try container.decodeIfPresent([BridgeMessageAttachment].self, forKey: .attachments) ?? []
+        self.origin = try? container.decodeIfPresent(BridgeMessageOrigin.self, forKey: .origin)
     }
 }
 

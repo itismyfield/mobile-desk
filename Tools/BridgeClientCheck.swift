@@ -660,6 +660,8 @@ private func checkSavedConversations(in tempDir: URL) async throws {
     func verify(_ state: BridgeCacheSnapshot, _ when: String) throws {
         try expect(state.draftsByConversation == ["101": "첫 채널 글", "102": "둘째 채널 글", "alpha": "채널 없는 글"], "drafts move to the channel ID \(when)")
         try expect(state.messagesByAgent.mapValues { $0.map(\.text) } == ["101": ["첫 채널 답"], "102": ["둘째 채널 답"]], "messages move to the channel ID \(when)")
+        try expect((state.messagesByAgent.values.joined() + state.pendingTurns.map(\.userMessage)).allSatisfy { $0.origin == nil },
+                   "a message saved without an origin has none \(when)")
         try expect(state.pendingRetriesByConversation.mapValues(\.originID) == ["102": "origin-102"], "text to send again moves to the channel ID \(when)")
         try expect(state.scrollAnchorByConversation == ["101": "t1:assistant"], "the reading position moves to the channel ID \(when)")
         try expect(state.lastReadMessageIDByConversation == ["102": "t2:assistant"], "the read mark moves to the channel ID \(when)")
@@ -741,6 +743,44 @@ private func checkThreads(in tempDir: URL) async throws {
     _ = try await client.fetchAgents()
     state = await store.current()
     try expect(state.conversation("900") == nil && state.draftsByConversation.isEmpty, "a thread goes when the agent loses its parent channel")
+}
+
+private func checkOrigins(in tempDir: URL) async throws {
+    func row(_ id: String, _ origin: String) -> String {
+        #"{"id":"\#(id)","turn_id":"\#(id)","role":"user","text":"글 \#(id)","created_at":"2027-01-01T01:00:00Z","attachments":[]\#(origin)}"#
+    }
+    let samples: [(id: String, json: String, origin: BridgeMessageOrigin?)] = [
+        ("named", #","origin":{"kind":"routine","name":"아침 점검"}"#, .routine(name: "아침 점검")),
+        ("unnamed", #","origin":{"kind":"routine","name":null}"#, .routine(name: nil)),
+        ("no-name", #","origin":{"kind":"routine"}"#, .routine(name: nil)),
+        ("agent", #","origin":{"kind":"agent","name":null}"#, .agent),
+        ("decision", #","origin":{"kind":"decision","name":null}"#, .decision),
+        ("human", #","origin":{"kind":"human","name":null}"#, nil),
+        ("later", #","origin":{"kind":"later","name":null}"#, nil),
+        ("text", #","origin":"routine""#, nil),
+        ("null", #","origin":null"#, nil),
+        ("missing", "", nil)
+    ]
+    let rows = samples.map { row($0.id, $0.json) }.joined(separator: ",")
+    let directory = tempDir.appendingPathComponent("origins", isDirectory: true)
+    let store = BridgeLocalStore(directory: directory)
+    try await store.update { $0.bridgeURL = "https://home.example"; $0.grantVersion = "grant-1" }
+    let client = conversationClient(store, messages: {
+        #"{"agent_id":"alpha","messages":[\#(rows)],"next_before":null}"#
+    }, agents: { #"{"agents":["alpha"],"agent_details":[{"id":"alpha","name":"Alpha","channels":[]}],"grant_version":"grant-1","expires_in":3600}"# })
+    _ = try await client.fetchAgents()
+    let fetched = try await client.fetchMessages(agentID: "alpha").messages
+    let reopened = await BridgeLocalStore(directory: directory).current().messagesByAgent["alpha"]
+    try expect(reopened == fetched, "a saved conversation keeps what started each turn")
+    for (sample, message) in zip(samples, fetched) {
+        try expect(message.id == sample.id && message.origin == sample.origin, "origin of \(sample.id)")
+        let isDecision = sample.id == "decision"
+        try expect(message.isDecisionReceipt == isDecision, "only a decision is a receipt: \(sample.id)")
+        try expect([message].latestConversationMessage() == (isDecision ? nil : message),
+                   "the last message of an agent is chosen as before: \(sample.id)")
+    }
+    try expect(fetched.count == samples.count, "an unknown origin never drops a message")
+    try expect(fetched.filter { BridgeClient.message($0, contains: "아침") }.map(\.id) == ["named"], "search finds the routine name on the line")
 }
 
 private func checkLatestMessage() throws {
@@ -884,6 +924,7 @@ struct BridgeClientCheck {
         try expect(agents.first?.channels.map(\.id) == ["1001", "1002", "1003"], "agent channels")
         let page = try await client("messages").fetchMessages(agentID: "alpha")
         try expect(page.nextBefore == "cursor-2" && page.messages.first?.turnID == "turn-101", "messages")
+        try expect(page.messages.map(\.origin) == [nil, nil, .decision, nil], "the bridge says which turn a decision started")
         let feed = try await client("catchup").fetchCatchUp()
         try expect(feed.items.first?.options.first?.recommendationPercent == 85, "catchup options")
         try expect(feed.items.first?.decisionRequestID == "req-alpha-1", "decision ID")
@@ -1271,6 +1312,7 @@ struct BridgeClientCheck {
         try expect(offlineSnap.scrollAnchorByConversation["ch-alpha-ag"] == "ag1:assistant", "persisted ag scroll anchor mismatch")
 
         try await checkSavedConversations(in: tempDir)
+        try await checkOrigins(in: tempDir)
         try await checkThreads(in: tempDir)
         try checkLatestMessage()
         try checkUnread()
