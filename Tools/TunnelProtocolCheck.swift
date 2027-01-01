@@ -148,6 +148,15 @@ enum TunnelProtocolCheck {
         let statusWithPeers = Data(#"{"inner_connected":true,"inner_uptime_secs":10,"reconnect_count":0,"client_attached":true,"attached_peer_ip":"100.64.0.10","configured":true,"listen_port":49202,"footprint":1,"peak_footprint":2,"authorized_mac_ips":["100.64.0.10"],"pending_claim_ips":{"100.64.0.20":1800000600}}"#.utf8)
         let decodedWithPeers = try JSONDecoder().decode(TunnelProxyStatus.self, from: statusWithPeers)
         try expect(decodedWithPeers.listenError == nil && decodedWithPeers.attachedPeerIP == "100.64.0.10" && decodedWithPeers.authorizedMacIPs == ["100.64.0.10"] && decodedWithPeers.pendingClaimIPs["100.64.0.20"] == 1800000600, "decode authorizedMacIPs and pendingClaimIPs")
+        let statusWithTurn = Data(#"{"inner_connected":true,"inner_uptime_secs":10,"reconnect_count":0,"client_attached":true,"configured":true,"listen_port":49202,"footprint":1,"peak_footprint":2,"turn":{"agent":"desk","task":"Check the weather","since":1700000000},"waiting":2}"#.utf8)
+        let decodedTurn = try JSONDecoder().decode(TunnelProxyStatus.self, from: statusWithTurn)
+        try expect(decodedTurn.turn == ControlTurn(agent: "desk", task: "Check the weather", since: 1_700_000_000) && decodedTurn.waiting == 2, "decode who is using the phone")
+        try expect(decodedTurn.turn?.startedAt == Date(timeIntervalSince1970: 1_700_000_000), "turn start time")
+        try expect(!String(describing: decodedTurn).contains("desk") && !String(describing: decodedTurn).contains("weather"), "turn names stay out of descriptions")
+        try expect(try JSONDecoder().decode(TunnelProxyStatus.self, from: JSONEncoder().encode(decodedTurn)) == decodedTurn, "turn survives the app channel")
+        try expect(decodedWithPeers.turn == nil && decodedWithPeers.waiting == 0, "status without a turn")
+        let named = try JSONDecoder().decode(ProxyGoalEvent.self, from: Data(#"{"action":"set","goal":"Check the weather","is_update":false,"agent":"desk"}"#.utf8))
+        try expect(named.agent == "desk" && !String(describing: named).contains("desk") && !String(describing: named).contains("weather"), "goal event carries a private agent name")
         try expect(samplePeer.dnsName == "macbook-a.tail.ts.net", "TailscalePeer trims trailing dot from dnsName")
         try expect(samplePeer.bridgeHost == "macbook-a.tail.ts.net", "TailscalePeer bridgeHost prefers dnsName")
         let ipOnlyPeer = TailscalePeer(id: "node-ip", name: "Mac-mini", ip: "100.64.0.20", os: "macOS", online: true)
@@ -196,7 +205,7 @@ enum TunnelProtocolCheck {
             "non-responding computers tucked into others partition"
         )
         let commands: [TunnelCommand] = [
-            .setMacControlPaused(true), .status, .loginURL, .logout,
+            .setMacControlPaused(true), .stopMacControl, .status, .loginURL, .logout,
             .configureProxy(proxyConfig), .openProxyInner(candidatePorts: [49152]), .proxyStatus, .clearProxy,
             .authorizeMacPeer(peerIP: "100.64.0.10", peerName: "MacBook-A"),
             .revokeMacPeer(peerIP: "100.64.0.10"), .issueLocalAttach,
@@ -430,7 +439,7 @@ enum TunnelProtocolCheck {
             switch command {
             case .capabilities: reply = .rejected(.unsupportedVersion)
             case .reflection: throw Failure(check: "missing capabilities")
-            case .setMacControlPaused: reply = .macControlUpdated
+            case .setMacControlPaused, .stopMacControl: reply = .macControlUpdated
             case .setCallActive: reply = .callStateUpdated
             case .setActivityPushTokens: reply = .activityPushTokensUpdated
             case .status: reply = .status(status)
@@ -475,6 +484,8 @@ enum TunnelProtocolCheck {
         try await ipc.setMacControlPaused(true)
         try await ipc.setMacControlPaused(false)
         try expect(commands.suffix(2) == [.setMacControlPaused(true), .setMacControlPaused(false)], "pause and resume")
+        try await ipc.stopMacControl()
+        try expect(commands.last == .stopMacControl, "stop one turn")
         try await ipc.setCallActive(true)
         try await ipc.setCallActive(false)
         try expect(commands.suffix(2) == [.setCallActive(true), .setCallActive(false)], "setCallActive")
@@ -893,6 +904,12 @@ enum TunnelProtocolCheck {
             try expect(blocked == .failed("sensitive_goal"), "sensitive goal blocked")
         }
         try expect(sink.posted.count == 2, "sensitive goals never posted")
+
+        try expect(sink.posted.allSatisfy { $0.title == "집 에이전트" }, "unnamed control keeps the general title")
+        _ = presenter.apply(ProxyGoalEvent(action: "set", goal: "메일 확인", agent: "비서"))
+        try expect(sink.posted.last?.title == "비서" && sink.posted.last?.body == "메일 확인", "notification names the agent")
+        _ = presenter.apply(ProxyGoalEvent(action: "set", agent: "비서"))
+        try expect(sink.posted.last?.title == "비서" && sink.posted.last?.body == "화면 조작 중", "agent without a task")
 
         let cleared = presenter.apply(ProxyGoalEvent(action: "clear"))
         try expect(cleared == .delivered, "clear delivered")

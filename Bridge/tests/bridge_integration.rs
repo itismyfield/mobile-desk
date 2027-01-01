@@ -139,6 +139,7 @@ with open(invocations_file, "a") as f:
         "prompt_file_exists": os.path.isfile(prompt_file),
         "mcp_config": mcp_cfg,
         "replay_user_messages": replay_users,
+        "turn": {{k: v for k, v in os.environ.items() if k.startswith("CONTROL_CTL_")}},
     }}) + "\n")
 
 def bump_count():
@@ -537,7 +538,10 @@ impl TestHarness {
             owner_bind: "127.0.0.1:0".parse().unwrap(),
             public_origin: PUBLIC_ORIGIN.to_owned(),
             state_dir: state_dir.to_path_buf(),
-            control_ctl: "control-ctl".to_owned(),
+            control_ctl: runner_path
+                .with_file_name("control-ctl")
+                .to_string_lossy()
+                .into_owned(),
             screenshot_cmd: None,
             claude_bin: runner_path.to_string_lossy().into_owned(),
             mcp_config: None,
@@ -1007,7 +1011,8 @@ async fn system_prompt_and_markdown_stripping_match_spec() {
         },
         Some("Speak concisely in Korean."),
         None,
-    );
+    )
+    .replace(&h.app.config.control_ctl, "control-ctl");
     assert!(prompt.contains("You are Alpha assistant."));
     assert!(prompt.contains("Speak concisely in Korean."));
     assert!(prompt.contains("control-ctl batch <udid>"));
@@ -1297,6 +1302,13 @@ async fn call_session_emits_ack_goal_interim_plain_answer_and_uses_secure_runner
         .await;
     assert_eq!(st, StatusCode::CREATED);
     let call_id = started["call_id"].as_str().unwrap().to_owned();
+    let released = h.marker_dir.join("released");
+    write_executable(
+        &h.runner_path.with_file_name("control-ctl"),
+        &format!(
+            "#!/bin/sh\necho \"$@\" ${{CONTROL_CTL_CALL_DEVICE:+on call device}} >> {released:?}\n"
+        ),
+    );
 
     let (st, _, t1) = h
         .device_req(
@@ -1363,6 +1375,16 @@ async fn call_session_emits_ack_goal_interim_plain_answer_and_uses_secure_runner
     assert_eq!(inv["prompt_file_exists"], true);
     assert!(!inv["session_id"].as_str().unwrap().is_empty());
     assert_eq!(inv["resume"], "");
+    let phone_turn = inv["turn"]["CONTROL_CTL_TURN"].as_str().unwrap().to_owned();
+    assert_eq!(phone_turn.replace('-', ""), call_id);
+    assert_eq!(inv["turn"]["CONTROL_CTL_IN_CALL"], "true");
+    assert_eq!(inv["turn"]["CONTROL_CTL_TASK"], "통화");
+    assert!(
+        !inv["turn"]["CONTROL_CTL_AGENT"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
 
     let (st, _, _) = h
         .device_req(
@@ -1410,6 +1432,16 @@ async fn call_session_emits_ack_goal_interim_plain_answer_and_uses_secure_runner
         .await;
     assert_eq!(st, StatusCode::OK);
     assert!(!prompt_file.exists());
+    for _ in 0..100 {
+        if released.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        fs::read_to_string(&released).unwrap(),
+        format!("turn release --turn {phone_turn} on call device\n")
+    );
 }
 
 #[tokio::test]

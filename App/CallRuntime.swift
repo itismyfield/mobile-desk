@@ -137,6 +137,7 @@ final class CallRuntime: SkydiveCommandHost {
     #endif
     var pendingSetupDestination: CallSetupDestination?
     var setupNotice: String?
+    @ObservationIgnored private var phoneBusyNotice: String?
     #if os(iOS) && canImport(WebRTC)
     let peerSlot = ActivePeerSlot()
     var placeholderVideoPump: Task<Void, Never>?
@@ -145,7 +146,7 @@ final class CallRuntime: SkydiveCommandHost {
     let inkSpeaker = CallVoiceSpeaker()
     #endif
     private(set) var summary: Summary?
-    private(set) var macControlPauseFailed = false
+    private(set) var macControlStopFailed = false
     private(set) var callAISelection: CallAISelection
     private(set) var pcBridgeStatus: CallPCBridgeStatus
     private(set) var openCallAISelectorNonce = 0
@@ -542,7 +543,7 @@ final class CallRuntime: SkydiveCommandHost {
         #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
         liveActivity.endAllStale(onlyVoiceCall: true)
         ControlActivityStopBus.shared.register { [weak self] in
-            await self?.stopControlAndPauseMac()
+            await self?.stopControlAndMac()
         }
         let tokenTunnel = connectedTunnel
         pushTokenObserver.start { snapshot in
@@ -1351,14 +1352,14 @@ final class CallRuntime: SkydiveCommandHost {
         publish()
     }
 
-    func stopControlAndPauseMac() async {
-        let pause = Task { try await connectedTunnel.pauseMacControl() }
+    func stopControlAndMac() async {
+        let stop = Task { try await connectedTunnel.stopMacControl() }
         await stopControl()
         do {
-            try await pause.value
-            macControlPauseFailed = false
+            try await stop.value
+            macControlStopFailed = false
         } catch {
-            macControlPauseFailed = true
+            macControlStopFailed = true
         }
         publish()
     }
@@ -1467,6 +1468,7 @@ final class CallRuntime: SkydiveCommandHost {
             return .rejected(error is CancellationError ? .cancelled : .routeLost)
         }
         let result = await perform(step, driver: driver)
+        if connectionID == activeConnectionID { await notePhoneBusy(result) }
         let routeBroken: Bool
         switch result {
         case .blocked(.routeLost, _), .rejected(.routeLost):
@@ -1480,6 +1482,24 @@ final class CallRuntime: SkydiveCommandHost {
             await coordinator.resetRoute(route)
         }
         return result
+    }
+
+    private func notePhoneBusy(_ result: ControlExecutionResult) async {
+        let delivery: ControlStepDelivery?
+        switch result {
+        case .completed(let report), .blocked(_, let report): delivery = report.lastDelivery
+        }
+        guard let delivery else { return }
+        if LiveControlDriver.isPhoneBusy(delivery.detail) {
+            let id = connectionID
+            let turn = await connectedTunnel.controlTurn() ?? ControlTurn()
+            guard connectionID == id else { return }
+            phoneBusyNotice = turn.busyNotice(defaults: defaults ?? .standard)
+            setupNotice = phoneBusyNotice
+        } else if delivery.outcome != .notSent, let phoneBusyNotice {
+            if setupNotice == phoneBusyNotice { setupNotice = nil }
+            self.phoneBusyNotice = nil
+        }
     }
 
     func perform(_ step: ControlStep, driver: any ControlActionDriver) async -> ControlExecutionResult {

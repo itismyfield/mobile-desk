@@ -72,6 +72,9 @@
 "callSignOut" = "Sign out";
 "callAccountFailed" = "Couldn’t update your ChatGPT sign-in. Try again.";
 "callMacPauseFailed" = "Couldn’t confirm that Mac control stopped. Turn off the VPN in Settings.";
+"controlBusyUnnamed" = "Another program on your Mac is controlling the screen, so this step wasn’t done.";
+"controlBusyAgent" = "“%@” is controlling the screen, so this step wasn’t done.";
+"controlBusyAgentTask" = "“%1$@” is controlling the screen for “%2$@”, so this step wasn’t done.";
 "callVPNHelp" = "To control this device during a screen-sharing call, enroll it and turn on Mobile Desk VPN. This turns off any other VPN, which doesn’t come back on when the call ends.";
 "callA2DP" = "Car media (A2DP)";
 "callHFP" = "Hands-free (HFP)";
@@ -199,6 +202,7 @@
 "cellularErrorTunnelUnavailable" = "Mobile Desk VPN isn’t ready. Turn off Airplane Mode, then check the VPN in Settings.";
 "cellularErrorTimedOut" = "The connection timed out. Turn off Airplane Mode and try again.";
 "cellularErrorFailed" = "Couldn’t connect device control. Turn off Airplane Mode, then check device enrollment and the VPN.";
+"cellularErrorInUse" = "Couldn’t connect because an agent is controlling the screen. Try again when it’s done.";
 "ddiServerTitle" = "Developer Disk Image Server";
 "ddiServerHelp" = "Optional. Enter a private HTTPS manifest address on your Mac. Verified files are kept on this device, so screen control works after a restart without the Mac.";
 "ddiServerPlaceholder" = "https:\U002F\U002Fmac.example\U002Fddi\U002Fmanifest.json";

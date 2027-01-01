@@ -1,7 +1,9 @@
 use crate::control::clock::only_time_passed;
 use crate::control::coords::{CoordsError, DisplayMetrics};
+use crate::control::turn::explain;
 use mobile_desk_control::ddi::DdiError;
 use mobile_desk_control::input::{Point, SETTINGS_BUNDLE, SETTINGS_SCREENS, settings_url};
+use mobile_desk_control::proxy::Refusal;
 use mobile_desk_control::typing::{self, Stopped, Typist};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -374,6 +376,7 @@ pub enum BatchError {
     Driver(String),
     NotSent(String),
     DeveloperImage(DdiError),
+    Refused(Box<Refusal>),
     ActionFailed {
         executed: usize,
         delivery_uncertain: bool,
@@ -411,6 +414,7 @@ impl fmt::Display for BatchError {
                 "폰에 개발자 이미지를 올리지 못했습니다. 다시 시도하거나 폰에서 Mobile Desk를 열어 주세요 ({})",
                 err.detail()
             ),
+            Self::Refused(refusal) => f.write_str(&explain(refusal)),
             Self::ActionFailed {
                 executed, error, ..
             } => write!(f, "action {executed} failed: {error}"),

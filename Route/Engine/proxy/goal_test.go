@@ -14,12 +14,17 @@ import (
 
 func sendGoalHTTP(t *testing.T, relay *Relay, remoteIP, token, body string) (string, map[string]any) {
 	t.Helper()
+	return sendPost(t, relay, "/proxy/goal", remoteIP, token, body)
+}
+
+func sendPost(t *testing.T, relay *Relay, path, remoteIP, token, body string) (string, map[string]any) {
+	t.Helper()
 	server, client := net.Pipe()
 	defer func() { _ = client.Close() }()
 	go relay.handleConn(&spoofedAddrConn{Conn: server, remote: &net.TCPAddr{IP: net.ParseIP(remoteIP), Port: 54321}})
 
 	var req strings.Builder
-	req.WriteString("POST /proxy/goal HTTP/1.1\r\n")
+	req.WriteString("POST " + path + " HTTP/1.1\r\n")
 	req.WriteString("Host: 100.64.0.1:49202\r\n")
 	if token != "" {
 		req.WriteString("Authorization: Bearer " + token + "\r\n")

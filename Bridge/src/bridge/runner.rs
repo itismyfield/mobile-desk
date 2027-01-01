@@ -29,6 +29,8 @@ const MAX_SEEN_CONTEXT_IDS: usize = 256;
 const ACK_MESSAGE: &str = "네";
 const DEFAULT_STEER_ACK_MESSAGE: &str = "알겠어요, 바로 반영할게요.";
 const INITIAL_GOAL_MESSAGE: &str = "요청 확인 중";
+const CALL_TURN_TASK: &str = "통화";
+const TURN_RELEASE_LIMIT: Duration = Duration::from_secs(20);
 const AGENT_WORKING_MESSAGE: &str = "에이전트가 작업 중";
 const RECENT_CHAT_WAIT: Duration = Duration::from_secs(1);
 const INTERIM_MESSAGE: &str = "잠시만요, 처리하고 있어요.";
@@ -300,6 +302,42 @@ impl Drop for SseSubscriberGuard {
     }
 }
 
+struct CallPhone {
+    turn: String,
+    agent: String,
+    device: String,
+}
+
+impl CallPhone {
+    fn new(
+        call_id: Uuid,
+        catalog: &AgentCatalog,
+        agent_id: &str,
+        device: &CallDevice,
+    ) -> Result<Self, Failure> {
+        let agent = catalog.get(agent_id).map_or(agent_id, |agent| {
+            agent.name_ko.as_deref().unwrap_or(&agent.name)
+        });
+        Ok(Self {
+            turn: call_id.to_string(),
+            agent: agent.to_owned(),
+            device: serde_json::to_string(device).map_err(|_| Failure::INTERNAL)?,
+        })
+    }
+
+    async fn release(&self, config: &BridgeConfig) {
+        let released = Command::new(&config.control_ctl)
+            .args(["turn", "release", "--turn", &self.turn])
+            .env(CALL_DEVICE_ENV, &self.device)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status();
+        let _ = tokio::time::timeout(TURN_RELEASE_LIMIT, released).await;
+    }
+}
+
 struct ActiveProcess {
     child: Child,
     stdin: ChildStdin,
@@ -317,7 +355,7 @@ impl ActiveProcess {
         model: &str,
         effort: &str,
         prompt_file: &PathBuf,
-        device: &CallDevice,
+        phone: &CallPhone,
     ) -> Result<Self, String> {
         let mut cmd = Command::new(&config.claude_bin);
         cmd.args([
@@ -347,10 +385,11 @@ impl ActiveProcess {
         if let Some(mcp_path) = &config.mcp_config {
             cmd.arg("--mcp-config").arg(mcp_path);
         }
-        let device = serde_json::to_string(device)
-            .map_err(|err| format!("failed to encode the call device: {err}"))?;
-        cmd.env("CONTROL_CTL_IN_CALL", "true");
-        cmd.env(CALL_DEVICE_ENV, device);
+        cmd.env("CONTROL_CTL_IN_CALL", "true")
+            .env(CALL_DEVICE_ENV, &phone.device)
+            .env("CONTROL_CTL_TURN", &phone.turn)
+            .env("CONTROL_CTL_AGENT", &phone.agent)
+            .env("CONTROL_CTL_TASK", CALL_TURN_TASK);
         if let Some(screenshot_cmd) = config
             .screenshot_cmd
             .as_deref()
@@ -1404,6 +1443,7 @@ impl CallSession {
         atomic_write_private(&prompt_file, system_prompt.as_bytes())
             .map_err(|_| Failure::INTERNAL)?;
 
+        let phone = CallPhone::new(call_id, &catalog, &agent_id, &options.device)?;
         let proc = match ActiveProcess::spawn(
             &config,
             session_id,
@@ -1411,7 +1451,7 @@ impl CallSession {
             &initial_model,
             &initial_effort,
             &prompt_file,
-            &options.device,
+            &phone,
         )
         .await
         {
@@ -1492,7 +1532,7 @@ impl CallSession {
                     initial_model,
                     initial_effort,
                     prompt_file,
-                    options.device,
+                    phone,
                     loading_chat,
                 )
                 .await;
@@ -2037,7 +2077,7 @@ impl CallSession {
         mut current_model: String,
         mut current_effort: String,
         prompt_file: PathBuf,
-        device: CallDevice,
+        phone: CallPhone,
         loading_chat: tokio::task::JoinHandle<Option<String>>,
     ) {
         let mut loading_chat = Some(loading_chat);
@@ -2178,7 +2218,7 @@ impl CallSession {
                         &current_model,
                         &current_effort,
                         &prompt_file,
-                        &device,
+                        &phone,
                     )
                     .await
                     {
@@ -2363,6 +2403,7 @@ impl CallSession {
             p.terminate().await;
         }
         self.active_pid.store(0, Ordering::Release);
+        tokio::spawn(async move { phone.release(&config).await });
     }
 
     async fn emit_goal(

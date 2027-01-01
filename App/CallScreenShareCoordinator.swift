@@ -250,6 +250,7 @@ extension CallRuntime {
                 await live.close()
                 await connectedTunnel.disarm(grantID: grantID)
                 if prewarmedGrantID == grantID { prewarmedGrantID = nil }
+                if live.isPhoneBusy { throw CellularControlError.inUse }
                 switch reason {
                 case .trustRejected, .identityUnverified, .identityMismatch:
                     throw CellularControlError.notEnrolled
@@ -862,17 +863,21 @@ final class ConnectedTunnel: TunnelControlMessenger {
         #endif
     }
 
-    func pauseMacControl() async throws {
+    func stopMacControl() async throws {
         if let channel {
-            try await channel.setMacControlPaused(true)
+            try await channel.stopMacControl()
             return
         }
         #if os(iOS) && canImport(NetworkExtension)
         guard let id = TunnelIPC.providerBundleIdentifier(),
               let manager = try await TunnelIPC.existing(providerBundleIdentifier: id),
               manager.connection.status == .connected else { return }
-        try await TunnelIPC(manager: manager, ports: { _ in nil }).setMacControlPaused(true)
+        try await TunnelIPC(manager: manager, ports: { _ in nil }).stopMacControl()
         #endif
+    }
+
+    func controlTurn() async -> ControlTurn? {
+        try? await channel?.proxyStatus().turn
     }
 
     @discardableResult

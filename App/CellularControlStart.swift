@@ -182,6 +182,7 @@ enum CellularControlError: Error, Sendable, Equatable {
     case tunnelUnavailable
     case timedOut
     case cancelled
+    case inUse
     case failed
 }
 
@@ -231,6 +232,8 @@ enum CellularControlNotification: Sendable, Equatable {
             AppStrings.text("cellularErrorTunnelUnavailable", defaultValue: "Mobile Desk VPN이 준비되지 않았습니다. 비행기 모드를 끄고 설정에서 VPN을 확인하세요.")
         case .failed(.timedOut):
             AppStrings.text("cellularErrorTimedOut", defaultValue: "연결 시간이 지났습니다. 비행기 모드를 끄고 다시 시도하세요.")
+        case .failed(.inUse):
+            AppStrings.text("cellularErrorInUse", defaultValue: "에이전트가 화면을 조작하고 있어 연결하지 못했습니다. 조작이 끝나면 다시 시도하세요.")
         case .failed(.cancelled), .failed(.failed):
             AppStrings.text("cellularErrorFailed", defaultValue: "기기 제어를 연결하지 못했습니다. 비행기 모드를 끄고 기기 등록과 VPN을 확인하세요.")
         }

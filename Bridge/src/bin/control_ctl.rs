@@ -22,11 +22,16 @@ use mobile_call_bridge::control::session::{
     CommandResult, Device, DeviceCommand, DeviceHandle, DeviceRequest, IDLE_CLOSE, ProxyLine,
     ScreenshotCommand, failure, run_command, stopped,
 };
+use mobile_call_bridge::control::turn::{
+    TurnError, named_claim, release_turn, take_turn, turn_status, unnamed_claim,
+};
+use mobile_desk_control::proxy::TurnClaim;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 use uuid::Uuid;
 
 #[derive(Parser)]
@@ -59,8 +64,46 @@ struct Cli {
     in_call: bool,
     #[arg(long, global = true, env = CALL_DEVICE_ENV, hide = true)]
     call_device: Option<String>,
+    #[arg(
+        long,
+        global = true,
+        env = "CONTROL_CTL_TURN",
+        help = "Use the turn that `turn take` returned"
+    )]
+    turn: Option<String>,
+    #[arg(
+        long,
+        global = true,
+        env = "CONTROL_CTL_AGENT",
+        help = "Name that the phone shows, for `turn take` or with --turn"
+    )]
+    agent: Option<String>,
+    #[arg(
+        long,
+        global = true,
+        env = "CONTROL_CTL_TASK",
+        help = "What the turn is for, shown next to the name"
+    )]
+    task: Option<String>,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand)]
+enum TurnCommand {
+    #[command(about = "Take the phone, or hear who is using it")]
+    Take {
+        #[arg(
+            long,
+            default_value_t = 0,
+            help = "Seconds to wait while another agent uses the phone"
+        )]
+        wait: u64,
+    },
+    #[command(about = "Give the phone to the next agent")]
+    Release,
+    #[command(about = "Show who is using the phone")]
+    Status,
 }
 
 fn build_apns_client(cli: &Cli, warn_on_error: bool) -> Option<ApnsClient> {
@@ -185,6 +228,11 @@ enum Command {
         stdin: bool,
     },
     GoalDaemon,
+    #[command(about = "Share the phone with other agents")]
+    Turn {
+        #[command(subcommand)]
+        command: TurnCommand,
+    },
     Display {
         udid: Option<String>,
     },
@@ -266,6 +314,7 @@ struct Target<'a> {
     hold_sock: Option<&'a Path>,
     goal_sock: Option<&'a Path>,
     in_call: bool,
+    claim: Option<TurnClaim>,
 }
 
 impl Target<'_> {
@@ -286,13 +335,16 @@ impl Target<'_> {
                 proxy_addr: proxy_addr.to_owned(),
                 in_call: self.in_call,
                 goal: goal.clone(),
+                turn: self.claim.clone(),
                 command: command.clone(),
             };
             if let Some(result) = run_on_daemon(sock, request).await {
                 return finish(result, None);
             }
         }
-        let mut session = connect_session(self.proxy_addr, self.proxy_token, udid).await?;
+        let claim = self.claim.clone();
+        let claim = claim.unwrap_or_else(|| unnamed_claim(self.in_call));
+        let mut session = connect_session(self.proxy_addr, self.proxy_token, udid, &claim).await?;
         let warning = self.show_goal(goal).await;
         finish(run_once(&mut session, &command).await, warning)
     }
@@ -322,13 +374,14 @@ async fn connect_session(
     proxy_addr: Option<&str>,
     proxy_token: Option<&str>,
     udid: Option<&str>,
+    claim: &TurnClaim,
 ) -> Result<LiveDeviceSession, CliError> {
     let session = if let Some(addr) = proxy_addr {
         let token = match proxy_token.filter(|t| !t.is_empty()) {
             Some(explicit) => explicit.to_owned(),
             None => load_proxy_token(addr).await.map_err(CliError::Message)?,
         };
-        LiveDeviceSession::connect_proxy(addr, &token).await
+        LiveDeviceSession::connect_proxy(addr, &token, claim).await
     } else {
         let udid = udid.filter(|u| !u.is_empty()).ok_or_else(|| {
             CliError::Message("udid is required when --proxy-addr is not set".to_owned())
@@ -410,6 +463,37 @@ async fn aim_at_call_device(cli: &mut Cli) -> Result<(), CliError> {
     Ok(())
 }
 
+async fn run_turn(
+    command: TurnCommand,
+    claim: Option<TurnClaim>,
+    addr: &str,
+    token: &str,
+    goal_sock: Option<&Path>,
+) -> Result<Value, CliError> {
+    let refused = |error: TurnError| CliError::Json(error.body());
+    match command {
+        TurnCommand::Take { wait } => {
+            let claim = claim
+                .filter(|claim| !claim.agent.is_empty())
+                .ok_or_else(|| "--agent is required for turn take".to_owned())?;
+            take_turn(addr, token, &claim, Duration::from_secs(wait))
+                .await
+                .map_err(refused)
+        }
+        TurnCommand::Release => {
+            let turn = claim
+                .map(|claim| claim.turn)
+                .ok_or_else(|| "--turn is required for turn release".to_owned())?;
+            if let Some(sock) = goal_sock {
+                let release = GoalDaemonRequest::Release { turn: turn.clone() };
+                let _ = send_goal_daemon_request(sock, &release).await;
+            }
+            release_turn(addr, token, &turn).await.map_err(refused)
+        }
+        TurnCommand::Status => turn_status(addr, token).await.map_err(refused),
+    }
+}
+
 async fn run(mut cli: Cli) -> Result<String, CliError> {
     aim_at_call_device(&mut cli).await?;
     let goal_sock = cli
@@ -426,12 +510,25 @@ async fn run(mut cli: Cli) -> Result<String, CliError> {
         .hold_sock
         .as_deref()
         .filter(|path| !path.as_os_str().is_empty());
+    let takes_turn = matches!(
+        cli.command,
+        Command::Turn {
+            command: TurnCommand::Take { .. }
+        }
+    );
+    let claim = if cli.turn.is_some() || takes_turn {
+        let (agent, task) = (cli.agent.as_deref(), cli.task.as_deref());
+        Some(named_claim(cli.turn.clone(), agent, task, cli.in_call)?)
+    } else {
+        None
+    };
     let target = Target {
         proxy_addr,
         proxy_token,
         hold_sock,
         goal_sock,
         in_call: cli.in_call,
+        claim,
     };
     match cli.command {
         Command::Claim => {
@@ -677,6 +774,17 @@ async fn run(mut cli: Cli) -> Result<String, CliError> {
             };
             let out = deliver_proxy_goal(addr, &token, clean_goal.as_deref()).await?;
             Ok(out.to_string())
+        }
+        Command::Turn { command } => {
+            let addr = proxy_addr
+                .filter(|a| !a.trim().is_empty())
+                .ok_or_else(|| CliError::Message("--proxy-addr is required for turn".to_owned()))?;
+            let token = match proxy_token.filter(|t| !t.is_empty()) {
+                Some(explicit) => explicit.to_owned(),
+                None => load_proxy_token(addr).await.map_err(CliError::Message)?,
+            };
+            let body = run_turn(command, target.claim, addr, &token, goal_sock).await?;
+            Ok(body.to_string())
         }
         Command::Display { udid } => {
             let command = DeviceCommand::Display;

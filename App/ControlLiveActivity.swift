@@ -553,7 +553,10 @@ final class ActivityPushTokenObserver {
         activitiesTask = Task { [weak self] in
             for await activity in Activity<ControlActivityAttributes>.activityUpdates {
                 guard let self, !Task.isCancelled else { break }
-                self.observe(activity: activity)
+                let isNew = self.tokenTasks[activity.id] == nil && activity.content.state.source == .homeAgent
+                guard self.observe(activity: activity), isNew else { continue }
+                let id = activity.id
+                Task { await ControlLiveActivityManager.endHomeAgentImmediate { $0 != id } }
             }
         }
     }
@@ -570,8 +573,9 @@ final class ActivityPushTokenObserver {
         }
     }
 
-    private func observe(activity: Activity<ControlActivityAttributes>) {
-        guard activity.content.state.source == .homeAgent else { return }
+    @discardableResult
+    private func observe(activity: Activity<ControlActivityAttributes>) -> Bool {
+        guard activity.content.state.source == .homeAgent else { return false }
         let id = activity.id
         guard !LateGoalActivity.isLate(
             id: id,
@@ -580,7 +584,7 @@ final class ActivityPushTokenObserver {
             now: Date()
         ) else {
             Task { await ControlLiveActivityManager.endHomeAgentImmediate { $0 == id } }
-            return
+            return false
         }
         UserDefaults.standard.set(id, forKey: Self.seenActivityKey)
         if let existing = activity.pushToken {
@@ -590,7 +594,7 @@ final class ActivityPushTokenObserver {
                 await self?.emit()
             }
         }
-        guard tokenTasks[id] == nil else { return }
+        guard tokenTasks[id] == nil else { return true }
         tokenTasks[id] = Task { [weak self] in
             for await data in activity.pushTokenUpdates {
                 guard let self, !Task.isCancelled else { break }
@@ -606,6 +610,7 @@ final class ActivityPushTokenObserver {
                 await self.emit()
             }
         }
+        return true
     }
 
     private func emit() async {

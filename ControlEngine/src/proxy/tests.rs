@@ -37,7 +37,7 @@ async fn attach(
         relay.write_all(reply).await.unwrap();
         relay
     };
-    tokio::join!(attach_proxy_stream(client, "session"), serve)
+    tokio::join!(attach_proxy_stream(client, "session", None), serve)
 }
 
 #[tokio::test]
@@ -116,7 +116,7 @@ async fn rejections_keep_the_owner_and_never_look_like_lost_trust() {
     for token in ["", "a\nb", "a\rb"] {
         let (client, _relay) = tokio::io::duplex(64);
         assert_eq!(
-            attach_proxy_stream(client, token).await.unwrap_err(),
+            attach_proxy_stream(client, token, None).await.unwrap_err(),
             AttachError::Token
         );
     }
@@ -131,7 +131,7 @@ async fn closed_relay_reports_transport_failure() {
             relay.write_all(sent).await.unwrap();
             drop(relay);
         };
-        let (attached, ()) = tokio::join!(attach_proxy_stream(client, "session"), close);
+        let (attached, ()) = tokio::join!(attach_proxy_stream(client, "session", None), close);
         assert_eq!(
             attached.unwrap_err(),
             AttachError::Transport(io::ErrorKind::UnexpectedEof)
@@ -237,19 +237,61 @@ fn shared_tunnel_host_uuid_is_deterministic_per_tunnel_endpoints() {
 
 #[test]
 fn attach_error_detail_scrubs_unknown_error_and_owner() {
-    let scrubbed = AttachError::Rejected {
-        error: "secret-10.0.0.1".into(),
-        owner: Some("device-id-123".into()),
-    };
-    assert_eq!(scrubbed.detail(), "attach_rejected");
-    let known = AttachError::Rejected {
-        error: "busy".into(),
-        owner: Some("mac".into()),
-    };
-    assert_eq!(known.detail(), "attach_busy:mac");
-    let bad_owner = AttachError::Rejected {
-        error: "busy".into(),
-        owner: Some("100.64.0.1".into()),
-    };
-    assert_eq!(bad_owner.detail(), "attach_busy");
+    for (error, owner, detail) in [
+        ("secret-10.0.0.1", "device-id-123", "attach_rejected"),
+        ("busy", "mac", "attach_busy:mac"),
+        ("busy", "100.64.0.1", "attach_busy"),
+        ("turn_stopped", "", "attach_turn_stopped"),
+    ] {
+        let refused = AttachError::Rejected(Box::new(Refusal {
+            error: error.into(),
+            owner: Some(owner.into()),
+            ..Refusal::default()
+        }));
+        assert_eq!(refused.detail(), detail);
+    }
+}
+
+#[tokio::test]
+async fn the_turn_travels_with_the_request_and_the_holder_comes_back() {
+    let wire: serde_json::Value =
+        serde_json::from_str(include_str!("../../../Bridge/tests/fixtures/turn.json")).unwrap();
+    for (call, expected) in [(false, "attach"), (true, "attach_in_call")] {
+        let claim = TurnClaim {
+            turn: "turn-1".into(),
+            agent: "desk".into(),
+            task: "Check the weather".into(),
+            call,
+        };
+        let (client, mut relay) = tokio::io::duplex(4096);
+        let serve = async {
+            let mut line = Vec::new();
+            BufReader::new(&mut relay)
+                .read_until(b'\n', &mut line)
+                .await
+                .unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&line).unwrap();
+            assert_eq!(request, wire[expected]);
+            let reply = format!("{}\n", wire["busy"]);
+            relay.write_all(reply.as_bytes()).await.unwrap();
+        };
+        let (attached, ()) =
+            tokio::join!(attach_proxy_stream(client, "session", Some(&claim)), serve);
+        let error = attached.unwrap_err();
+        for text in [format!("{claim:?}"), format!("{error:?}"), error.detail()] {
+            assert!(
+                !text.contains("desk") && !text.contains("weather"),
+                "{text}"
+            );
+        }
+        let AttachError::Rejected(refusal) = error else {
+            panic!("expected a refusal");
+        };
+        let holder = refusal.holder.unwrap();
+        assert_eq!((holder.agent.as_str(), refusal.ahead), ("desk", 1));
+        assert_eq!(
+            (holder.task.as_str(), holder.since),
+            ("Check the weather", 1_700_000_000)
+        );
+    }
 }

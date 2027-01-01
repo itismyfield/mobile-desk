@@ -248,6 +248,7 @@ struct SharedWidgetStore: Sendable {
     }
 
     private var snapshotURL: URL { directory.appendingPathComponent("status.json") }
+    private var controlAgentURL: URL { directory.appendingPathComponent("control-agent") }
     private var queueURL: URL { directory.appendingPathComponent("handoffs", isDirectory: true) }
     private var stagingRootURL: URL { directory.appendingPathComponent("staging", isDirectory: true) }
 
@@ -267,6 +268,19 @@ struct SharedWidgetStore: Sendable {
     func recordNotification(id: String, kind: String, agentID: String, title: String) -> Bool {
         guard let updated = loadSnapshot()?.adding(id: id, kind: kind, agentID: agentID, title: title) else { return false }
         return (try? write(updated, to: snapshotURL)) != nil
+    }
+
+    func saveControlAgent(_ name: String) {
+        guard !name.isEmpty else {
+            try? FileManager.default.removeItem(at: controlAgentURL)
+            return
+        }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? Data(name.utf8).write(to: controlAgentURL, options: .atomic)
+    }
+
+    func controlAgent() -> String? {
+        (try? Data(contentsOf: controlAgentURL)).map { String(decoding: $0, as: UTF8.self) }
     }
 
     func loadSnapshot() -> SharedAgentStatusSnapshot? {

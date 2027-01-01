@@ -72,6 +72,9 @@
 "callSignOut" = "로그아웃";
 "callAccountFailed" = "ChatGPT 로그인 상태를 바꾸지 못했습니다. 다시 시도하세요.";
 "callMacPauseFailed" = "Mac 조작을 중지했는지 확인하지 못했습니다. 설정에서 VPN을 끄세요.";
+"controlBusyUnnamed" = "Mac의 다른 프로그램이 화면을 조작하고 있어 이번 조작은 하지 않았습니다.";
+"controlBusyAgent" = "‘%@’ 에이전트가 화면을 조작하고 있어 이번 조작은 하지 않았습니다.";
+"controlBusyAgentTask" = "‘%1$@’ 에이전트가 ‘%2$@’ 작업으로 화면을 조작하고 있어 이번 조작은 하지 않았습니다.";
 "callVPNHelp" = "화면 공유 통화에서 기기를 조작하려면 기기 등록과 Mobile Desk VPN이 필요합니다. 켜면 쓰던 다른 VPN이 꺼지고, 통화가 끝나도 다시 켜지지 않습니다.";
 "callA2DP" = "차량 미디어 (A2DP)";
 "callHFP" = "핸즈프리 (HFP)";
@@ -199,6 +202,7 @@
 "cellularErrorTunnelUnavailable" = "Mobile Desk VPN이 준비되지 않았습니다. 비행기 모드를 끄고 설정에서 VPN을 확인하세요.";
 "cellularErrorTimedOut" = "연결 시간이 지났습니다. 비행기 모드를 끄고 다시 시도하세요.";
 "cellularErrorFailed" = "기기 제어를 연결하지 못했습니다. 비행기 모드를 끄고 기기 등록과 VPN을 확인하세요.";
+"cellularErrorInUse" = "에이전트가 화면을 조작하고 있어 연결하지 못했습니다. 조작이 끝나면 다시 시도하세요.";
 "ddiServerTitle" = "개발자 지원 이미지 서버";
 "ddiServerHelp" = "선택 사항입니다. 내 Mac의 비공개 HTTPS 매니페스트 주소를 넣으면 확인된 파일을 이 기기에 보관해, 재부팅한 뒤에도 Mac 없이 화면을 조작할 수 있습니다.";
 "ddiServerPlaceholder" = "https:\U002F\U002Fmac.example\U002Fddi\U002Fmanifest.json";

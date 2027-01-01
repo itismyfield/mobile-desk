@@ -238,6 +238,10 @@ final class FlowBridge: @unchecked Sendable {
         RouteEngineSetMacControlPaused(paused ? 1 : 0) == 0
     }
 
+    func stopMacControl() -> Bool {
+        RouteEngineStopMacControl() == 0
+    }
+
     func setCallActive(_ active: Bool) -> Bool {
         RouteEngineSetCallActive(active ? 1 : 0) == 0
     }

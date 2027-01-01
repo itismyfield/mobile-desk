@@ -5,6 +5,7 @@ use mobile_call_bridge::control::goal_daemon::{
     send_goal_daemon_request,
 };
 use mobile_call_bridge::control::session::{DeviceCommand, DeviceHandle, DeviceRequest};
+use mobile_desk_control::proxy::TurnClaim;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use serde_json::{Value, json};
@@ -182,6 +183,7 @@ impl Desk {
             token_retry: Duration::from_millis(10),
             start_give_up: GIVE_UP,
             pause_hold: HOLD,
+            turn_hold: HOLD / 4,
         })
         .await
     }
@@ -411,6 +413,7 @@ async fn control_without_a_goal_restarts_the_hold() {
         proxy_addr: desk.addr.clone(),
         in_call: false,
         goal: None,
+        turn: None,
         command: DeviceCommand::Display,
     };
     assert!(run_on_daemon(&desk.sock, request).await.unwrap().is_ok());
@@ -418,6 +421,29 @@ async fn control_without_a_goal_restarts_the_hold() {
     desk.see(|world| assert!(world.sent("end").is_empty()));
     desk.until("the hold ends", |world| world.sent("end").len() == 1)
         .await;
+}
+
+#[tokio::test]
+async fn the_goal_of_a_lost_turn_ends_sooner() {
+    let desk = Desk::start().await;
+    desk.show("Weather").await;
+    let request = DeviceRequest {
+        id: "one".into(),
+        proxy_addr: desk.addr.clone(),
+        in_call: false,
+        goal: None,
+        turn: Some(TurnClaim {
+            turn: "turn-1".into(),
+            ..TurnClaim::default()
+        }),
+        command: DeviceCommand::Display,
+    };
+    assert!(run_on_daemon(&desk.sock, request).await.unwrap().is_ok());
+    desk.agent_pauses().await;
+    let paused = Instant::now();
+    desk.until("the hold ends", |world| world.sent("end").len() == 1)
+        .await;
+    assert!(paused.elapsed() < HOLD * 3 / 4);
 }
 
 #[tokio::test]

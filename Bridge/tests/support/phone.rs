@@ -6,6 +6,7 @@ use mobile_call_bridge::control::batch::{
 use mobile_call_bridge::control::coords::DisplayMetrics;
 use mobile_call_bridge::control::session::{Device, DeviceLine};
 use mobile_desk_control::input::{Panel, Point};
+use mobile_desk_control::proxy::TurnClaim;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -68,6 +69,7 @@ pub struct PhoneState {
     pub prepared: Vec<ActionChannel>,
     pub screen_reads: usize,
     pub screenshot_reads: usize,
+    pub claims: Vec<TurnClaim>,
     pub connections: usize,
     pub reconnects: usize,
     pub goodbyes: usize,
@@ -104,6 +106,7 @@ impl PhoneState {
             prepared: Vec::new(),
             screen_reads: 0,
             screenshot_reads: 0,
+            claims: Vec::new(),
             connections: 0,
             reconnects: 0,
             goodbyes: 0,
@@ -430,9 +433,10 @@ pub struct FakeLine(pub Arc<Mutex<PhoneState>>);
 impl DeviceLine for FakeLine {
     type Device = FakePhone;
 
-    async fn connect(&self) -> Result<FakePhone, BatchError> {
+    async fn connect(&self, claim: &TurnClaim) -> Result<FakePhone, BatchError> {
         {
             let mut state = self.0.lock().unwrap();
+            state.claims.push(claim.clone());
             if let Some(err) = state.connect_errors.pop_front() {
                 return Err(err);
             }

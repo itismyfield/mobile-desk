@@ -951,9 +951,9 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
             if categoryID == MacGoalNotification.category && action == MacGoalNotification.stopAction {
                 self.removeMacGoal()
                 if let runtime = self.runtime {
-                    await runtime.stopControlAndPauseMac()
+                    await runtime.stopControlAndMac()
                 } else {
-                    await TunnelIPC.pauseMacControlIfConnected()
+                    await TunnelIPC.stopMacControlIfConnected()
                 }
             } else if categoryID == CallNotificationAction.messageCategory {
                 if action == CallNotificationAction.reply {

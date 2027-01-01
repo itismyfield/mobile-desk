@@ -31,7 +31,11 @@ type GoalEvent struct {
 	Action   string `json:"action"`
 	Goal     string `json:"goal"`
 	IsUpdate bool   `json:"is_update"`
+	Agent    string `json:"agent,omitempty"`
 }
+
+func (GoalEvent) String() string   { return "GoalEvent(redacted)" }
+func (GoalEvent) GoString() string { return "GoalEvent(redacted)" }
 
 type GoalHandlerFunc func(GoalEvent) error
 
@@ -231,13 +235,11 @@ func (r *Relay) SetCallActive(active bool) {
 		seq, shouldClear = r.clearGoalLocked()
 	}
 	r.mu.Unlock()
-	if shouldClear {
-		go r.dispatchGoalClear(seq)
-	}
+	go r.refreshDisplay(seq, shouldClear)
 }
 
 func (r *Relay) clearGoalLocked() (uint64, bool) {
-	if r.activeGoal == "" && !r.goalPresented {
+	if r.activeGoal == "" && !r.goalPresented && r.displayTurn == "" {
 		return 0, false
 	}
 	r.activeGoal = ""
@@ -250,7 +252,9 @@ func (r *Relay) dispatchGoalClear(seq uint64) {
 	r.goalMu.Lock()
 	defer r.goalMu.Unlock()
 	r.mu.Lock()
-	if r.activeGoal != "" || !r.goalPresented {
+	t := r.shownTurnLocked()
+	shown := t != nil && t.id == r.displayTurn
+	if r.activeGoal != "" || shown || (!r.goalPresented && r.displayTurn == "") {
 		r.mu.Unlock()
 		return
 	}
@@ -262,14 +266,14 @@ func (r *Relay) dispatchGoalClear(seq uint64) {
 			r.mu.Lock()
 			if r.activeGoal == "" {
 				r.goalPresented = false
+				r.displayTurn = ""
 			}
 			r.mu.Unlock()
 		}
 	}
 }
 
-func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
-	defer func() { _ = conn.Close() }()
+func (r *Relay) readPostBody(conn net.Conn, br *bufio.Reader, limit int64) ([]byte, bool) {
 	var token string
 	var contentLengthStr string
 	hasContentLength := false
@@ -280,7 +284,7 @@ func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
 	for i := 0; i < 64; i++ {
 		hdr, err := readBoundedLine(br, handshakeReadLimit)
 		if err != nil {
-			return
+			return nil, false
 		}
 		if hdr == "" {
 			break
@@ -313,10 +317,10 @@ func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
 	switch r.authenticatePeer(conn.RemoteAddr(), token) {
 	case peerAuthNotAllowed:
 		writeHTTPJSON(conn, "403 Forbidden", map[string]string{"error": "peer_not_allowed"})
-		return
+		return nil, false
 	case peerAuthUnauthorized:
 		writeHTTPJSON(conn, "401 Unauthorized", map[string]string{"error": "unauthorized"})
-		return
+		return nil, false
 	case peerAuthOK:
 	}
 
@@ -327,23 +331,23 @@ func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
 			writeHTTPJSON(conn, "400 Bad Request", goalErrorResponse{
 				OK: false, Error: "unsupported_transfer_encoding", Footprint: fp, PeakFootprint: peak,
 			})
-			return
+			return nil, false
 		}
 		var err error
-		rawBody, err = io.ReadAll(io.LimitReader(httputil.NewChunkedReader(br), goalMaxBodyBytes+1))
+		rawBody, err = io.ReadAll(io.LimitReader(httputil.NewChunkedReader(br), limit+1))
 		if err != nil {
 			fp, peak := r.readMemoryStats()
 			writeHTTPJSON(conn, "400 Bad Request", goalErrorResponse{
 				OK: false, Error: "bad_request", Footprint: fp, PeakFootprint: peak,
 			})
-			return
+			return nil, false
 		}
-		if len(rawBody) > goalMaxBodyBytes {
+		if int64(len(rawBody)) > limit {
 			fp, peak := r.readMemoryStats()
 			writeHTTPJSON(conn, "413 Payload Too Large", goalErrorResponse{
 				OK: false, Error: "payload_too_large", Footprint: fp, PeakFootprint: peak,
 			})
-			return
+			return nil, false
 		}
 	} else if hasContentLength {
 		if duplicateContentLength {
@@ -351,7 +355,7 @@ func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
 			writeHTTPJSON(conn, "400 Bad Request", goalErrorResponse{
 				OK: false, Error: "invalid_content_length", Footprint: fp, PeakFootprint: peak,
 			})
-			return
+			return nil, false
 		}
 		cl, err := strconv.ParseInt(contentLengthStr, 10, 64)
 		if err != nil || cl < 0 {
@@ -359,31 +363,40 @@ func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
 			writeHTTPJSON(conn, "400 Bad Request", goalErrorResponse{
 				OK: false, Error: "invalid_content_length", Footprint: fp, PeakFootprint: peak,
 			})
-			return
+			return nil, false
 		}
-		if cl > goalMaxBodyBytes {
+		if cl > limit {
 			fp, peak := r.readMemoryStats()
 			writeHTTPJSON(conn, "413 Payload Too Large", goalErrorResponse{
 				OK: false, Error: "payload_too_large", Footprint: fp, PeakFootprint: peak,
 			})
-			return
+			return nil, false
 		}
 		if cl == 0 {
 			fp, peak := r.readMemoryStats()
 			writeHTTPJSON(conn, "400 Bad Request", goalErrorResponse{
 				OK: false, Error: "empty_body", Footprint: fp, PeakFootprint: peak,
 			})
-			return
+			return nil, false
 		}
 		rawBody = make([]byte, cl)
 		if _, err := io.ReadFull(br, rawBody); err != nil {
-			return
+			return nil, false
 		}
 	} else {
 		fp, peak := r.readMemoryStats()
 		writeHTTPJSON(conn, "411 Length Required", goalErrorResponse{
 			OK: false, Error: "length_required", Footprint: fp, PeakFootprint: peak,
 		})
+		return nil, false
+	}
+	return rawBody, true
+}
+
+func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
+	defer func() { _ = conn.Close() }()
+	rawBody, ok := r.readPostBody(conn, br, goalMaxBodyBytes)
+	if !ok {
 		return
 	}
 
@@ -437,7 +450,7 @@ func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
 		})
 		return
 	}
-	if r.attached.owner != OwnerMac || !hasIP || r.attached.remoteIP != remoteIP {
+	if r.attached.owner != OwnerMac || !hasIP || r.turn == nil || r.turn.remoteIP != remoteIP {
 		owner := r.attached.owner
 		r.mu.Unlock()
 		fp, peak := r.readMemoryStats()
@@ -447,6 +460,11 @@ func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
 		return
 	}
 	handler := r.goalHandler
+	agent := ""
+	if t := r.shownTurnLocked(); t != nil {
+		agent = t.agent
+		r.displayTurn = t.id
+	}
 	if isClear {
 		needsClear := r.activeGoal != "" || r.goalPresented
 		r.activeGoal = ""
@@ -454,7 +472,7 @@ func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
 		r.goalSeq++
 		r.mu.Unlock()
 		if needsClear && handler != nil {
-			if err := handler(GoalEvent{Action: "clear"}); err != nil {
+			if err := handler(GoalEvent{Action: "clear", Agent: agent}); err != nil {
 				fp, peak := r.readMemoryStats()
 				writeHTTPJSON(conn, "500 Internal Server Error", goalErrorResponse{
 					OK: false, Error: err.Error(), Footprint: fp, PeakFootprint: peak,
@@ -511,7 +529,7 @@ func (r *Relay) handleHTTPGoal(conn net.Conn, br *bufio.Reader) {
 	seq := r.goalSeq
 	r.mu.Unlock()
 
-	err := handler(GoalEvent{Action: "set", Goal: cleanGoal, IsUpdate: isUpdate})
+	err := handler(GoalEvent{Action: "set", Goal: cleanGoal, IsUpdate: isUpdate, Agent: agent})
 	fp, peak := r.readMemoryStats()
 	if err != nil {
 		r.mu.Lock()
@@ -670,6 +688,10 @@ func (r *Relay) handleHTTPActivityTokens(conn net.Conn, br *bufio.Reader) {
 	paused := r.controlPaused
 	callActive := r.callActive
 	attached := r.attached
+	owns := attached != nil && attached.owner == OwnerMac && hasIP && r.turn != nil && r.turn.remoteIP == remoteIP
+	if owns && r.turn.call {
+		paused = false
+	}
 	tokens := r.activityTokens
 	r.mu.Unlock()
 
@@ -687,7 +709,7 @@ func (r *Relay) handleHTTPActivityTokens(conn net.Conn, br *bufio.Reader) {
 		})
 		return
 	}
-	if attached.owner != OwnerMac || !hasIP || attached.remoteIP != remoteIP {
+	if !owns {
 		writeHTTPJSON(conn, "409 Conflict", map[string]string{"error": "busy", "owner": attached.owner})
 		return
 	}

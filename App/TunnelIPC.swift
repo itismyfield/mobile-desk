@@ -430,6 +430,12 @@ final class TunnelIPC: TunnelControlMessenger {
         }
     }
 
+    func stopMacControl() async throws {
+        guard case .macControlUpdated = try await send(.stopMacControl) else {
+            throw ControlRouteError.tunnelUnavailable
+        }
+    }
+
     func setCallActive(_ active: Bool) async throws {
         guard case .callStateUpdated = try await send(.setCallActive(active)) else {
             throw ControlRouteError.tunnelUnavailable
@@ -442,12 +448,12 @@ final class TunnelIPC: TunnelControlMessenger {
         }
     }
 
-    static func pauseMacControlIfConnected() async {
+    static func stopMacControlIfConnected() async {
         #if os(iOS) && canImport(NetworkExtension)
         guard let id = providerBundleIdentifier(),
               let manager = try? await existing(providerBundleIdentifier: id),
               manager.connection.status == .connected else { return }
-        try? await TunnelIPC(manager: manager, ports: { _ in nil }).setMacControlPaused(true)
+        try? await TunnelIPC(manager: manager, ports: { _ in nil }).stopMacControl()
         #endif
     }
 

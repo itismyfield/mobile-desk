@@ -17,7 +17,7 @@ struct ControlLiveActivityWidget: Widget {
         ActivityConfiguration(for: ControlActivityAttributes.self) { context in
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label(context.state.source.displayTitle, systemImage: context.state.source.symbolName)
+                    Label(context.state.source.currentTitle, systemImage: context.state.source.symbolName)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
                     Text(context.state.goalText)
@@ -43,7 +43,7 @@ struct ControlLiveActivityWidget: Widget {
                             Text("callTaskNeedsAnswer")
                                 .foregroundStyle(.orange)
                         } else {
-                            Text(context.state.source.displayTitle)
+                            Text(context.state.source.currentTitle)
                         }
                     }
                     .font(.subheadline.weight(.semibold))
@@ -69,7 +69,7 @@ struct ControlLiveActivityWidget: Widget {
             } compactLeading: {
                 Image(systemName: needsAnswer ? "questionmark.circle.fill" : context.state.source.symbolName)
                     .foregroundStyle(needsAnswer ? .orange : .green)
-                    .accessibilityLabel(needsAnswer ? Text("callTaskNeedsAnswer") : Text(context.state.source.displayTitle))
+                    .accessibilityLabel(needsAnswer ? Text("callTaskNeedsAnswer") : Text(context.state.source.currentTitle))
             } compactTrailing: {
                 if needsAnswer {
                     Text("callTaskNeedsAnswer")
@@ -91,9 +91,16 @@ struct ControlLiveActivityWidget: Widget {
             } minimal: {
                 Image(systemName: needsAnswer ? "questionmark.circle.fill" : context.state.source.symbolName)
                     .foregroundStyle(needsAnswer ? .orange : .primary)
-                    .accessibilityLabel(needsAnswer ? Text("callTaskNeedsAnswer") : Text(context.state.source.displayTitle))
+                    .accessibilityLabel(needsAnswer ? Text("callTaskNeedsAnswer") : Text(context.state.source.currentTitle))
             }
         }
+    }
+}
+
+private extension ControlActivitySource {
+    var currentTitle: String {
+        guard self == .homeAgent else { return displayTitle }
+        return SharedWidgetStore.live().controlAgent() ?? displayTitle
     }
 }
 

@@ -34,6 +34,7 @@ pub struct GoalTimings {
     pub token_retry: Duration,
     pub start_give_up: Duration,
     pub pause_hold: Duration,
+    pub turn_hold: Duration,
 }
 
 impl Default for GoalTimings {
@@ -46,6 +47,7 @@ impl Default for GoalTimings {
             token_retry: Duration::from_millis(500),
             start_give_up: Duration::from_secs(APNS_STALE_AFTER_SECS),
             pause_hold: Duration::from_secs(600),
+            turn_hold: Duration::from_secs(120),
         }
     }
 }
@@ -64,7 +66,10 @@ pub enum GoalDaemonRequest {
     },
     Status,
     Stop,
-    Control(DeviceRequest),
+    Release {
+        turn: String,
+    },
+    Control(Box<DeviceRequest>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -345,6 +350,7 @@ struct GoalWorkerState {
     last_sent_at: Option<Instant>,
     disconnected_since: Option<Instant>,
     paused_since: Option<Instant>,
+    in_turn: bool,
     display_unconfirmed: bool,
     in_flight_set: bool,
     last_outcome: Option<GoalDaemonReply>,
@@ -539,7 +545,7 @@ impl GoalDaemon {
                 health_poll
             }
             GoalDisplay::LiveActivity { .. } => match st.paused_since {
-                Some(since) => return Some(since + self.timings.pause_hold),
+                Some(since) => return Some(since + self.hold(st)),
                 None => health_poll,
             },
             GoalDisplay::WaitingForDevice {
@@ -556,8 +562,19 @@ impl GoalDaemon {
         Some(last_check + interval)
     }
 
-    async fn on_agent_returned(&self) {
-        self.state.lock().await.paused_since = None;
+    fn hold(&self, st: &GoalWorkerState) -> Duration {
+        if st.in_turn {
+            self.timings.turn_hold
+        } else {
+            self.timings.pause_hold
+        }
+    }
+
+    async fn on_agent_returned(&self, in_turn: bool) {
+        let mut st = self.state.lock().await;
+        st.paused_since = None;
+        st.in_turn = in_turn;
+        drop(st);
         self.wake.notify_one();
     }
 
@@ -762,7 +779,7 @@ impl GoalDaemon {
             }
             let hold_over = st
                 .paused_since
-                .is_some_and(|since| since.elapsed() >= self.timings.pause_hold);
+                .is_some_and(|since| since.elapsed() >= self.hold(&st));
             match reply.as_ref().map(|r| (r.error.as_deref(), r.call_active)) {
                 Some((None, false)) => match &st.display {
                     GoalDisplay::WaitingForDevice {
@@ -1285,20 +1302,19 @@ async fn handle_client(
                 .goal
                 .as_deref()
                 .and_then(|goal| validate_goal(goal, &[]).ok());
+            let in_turn = request.turn.is_some();
             let show_goal = move || {
                 tokio::spawn(async move {
-                    match goal {
-                        Some(goal) => {
-                            let set = DesiredAction::Set(goal);
-                            daemon.enqueue_and_maybe_wait(set, false).await;
-                        }
-                        None => daemon.on_agent_returned().await,
+                    daemon.on_agent_returned(in_turn).await;
+                    if let Some(goal) = goal {
+                        let set = DesiredAction::Set(goal);
+                        daemon.enqueue_and_maybe_wait(set, false).await;
                     }
                 });
             };
             let mut gone = String::new();
             return tokio::select! {
-                result = device.run(request, show_goal) => {
+                result = device.run(*request, show_goal) => {
                     let reply = ControlReply { result };
                     send_line(&mut write_half, &reply).await
                 }
@@ -1334,6 +1350,18 @@ async fn handle_client(
                 ..Default::default()
             }
         }
+        Ok(GoalDaemonRequest::Release { turn }) => {
+            let last = match &device {
+                Some(device) => device.release(turn).await,
+                None => false,
+            };
+            if last {
+                daemon
+                    .enqueue_and_maybe_wait(DesiredAction::Clear, false)
+                    .await;
+            }
+            GoalDaemonReply::queued()
+        }
         Ok(GoalDaemonRequest::Stop) => {
             stop.notify_one();
             GoalDaemonReply::ok_event(None, "stopping")
@@ -1362,7 +1390,7 @@ pub async fn run_on_daemon(sock_path: &Path, request: DeviceRequest) -> Option<C
             "delivery_uncertain": true,
         })))
     };
-    if send_line(&mut stream, &GoalDaemonRequest::Control(request))
+    if send_line(&mut stream, &GoalDaemonRequest::Control(Box::new(request)))
         .await
         .is_err()
     {

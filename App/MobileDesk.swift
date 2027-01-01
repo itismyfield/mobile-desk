@@ -280,7 +280,7 @@ final class MobileDeskAppDelegate: NSObject, UIApplicationDelegate {
     ) -> Bool {
         #if canImport(ActivityKit) && canImport(AppIntents)
         ControlActivityStopBus.shared.registerFallback {
-            await TunnelIPC.pauseMacControlIfConnected()
+            await TunnelIPC.stopMacControlIfConnected()
             await ControlLiveActivityManager.endAllHomeAgentImmediate()
         }
         ActivityPushTokenObserver.shared.start { snapshot in
@@ -849,13 +849,15 @@ enum TunnelProxyProvisioner {
         #endif
     }
 
-    static func resumeMacControl() async throws -> TunnelProxyStatus {
+    static func updateMacControl(
+        _ update: @MainActor (TunnelIPC) async throws -> Void
+    ) async throws -> TunnelProxyStatus {
         #if canImport(NetworkExtension)
         guard let id = TunnelIPC.providerBundleIdentifier(),
               let saved = try await TunnelIPC.existing(providerBundleIdentifier: id),
               saved.connection.status == .connected else { throw ControlRouteError.tunnelUnavailable }
         let ipc = TunnelIPC(manager: saved, ports: { _ in nil })
-        try await ipc.setMacControlPaused(false)
+        try await update(ipc)
         return try await ipc.proxyStatus()
         #else
         throw ControlRouteError.tunnelUnavailable
