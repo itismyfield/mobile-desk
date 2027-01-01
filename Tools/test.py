@@ -14,6 +14,15 @@ PLAN = {}
 DEVICE_CHECK_BUILDS = (((), ""), (("-D", "MOBILE_DESK_DEVICE_CHECK"), "-device"))
 BRIDGE_SOURCES = tuple(sorted(str(path.relative_to(ROOT)) for path in (ROOT / "App/Bridge").glob("*.swift")))
 CARD_SOURCES = ("App/AgentCardSurface.swift", "App/CardInbox.swift", "App/CrateDeviceIdentity.swift")
+PEER_SOURCES = (
+    "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
+    "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
+    "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift",
+    "App/CallCoordinator.swift", "App/ControlExecutor.swift",
+    "App/DeviceControlRoute.swift", "App/SkydiveAuth.swift", "App/SkydiveChannelCodec.swift",
+    "App/EchoBargeInFilter.swift", "App/SkydiveTransport.swift", "App/SystemCallAudio.swift",
+    "App/WebRTCPeerAdapter.swift", "App/SkydiveBrowserAuth.swift",
+)
 CHAT_MODEL_SOURCES = tuple(f"App/Chat/{name}.swift" for name in (
     "ChatCards", "ChatModel", "ChatModelConnection", "ChatModelSending", "ChatNavigation", "ChatScroll", "ChatTimeline",
 ))
@@ -466,6 +475,19 @@ def chat_model_check():
     check("build/chat-model-check")
 
 
+def webrtc_audio_check():
+    folder = Path("build/webrtc-stand-in")
+    folder.mkdir(exist_ok=True)
+    tool("swiftc", "-swift-version", "5", "-parse-as-library", "-module-name", "WebRTC",
+         "-emit-module", "-emit-module-path", str(folder / "WebRTC.swiftmodule"),
+         "-emit-library", "-static", "Tools/WebRTCStandIn.swift", "-o", str(folder / "libWebRTC.a"), output=PIPE)
+    for flags, suffix in DEVICE_CHECK_BUILDS:
+        binary = "build/webrtc-audio-check" + suffix
+        check("swiftc", *flags, "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+              "-I", str(folder), "-L", str(folder), "-lWebRTC", *PEER_SOURCES, "Tools/WebRTCAudioCheck.swift", "-o", binary)
+        check(binary)
+
+
 def portable_swift_checks():
     localization_check()
     bridge_event_check()
@@ -622,23 +644,13 @@ def portable_swift_checks():
     check("build/control-socket-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "WEBRTC_PEER_CHECK",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
-          "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
-          "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift",
-          "App/CallCoordinator.swift", "App/ControlExecutor.swift",
-          "App/DeviceControlRoute.swift", "App/SkydiveAuth.swift", "App/SkydiveChannelCodec.swift",
-          "App/EchoBargeInFilter.swift", "App/SkydiveTransport.swift", "App/SystemCallAudio.swift",
-          "App/WebRTCPeerAdapter.swift", "App/SkydiveBrowserAuth.swift", "Tools/WebRTCPeerCheck.swift",
+          *PEER_SOURCES, "Tools/WebRTCPeerCheck.swift",
           "-o", "build/webrtc-peer-check")
     check("build/webrtc-peer-check")
+    if sys.platform == "darwin":
+        webrtc_audio_check()
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-          "App/CallProfile.swift", "App/SkillDocument.swift", "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
-          "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
-          "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift", "App/CallContextLoader.swift", "App/MementoClient.swift",
-          "App/CallCoordinator.swift", "App/ControlExecutor.swift",
-          "App/DeviceControlRoute.swift", "App/SkydiveAuth.swift", "App/SkydiveChannelCodec.swift",
-          "App/EchoBargeInFilter.swift", "App/SkydiveTransport.swift", "App/SystemCallAudio.swift",
-          "App/WebRTCPeerAdapter.swift", "App/SkydiveBrowserAuth.swift", "App/ScreenShareCapture.swift",
+          *PEER_SOURCES, "App/ScreenShareCapture.swift",
           "Tools/ScreenShareCaptureCheck.swift", "-o", "build/screen-share-capture-check")
     check("build/screen-share-capture-check")
     control_enrollment_check()

@@ -11,7 +11,13 @@ Each JSON file here is one check that a runner plays on a test iPad before a cha
 
 - The iPad and the app use Korean, because steps find things by the text on the screen.
 - The app is signed in to ChatGPT, **ChatGPT** with **화면 조작** (Screen control) is chosen for calls, and device control is set up. `share` cannot start a call in Skydive mode.
-- The app is built with the `MOBILE_DESK_DEVICE_CHECK` compilation condition. That build ignores what dictation hears during calls and speaks at volume 0, so nearby voices do not reach the call and the check makes no noise. Other builds do not change.
+- The app is built with the `MOBILE_DESK_DEVICE_CHECK` compilation condition, so nearby voices do not reach the call and the check makes no noise. Typed text works in every call type. Other builds do not change.
+
+| Call type | Microphone | Voice |
+| --- | --- | --- |
+| Skydive, with or without screen sharing | The call sends silence from start to end. Reconnecting or turning the microphone back on does not change this. | The voice from ChatGPT arrives but makes no sound. |
+| Screen control | The app ignores what dictation hears. | The app speaks at volume 0. |
+| Agent on a Mac | The app ignores what dictation hears. | The app speaks at volume 0. |
 
 ## File
 
