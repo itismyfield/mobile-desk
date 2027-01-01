@@ -50,12 +50,7 @@ struct BridgeTaskFinishedEvent: Codable, Sendable, Equatable {
     }
 
     static func sanitizeField(_ raw: String, maxUTF8Bytes: Int = 180) -> String {
-        var cleaned = raw.replacingOccurrences(
-            of: #"\[\[mobiledesk:[^\]]*\]\]"#,
-            with: "",
-            options: .regularExpression
-        )
-        cleaned = cleaned.unicodeScalars
+        let cleaned = CallMarker.removed(from: raw).unicodeScalars
             .filter { !CharacterSet.controlCharacters.contains($0) || $0 == "\n" || $0 == "\t" }
             .map(String.init)
             .joined()

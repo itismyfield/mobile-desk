@@ -73,14 +73,15 @@ enum CallContextLoader {
     }
 
     static func load(
-        baseRules: String, profileStore: CallProfileStore, memories: [CallInstructionAssembler.MemoryNote]
+        baseRules: String, profileStore: CallProfileStore, memories: [CallInstructionAssembler.MemoryNote],
+        route: CallRoute = .skydive
     ) throws -> CallInstructionPacket {
-        try load(baseRules: baseRules, profile: profileStore.load(), memories: memories)
+        try load(baseRules: baseRules, profile: profileStore.load(), memories: memories, route: route)
     }
 
     static func load(
         baseRules: String, profile: CallProfile, memories: [CallInstructionAssembler.MemoryNote],
-        computerVideoSize: (width: Int, height: Int)? = nil
+        computerVideoSize: (width: Int, height: Int)? = nil, route: CallRoute = .skydive
     ) throws -> CallInstructionPacket {
         try profile.validate()
         do {
@@ -89,11 +90,12 @@ enum CallContextLoader {
                 enabledSkills: profile.skills.map {
                     .init(title: $0.title, steps: $0.steps, enabled: $0.enabled)
                 },
-                memoryNotes: memories, computerVideoSize: computerVideoSize
+                memoryNotes: memories, computerVideoSize: computerVideoSize, route: route
             )
         } catch CallInstructionError.tooLong {
             let template = try CallInstructionAssembler.assemble(
-                baseRules: "", ownerPrompt: "", enabledSkills: [], memoryNotes: [], computerVideoSize: computerVideoSize
+                baseRules: "", ownerPrompt: "", enabledSkills: [], memoryNotes: [],
+                computerVideoSize: computerVideoSize, route: route
             )
             return try CallInstructionPacket(template: template, baseRules: baseRules, profile: profile, memories: memories)
         }

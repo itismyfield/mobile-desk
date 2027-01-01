@@ -85,6 +85,10 @@
 | goal | text는 민감 정보를 뺀 짧은 목표 |
 | ask | text로 질문하고 묶음을 끝냄 |
 | answer | text로 마지막 답변을 하고 묶음을 끝냄 |
+| remember, remember_auto | 선택 topic과 content를 저장한다 |
+| recall | query로 저장한 기억을 찾는다 |
+
+마지막 두 줄의 명령은 `App/CallAction.swift`의 동작 목록에서 나온다. 목록에 동작을 더하면 이 모드에서도 같은 이름과 값으로 쓸 수 있다. remember와 recall은 결과를 기다리므로 묶음을 끝낸다. 결과는 다음 요청의 `Action results`에 상태(succeeded, failed, running)와 함께 들어간다. 그 앞이나 뒤에 온 answer와 fail은 말하지 않고, 결과를 본 모델이 다시 답한다. remember_auto는 goal처럼 처리하며 요청을 늘리지 않는다. 동작을 실행하는 중에 새 발화가 오면 동작은 끝까지 하고, 결과를 다음 요청에 알린다. 글 필드에 `[[mobiledesk:` 표식이 들어 있으면 말하거나 입력하지 않고 malformed로 처리한다.
 
 외부 제공자가 직접 명령을 실행하지 않는다. 모든 구현은 같은 Swift 계약을 따른다.
 

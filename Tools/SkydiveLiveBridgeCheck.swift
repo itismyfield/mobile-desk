@@ -164,6 +164,11 @@ private final class Events: SkydiveTransportEvents, SkydiveCommandHost {
     func stopControl() async { await call?.stopControl() }
     func showInk(_ text: String?) async {}
     func clearAnnotations() {}
+    private let unused = CallActionResult(succeeded: false, lines: [])
+    func rememberMemory(topic: String, content: String, callID: Int?) async -> CallActionResult { unused }
+    func rememberMemoryAuto(topic: String, content: String, callID: Int?) -> CallActionResult { unused }
+    func lookUpMemory(query: String, callID: Int?) async -> CallActionResult { unused }
+    func deliverResult(of request: CallActionRequest, label: String, callID: Int?) -> Bool { false }
     func execute(_ step: ControlStep) async -> ControlExecutionResult {
         guard let call else { return .rejected(.notArmed) }
         guard (try? await call.prepareRoute()) != nil else { return .rejected(.routeLost) }
