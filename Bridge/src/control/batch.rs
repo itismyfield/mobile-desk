@@ -1,5 +1,6 @@
 use crate::control::clock::only_time_passed;
 use crate::control::coords::{CoordsError, DisplayMetrics};
+use mobile_desk_control::ddi::DdiError;
 use mobile_desk_control::input::{Point, SETTINGS_BUNDLE, SETTINGS_SCREENS, settings_url};
 use mobile_desk_control::typing::{self, Stopped, Typist};
 use serde::{Deserialize, Serialize};
@@ -372,6 +373,7 @@ pub enum BatchError {
     InvalidAction(String),
     Driver(String),
     NotSent(String),
+    DeveloperImage(DdiError),
     ActionFailed {
         executed: usize,
         delivery_uncertain: bool,
@@ -400,6 +402,15 @@ impl fmt::Display for BatchError {
             Self::Coords(err) => write!(f, "{err}"),
             Self::InvalidAction(msg) => write!(f, "invalid batch action: {msg}"),
             Self::Driver(msg) | Self::NotSent(msg) => write!(f, "device driver error: {msg}"),
+            Self::DeveloperImage(DdiError::NotConfigured) => write!(
+                f,
+                "이 Mac에 Xcode 개발자 이미지가 없습니다. Xcode를 설치하거나 폰에서 Mobile Desk를 열어 주세요 (ddi_not_mounted)"
+            ),
+            Self::DeveloperImage(err) => write!(
+                f,
+                "폰에 개발자 이미지를 올리지 못했습니다. 다시 시도하거나 폰에서 Mobile Desk를 열어 주세요 ({})",
+                err.detail()
+            ),
             Self::ActionFailed {
                 executed, error, ..
             } => write!(f, "action {executed} failed: {error}"),
@@ -811,12 +822,7 @@ pub fn is_retriable_presend_error(err: &BatchError) -> bool {
         || msg.starts_with("proxy error:")
         || msg == "proxy address required"
         || msg == "invalid proxy token"
-        || msg == "empty proxy header"
-        || msg == "invalid proxy tunnel parameters"
-        || msg == "proxy header exceeds limit"
         || msg.starts_with("invalid proxy header")
-        || msg.starts_with("proxy header not UTF-8")
-        || msg.starts_with("encode attach request failed:")
         || msg.starts_with("usbmuxd address error:")
         || msg == "session reconnect unsupported"
         || msg == "session reconnect target unavailable")

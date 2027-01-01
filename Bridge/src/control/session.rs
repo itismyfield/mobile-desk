@@ -84,6 +84,9 @@ pub fn failure(err: &BatchError) -> Value {
             "error": INNER_UNAVAILABLE_GUIDANCE,
         });
     }
+    if let BatchError::DeveloperImage(err) = err {
+        return json!({ "ok": false, "code": err.detail(), "error": error });
+    }
     json!({ "ok": false, "error": error })
 }
 

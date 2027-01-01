@@ -37,7 +37,7 @@ struct CatchUpBundleBanner: View {
             deckButton
         } else if let message = store.bannerWarningMessage {
             Button {
-                Task { await store.refreshFromBridge() }
+                Task { await store.reload() }
             } label: {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {

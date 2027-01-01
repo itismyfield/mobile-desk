@@ -20,25 +20,26 @@ use idevice::{
     rsd::RsdHandshake,
     tcp::{adapter::Adapter, handle::AdapterHandle},
     usbmuxd::UsbmuxdAddr,
+    xpc::default_handshake_uuid,
 };
-use mobile_desk_control::Status;
+use mobile_desk_control::ddi::{AppleTss, ImageSource, LiveDdiBackend, TssTransport, ensure_image};
 use mobile_desk_control::input::{HID_READY_WAIT, Point, launch_url_allowed};
+use mobile_desk_control::proxy::{AttachError, attach_proxy_stream};
 use mobile_desk_control::screen_text::{self, Screen};
+use mobile_desk_control::{Cancel, Deadline, Status};
 use plist::Value;
-use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
-use std::net::Ipv6Addr;
-use std::pin::Pin;
+use std::path::Path;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
+use uuid::Uuid;
 
 const DEVICE_INFO_SERVICE: &str = "com.apple.coredevice.deviceinfo";
 const APP_SERVICE: &str = "com.apple.coredevice.appservice";
@@ -48,408 +49,27 @@ const DVT_SERVICE: &str = "com.apple.instruments.dtservicehub";
 const GET_DISPLAY_INFO: &str = "com.apple.coredevice.feature.getdisplayinfo";
 const LAUNCH_APPLICATION: &str = "com.apple.coredevice.feature.launchapplication";
 
-const MIN_IPV6_PACKET_LEN: usize = 40;
-const MAX_IPV6_PACKET_LEN: usize = 65575;
-const MAX_PROXY_HEADER_LEN: usize = 8192;
-const MAX_QUEUED_WIRE_OUT: usize = 262_144;
 const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PROXY_ATTACH_TIMEOUT: Duration = Duration::from_secs(12);
+const IMAGE_LIMIT_NS: u64 = 60_000_000_000;
+const XCODE_IMAGE: &str = "/Library/Developer/DeveloperDiskImages/iOS_DDI/Restore";
 
 pub const INNER_UNAVAILABLE_GUIDANCE: &str =
     "폰에서 비행기 모드를 잠깐 켰다 꺼 주세요 (inner_unavailable)";
 
 type Wire = Box<dyn ReadWrite>;
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub struct ProxyTunnelInfo {
-    pub client_address: Ipv6Addr,
-    pub server_address: Ipv6Addr,
-    pub mtu: u16,
-    pub server_rsd_port: u16,
-    #[serde(default)]
-    pub footprint: u64,
-    #[serde(default)]
-    pub peak_footprint: u64,
-}
-
-#[derive(Deserialize)]
-struct ProxyErrorEnvelope {
-    error: String,
-}
-
-pub fn parse_proxy_tunnel_info(line: &str) -> Result<ProxyTunnelInfo, BatchError> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return Err(BatchError::Driver("empty proxy header".into()));
-    }
-    if let Ok(err_env) = serde_json::from_str::<ProxyErrorEnvelope>(trimmed) {
-        if err_env.error == "inner_unavailable" {
-            return Err(BatchError::Driver(INNER_UNAVAILABLE_GUIDANCE.into()));
+fn attach_failed(err: AttachError) -> BatchError {
+    BatchError::Driver(match err {
+        AttachError::Token => "invalid proxy token".into(),
+        AttachError::Header => "invalid proxy header".into(),
+        AttachError::Transport(io::ErrorKind::UnexpectedEof) => "proxy closed before header".into(),
+        AttachError::Transport(kind) => format!("proxy attach failed: {kind}"),
+        AttachError::Rejected { error, .. } if error == "inner_unavailable" => {
+            INNER_UNAVAILABLE_GUIDANCE.into()
         }
-        return Err(BatchError::Driver(format!(
-            "proxy error: {}",
-            err_env.error
-        )));
-    }
-    let info: ProxyTunnelInfo = serde_json::from_str(trimmed)
-        .map_err(|err| BatchError::Driver(format!("invalid proxy header JSON: {err}")))?;
-    if info.server_rsd_port == 0
-        || !(1280..=16000).contains(&info.mtu)
-        || info.client_address == info.server_address
-        || [info.client_address, info.server_address].iter().any(|ip| {
-            ip.is_unspecified() || ip.is_multicast() || ip.is_loopback() || ip.to_ipv4().is_some()
-        })
-    {
-        return Err(BatchError::Driver("invalid proxy tunnel parameters".into()));
-    }
-    Ok(info)
-}
-
-pub struct PrefixedStream<S> {
-    prefix: Vec<u8>,
-    offset: usize,
-    inner: S,
-}
-
-impl<S> fmt::Debug for PrefixedStream<S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PrefixedStream")
-            .field(
-                "remaining_prefix",
-                &(self.prefix.len().saturating_sub(self.offset)),
-            )
-            .finish()
-    }
-}
-
-impl<S> PrefixedStream<S> {
-    pub fn new(prefix: Vec<u8>, inner: S) -> Self {
-        Self {
-            prefix,
-            offset: 0,
-            inner,
-        }
-    }
-}
-
-impl<S: AsyncRead + Unpin> AsyncRead for PrefixedStream<S> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        if this.offset < this.prefix.len() {
-            let avail = &this.prefix[this.offset..];
-            let n = avail.len().min(buf.remaining());
-            buf.put_slice(&avail[..n]);
-            this.offset += n;
-            if this.offset == this.prefix.len() {
-                this.prefix.clear();
-                this.offset = 0;
-            }
-            return Poll::Ready(Ok(()));
-        }
-        Pin::new(&mut this.inner).poll_read(cx, buf)
-    }
-}
-
-impl<S: AsyncWrite + Unpin> AsyncWrite for PrefixedStream<S> {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
-    }
-}
-
-pub struct ProxyPacketStream<S> {
-    inner: S,
-    wire_in: Vec<u8>,
-    read_plain: Vec<u8>,
-    read_plain_off: usize,
-    write_plain: Vec<u8>,
-    wire_out: Vec<u8>,
-    wire_out_off: usize,
-}
-
-impl<S> fmt::Debug for ProxyPacketStream<S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ProxyPacketStream")
-            .field("wire_in", &self.wire_in.len())
-            .field(
-                "wire_out",
-                &(self.wire_out.len().saturating_sub(self.wire_out_off)),
-            )
-            .finish()
-    }
-}
-
-impl<S> ProxyPacketStream<S> {
-    pub fn new(inner: S) -> Self {
-        Self {
-            inner,
-            wire_in: Vec::new(),
-            read_plain: Vec::new(),
-            read_plain_off: 0,
-            write_plain: Vec::new(),
-            wire_out: Vec::new(),
-            wire_out_off: 0,
-        }
-    }
-
-    fn validate_ipv6_packet(pkt: &[u8]) -> bool {
-        if !(MIN_IPV6_PACKET_LEN..=MAX_IPV6_PACKET_LEN).contains(&pkt.len()) {
-            return false;
-        }
-        if pkt[0] >> 4 != 6 {
-            return false;
-        }
-        let expected = MIN_IPV6_PACKET_LEN + usize::from(u16::from_be_bytes([pkt[4], pkt[5]]));
-        expected == pkt.len()
-    }
-
-    fn drain_wire_out(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>>
-    where
-        S: AsyncWrite + Unpin,
-    {
-        while self.wire_out_off < self.wire_out.len() {
-            match Pin::new(&mut self.inner).poll_write(cx, &self.wire_out[self.wire_out_off..]) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                Poll::Ready(Ok(0)) => {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::WriteZero,
-                        "proxy transport accepted zero bytes",
-                    )));
-                }
-                Poll::Ready(Ok(n)) => {
-                    self.wire_out_off += n;
-                }
-            }
-        }
-        self.wire_out.clear();
-        self.wire_out_off = 0;
-        Poll::Ready(Ok(()))
-    }
-
-    fn frame_pending_outbound(&mut self) -> io::Result<()> {
-        while self.write_plain.len() >= MIN_IPV6_PACKET_LEN {
-            if self.write_plain[0] >> 4 != 6 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "non-IPv6 outbound packet",
-                ));
-            }
-            let total = MIN_IPV6_PACKET_LEN
-                + usize::from(u16::from_be_bytes([
-                    self.write_plain[4],
-                    self.write_plain[5],
-                ]));
-            if total > MAX_IPV6_PACKET_LEN {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "oversized outbound IPv6 packet",
-                ));
-            }
-            if self.write_plain.len() < total {
-                break;
-            }
-            self.wire_out
-                .extend_from_slice(&(total as u32).to_be_bytes());
-            self.wire_out.extend_from_slice(&self.write_plain[..total]);
-            self.write_plain.drain(..total);
-        }
-        Ok(())
-    }
-}
-
-impl<S: AsyncRead + Unpin> AsyncRead for ProxyPacketStream<S> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        loop {
-            if this.read_plain_off < this.read_plain.len() {
-                let avail = &this.read_plain[this.read_plain_off..];
-                let n = avail.len().min(buf.remaining());
-                buf.put_slice(&avail[..n]);
-                this.read_plain_off += n;
-                if this.read_plain_off == this.read_plain.len() {
-                    this.read_plain.clear();
-                    this.read_plain_off = 0;
-                }
-                return Poll::Ready(Ok(()));
-            }
-
-            if this.wire_in.len() >= 4 {
-                let frame_len = u32::from_be_bytes([
-                    this.wire_in[0],
-                    this.wire_in[1],
-                    this.wire_in[2],
-                    this.wire_in[3],
-                ]) as usize;
-                if !(MIN_IPV6_PACKET_LEN..=MAX_IPV6_PACKET_LEN).contains(&frame_len) {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "invalid proxy frame length",
-                    )));
-                }
-                if this.wire_in.len() >= 4 + frame_len {
-                    let pkt = &this.wire_in[4..4 + frame_len];
-                    if !Self::validate_ipv6_packet(pkt) {
-                        return Poll::Ready(Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "invalid IPv6 packet in proxy frame",
-                        )));
-                    }
-                    this.read_plain.extend_from_slice(pkt);
-                    this.wire_in.drain(..4 + frame_len);
-                    continue;
-                }
-            }
-
-            let mut tmp = [0u8; 16384];
-            let mut tmp_buf = ReadBuf::new(&mut tmp);
-            match Pin::new(&mut this.inner).poll_read(cx, &mut tmp_buf) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                Poll::Ready(Ok(())) => {
-                    let n = tmp_buf.filled().len();
-                    if n == 0 {
-                        if this.wire_in.is_empty() {
-                            return Poll::Ready(Ok(()));
-                        }
-                        return Poll::Ready(Err(io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "truncated proxy frame",
-                        )));
-                    }
-                    this.wire_in.extend_from_slice(&tmp[..n]);
-                }
-            }
-        }
-    }
-}
-
-impl<S: AsyncWrite + Unpin> AsyncWrite for ProxyPacketStream<S> {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        data: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let this = self.get_mut();
-        if this.wire_out.len().saturating_sub(this.wire_out_off) >= MAX_QUEUED_WIRE_OUT {
-            match this.drain_wire_out(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                Poll::Ready(Ok(())) => {}
-            }
-        }
-        this.write_plain.extend_from_slice(data);
-        if let Err(err) = this.frame_pending_outbound() {
-            return Poll::Ready(Err(err));
-        }
-        if let Poll::Ready(Err(err)) = this.drain_wire_out(cx) {
-            return Poll::Ready(Err(err));
-        }
-        Poll::Ready(Ok(data.len()))
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        if let Err(err) = this.frame_pending_outbound() {
-            return Poll::Ready(Err(err));
-        }
-        match this.drain_wire_out(cx) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-            Poll::Ready(Ok(())) => {}
-        }
-        Pin::new(&mut this.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        match this.drain_wire_out(cx) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-            Poll::Ready(Ok(())) => {}
-        }
-        Pin::new(&mut this.inner).poll_shutdown(cx)
-    }
-}
-
-pub async fn attach_proxy_stream<S>(
-    mut stream: S,
-    token: &str,
-) -> Result<(ProxyTunnelInfo, ProxyPacketStream<PrefixedStream<S>>), BatchError>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + Sync + fmt::Debug + 'static,
-{
-    if token.is_empty() || token.contains('\n') || token.contains('\r') {
-        return Err(BatchError::Driver("invalid proxy token".into()));
-    }
-    let mut attach = serde_json::to_vec(&serde_json::json!({
-        "op": "attach",
-        "token": token,
-    }))
-    .map_err(|err| BatchError::Driver(format!("encode attach request failed: {err}")))?;
-    attach.push(b'\n');
-    stream
-        .write_all(&attach)
-        .await
-        .map_err(|err| BatchError::Driver(format!("proxy attach write failed: {err}")))?;
-    stream
-        .flush()
-        .await
-        .map_err(|err| BatchError::Driver(format!("proxy attach flush failed: {err}")))?;
-
-    let mut reader = BufReader::new(stream);
-    let mut line_bytes = Vec::new();
-    loop {
-        let available = reader
-            .fill_buf()
-            .await
-            .map_err(|err| BatchError::Driver(format!("proxy header read failed: {err}")))?;
-        if available.is_empty() {
-            return Err(BatchError::Driver("proxy closed before header".into()));
-        }
-        if let Some(pos) = available.iter().position(|b| *b == b'\n') {
-            if line_bytes.len() + pos > MAX_PROXY_HEADER_LEN {
-                return Err(BatchError::Driver("proxy header exceeds limit".into()));
-            }
-            line_bytes.extend_from_slice(&available[..pos]);
-            reader.consume(pos + 1);
-            break;
-        }
-        let take = available.len();
-        if line_bytes.len() + take > MAX_PROXY_HEADER_LEN {
-            return Err(BatchError::Driver("proxy header exceeds limit".into()));
-        }
-        line_bytes.extend_from_slice(available);
-        reader.consume(take);
-    }
-    let line = String::from_utf8(line_bytes)
-        .map_err(|err| BatchError::Driver(format!("proxy header not UTF-8: {err}")))?;
-    let info = parse_proxy_tunnel_info(&line)?;
-    let leftover = reader.buffer().to_vec();
-    let inner = reader.into_inner();
-    Ok((
-        info,
-        ProxyPacketStream::new(PrefixedStream::new(leftover, inner)),
-    ))
+        AttachError::Rejected { error, .. } => format!("proxy error: {error}"),
+    })
 }
 
 pub fn build_launch_no_activate_options(
@@ -689,7 +309,7 @@ pub struct LiveDeviceSession {
 
 impl LiveDeviceSession {
     async fn query_display(
-        adapter: &mut AdapterHandle,
+        provider: &mut impl RsdProvider,
         rsd: &RsdHandshake,
     ) -> Result<DisplayMetrics, BatchError> {
         let info_port = rsd
@@ -697,7 +317,7 @@ impl LiveDeviceSession {
             .get(DEVICE_INFO_SERVICE)
             .map(|s| s.port)
             .ok_or_else(|| BatchError::Driver("deviceinfo service unavailable".into()))?;
-        let info_socket = adapter
+        let info_socket = provider
             .connect_to_service_port(info_port)
             .await
             .map_err(|err| BatchError::Driver(format!("deviceinfo connect failed: {err}")))?;
@@ -719,21 +339,43 @@ impl LiveDeviceSession {
         Self::query_display(&mut transport.adapter, &transport.rsd).await
     }
 
-    async fn from_adapter(
-        mut adapter: AdapterHandle,
+    async fn open_phone<P: RsdProvider, T: TssTransport>(
+        provider: &mut P,
         rsd_port: u16,
-        host_uuid: Option<uuid::Uuid>,
-    ) -> Result<Self, BatchError> {
-        let rsd_socket = adapter
+        host_uuid: Uuid,
+        tss: &T,
+        source: Option<ImageSource<'_>>,
+    ) -> Result<(RsdHandshake, DisplayMetrics), BatchError> {
+        let rsd_socket = provider
             .connect_to_service_port(rsd_port)
             .await
             .map_err(|err| BatchError::Driver(format!("RSD connect failed: {err}")))?;
-        let rsd = match host_uuid {
-            Some(uuid) => RsdHandshake::new_with_uuid(rsd_socket, uuid).await,
-            None => RsdHandshake::new(rsd_socket).await,
-        }
-        .map_err(|err| BatchError::Driver(format!("RSD handshake failed: {err}")))?;
-        let display = Self::query_display(&mut adapter, &rsd).await?;
+        let mut rsd = RsdHandshake::new_with_uuid(rsd_socket, host_uuid)
+            .await
+            .map_err(|err| BatchError::Driver(format!("RSD handshake failed: {err}")))?;
+        let device = LiveDdiBackend {
+            provider: &mut *provider,
+            rsd: &mut rsd,
+            rsd_port,
+            host_uuid,
+        };
+        let (limit, stop) = (Deadline::after(IMAGE_LIMIT_NS), Cancel::default());
+        Box::pin(ensure_image(device, tss, source, limit, &stop))
+            .await
+            .map_err(BatchError::DeveloperImage)?;
+        let display = Self::query_display(provider, &rsd).await?;
+        Ok((rsd, display))
+    }
+
+    async fn from_adapter(
+        mut adapter: AdapterHandle,
+        rsd_port: u16,
+        host_uuid: Uuid,
+    ) -> Result<Self, BatchError> {
+        let folder = Path::new(XCODE_IMAGE);
+        let source = folder.is_dir().then_some(ImageSource::Restore(folder));
+        let (rsd, display) =
+            Self::open_phone(&mut adapter, rsd_port, host_uuid, &AppleTss, source).await?;
         Ok(Self {
             transport: Some(SessionTransport { adapter, rsd }),
             display,
@@ -774,7 +416,8 @@ impl LiveDeviceSession {
         let tcp = proxy
             .create_software_tunnel()
             .map_err(|err| BatchError::Driver(format!("software tunnel failed: {err}")))?;
-        let mut session = Self::from_adapter(tcp.to_async_handle(), rsd_port, None).await?;
+        let mut session =
+            Self::from_adapter(tcp.to_async_handle(), rsd_port, default_handshake_uuid()).await?;
         session.reconnect_target = Some(ReconnectTarget::Usbmuxd {
             udid: udid.to_owned(),
         });
@@ -823,22 +466,20 @@ impl LiveDeviceSession {
         let (info, packet_stream) =
             tokio::time::timeout(PROXY_ATTACH_TIMEOUT, attach_proxy_stream(stream, token))
                 .await
-                .map_err(|_| BatchError::Driver("proxy attach handshake timed out".into()))??;
+                .map_err(|_| BatchError::Driver("proxy attach handshake timed out".into()))?
+                .map_err(attach_failed)?;
         let mut tcp = Adapter::new(
             Box::new(packet_stream),
             info.client_address.into(),
             info.server_address.into(),
         );
         tcp.set_mss(usize::from(info.mtu).min(8192) - 60);
-        let host_uuid = Self::proxy_rsd_host_uuid(&info);
-        Self::from_adapter(tcp.to_async_handle(), info.server_rsd_port, Some(host_uuid)).await
-    }
-
-    fn proxy_rsd_host_uuid(info: &ProxyTunnelInfo) -> uuid::Uuid {
-        mobile_desk_control::proxy::shared_tunnel_host_uuid(
-            info.client_address,
-            info.server_address,
+        Self::from_adapter(
+            tcp.to_async_handle(),
+            info.server_rsd_port,
+            info.rsd_host_uuid(),
         )
+        .await
     }
 
     async fn reconnect_session(&mut self) -> Result<(), BatchError> {
@@ -1311,144 +952,6 @@ impl ControlDriver for LiveDeviceSession {
 #[path = "../../../ControlEngine/tests/support/hid_peer.rs"]
 mod hid_peer;
 #[cfg(test)]
-mod input_tests;
+mod image_tests;
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    fn make_ipv6(payload: &[u8]) -> Vec<u8> {
-        let mut pkt = vec![0u8; 40 + payload.len()];
-        pkt[0] = 0x60;
-        pkt[4..6].copy_from_slice(&(payload.len() as u16).to_be_bytes());
-        pkt[6] = 17;
-        pkt[7] = 64;
-        pkt[8..24].copy_from_slice(&Ipv6Addr::new(0xfd12, 0, 0, 0, 0, 0, 0, 2).octets());
-        pkt[24..40].copy_from_slice(&Ipv6Addr::new(0xfd12, 0, 0, 0, 0, 0, 0, 1).octets());
-        pkt[40..].copy_from_slice(payload);
-        pkt
-    }
-
-    #[test]
-    fn parses_valid_and_rejects_invalid_proxy_tunnel_info() {
-        let valid = r#"{"client_address":"fd12:3456:789a::2","server_address":"fd12:3456:789a::1","mtu":16000,"server_rsd_port":58783,"footprint":12000000,"peak_footprint":14000000}"#;
-        let info = parse_proxy_tunnel_info(valid).unwrap();
-        assert_eq!(
-            info.client_address,
-            "fd12:3456:789a::2".parse::<Ipv6Addr>().unwrap()
-        );
-        assert_eq!(
-            info.server_address,
-            "fd12:3456:789a::1".parse::<Ipv6Addr>().unwrap()
-        );
-        assert_eq!(info.mtu, 16000);
-        assert_eq!(info.server_rsd_port, 58783);
-        assert_eq!(info.footprint, 12_000_000);
-        assert_eq!(info.peak_footprint, 14_000_000);
-
-        let unauth = parse_proxy_tunnel_info(r#"{"error":"unauthorized"}"#).unwrap_err();
-        assert!(unauth.to_string().contains("unauthorized"));
-
-        let unavailable = parse_proxy_tunnel_info(r#"{"error":"inner_unavailable"}"#).unwrap_err();
-        assert!(unavailable.to_string().contains(INNER_UNAVAILABLE_GUIDANCE));
-
-        assert!(parse_proxy_tunnel_info(r#"{"client_address":"::1","server_address":"fd12::1","mtu":16000,"server_rsd_port":1234}"#).is_err());
-        assert!(parse_proxy_tunnel_info(r#"{"client_address":"fd12::1","server_address":"fd12::1","mtu":16000,"server_rsd_port":1234}"#).is_err());
-        assert!(parse_proxy_tunnel_info(r#"{"client_address":"fd12::2","server_address":"fd12::1","mtu":500,"server_rsd_port":1234}"#).is_err());
-        assert!(parse_proxy_tunnel_info(r#"{"client_address":"fd12::2","server_address":"fd12::1","mtu":16000,"server_rsd_port":0}"#).is_err());
-    }
-
-    #[tokio::test]
-    async fn proxy_packet_stream_frames_and_unframes_across_fragments() {
-        let (client_io, mut server_io) = tokio::io::duplex(4096);
-        let pkt_a = make_ipv6(b"first-ipv6-packet");
-        let pkt_b = make_ipv6(b"second-ipv6-packet-longer");
-        let pkt_reply = make_ipv6(b"reply-from-inner-cdtunnel");
-
-        let server_task = tokio::spawn({
-            let pkt_a = pkt_a.clone();
-            let pkt_b = pkt_b.clone();
-            let pkt_reply = pkt_reply.clone();
-            async move {
-                let mut reader = BufReader::new(&mut server_io);
-                let mut line = String::new();
-                reader.read_line(&mut line).await.unwrap();
-                let cmd: serde_json::Value = serde_json::from_str(&line).unwrap();
-                assert_eq!(cmd["op"], "attach");
-                assert_eq!(cmd["token"], "test-tok");
-
-                let header = "{\"client_address\":\"fd12::2\",\"server_address\":\"fd12::1\",\"mtu\":16000,\"server_rsd_port\":54321,\"footprint\":100,\"peak_footprint\":200}\n";
-                let mut wire_reply = Vec::new();
-                wire_reply.extend_from_slice(header.as_bytes());
-                wire_reply.extend_from_slice(&(pkt_reply.len() as u32).to_be_bytes());
-                wire_reply.extend_from_slice(&pkt_reply);
-                server_io.write_all(&wire_reply).await.unwrap();
-                server_io.flush().await.unwrap();
-
-                for expected in [&pkt_a, &pkt_b] {
-                    let mut len_buf = [0u8; 4];
-                    server_io.read_exact(&mut len_buf).await.unwrap();
-                    let len = u32::from_be_bytes(len_buf) as usize;
-                    let mut body = vec![0u8; len];
-                    server_io.read_exact(&mut body).await.unwrap();
-                    assert_eq!(&body, expected);
-                }
-            }
-        });
-
-        let (info, mut stream) = attach_proxy_stream(client_io, "test-tok").await.unwrap();
-        assert_eq!(info.server_rsd_port, 54321);
-        assert_eq!(info.mtu, 16000);
-
-        let mut received = vec![0u8; pkt_reply.len()];
-        stream.read_exact(&mut received).await.unwrap();
-        assert_eq!(received, pkt_reply);
-
-        let mut combined = Vec::new();
-        combined.extend_from_slice(&pkt_a);
-        combined.extend_from_slice(&pkt_b);
-        stream.write_all(&combined[..17]).await.unwrap();
-        stream.write_all(&combined[17..]).await.unwrap();
-        stream.flush().await.unwrap();
-
-        server_task.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn proxy_packet_stream_rejects_invalid_frame_length() {
-        let (client_io, mut server_io) = tokio::io::duplex(1024);
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(&mut server_io);
-            let mut line = String::new();
-            let _ = reader.read_line(&mut line).await;
-            let _ = server_io
-                .write_all(b"{\"client_address\":\"fd12::2\",\"server_address\":\"fd12::1\",\"mtu\":16000,\"server_rsd_port\":54321}\n")
-                .await;
-            let _ = server_io.write_all(&10u32.to_be_bytes()).await;
-            let _ = server_io.flush().await;
-        });
-
-        let (_, mut stream) = attach_proxy_stream(client_io, "tok").await.unwrap();
-        let mut buf = [0u8; 64];
-        let err = stream.read(&mut buf).await.unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn proxy_rsd_host_uuid_matches_control_engine_helper() {
-        let info = ProxyTunnelInfo {
-            client_address: "fd12::2".parse().unwrap(),
-            server_address: "fd12::1".parse().unwrap(),
-            mtu: 16000,
-            server_rsd_port: 54321,
-            footprint: 0,
-            peak_footprint: 0,
-        };
-        let expected = mobile_desk_control::proxy::shared_tunnel_host_uuid(
-            info.client_address,
-            info.server_address,
-        );
-        assert_eq!(LiveDeviceSession::proxy_rsd_host_uuid(&info), expected);
-        assert_eq!(expected.get_version_num(), 5);
-    }
-}
+mod input_tests;

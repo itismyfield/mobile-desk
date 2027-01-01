@@ -514,6 +514,28 @@ struct CellularAnywhereCheck {
         try expect(runtime.cellularControlPhase == .idle, "bypass clears guidance")
         try expect(capture.startCount == 1, "bypass starts screen share immediately")
         await runtime.stop()
+
+        var results: [Bool] = []
+        await runtime.continueScreenShareWithoutAirplaneMode { results.append($0) }
+        try expect(results == [false] && runtime.screenShareReport == nil, "a bypass with nothing waiting reports one failure")
+        @MainActor final class Interaction { var allowed = false }
+        let interaction = Interaction()
+        runtime.setupNotice = nil
+        await runtime.startScreenShare(
+            audioMode: .a2dpMediaCoexistence, canInteract: { interaction.allowed }, capture: { try await capture.start($0) },
+            report: { results.append($0) }
+        )
+        try expect(results == [false, false] && runtime.screenShareReport == nil, "a start that returns early reports one failure")
+        results = [false]
+        interaction.allowed = true
+        await runtime.startScreenShare(
+            audioMode: .a2dpMediaCoexistence, canInteract: { interaction.allowed }, capture: { try await capture.start($0) },
+            report: { results.append($0) }
+        )
+        try expect(results == [false] && runtime.cellularControlPhase == .awaitingAirplaneMode, "waiting for Airplane Mode reports nothing")
+        interaction.allowed = false
+        await runtime.continueScreenShareWithoutAirplaneMode { results.append($0) }
+        try expect(results == [false, false] && runtime.screenShareReport == nil, "a bypass that cannot start reports one failure")
     }
 
     @MainActor

@@ -64,7 +64,7 @@ To check how well the iOS system voices read Korean, use the separate `SpeechQua
 
 ### Connect a Mac agent
 
-You need a Mac running `mobile-call-bridge`, stable Rust, AgentDesk or a compatible local bridge, and an agent catalog in AgentDesk YAML format. The local call runner uses the Claude CLI by default. Sign in separately with the provider you choose. Set `ADK_CONFIG` to the catalog path and `BRIDGE_HOST` to your Mac's full tailnet DNS name. Use a tailnet with HTTPS enabled.
+You need a Mac running `mobile-call-bridge`, stable Rust, AgentDesk or a compatible local bridge, and an agent catalog in AgentDesk YAML format. The local call runner uses the Claude CLI by default. It answers the call in short sentences, knows the recent chat, and hands longer work to the agent's own conversation, so an agent on Codex or Antigravity does that work itself. Sign in separately with the provider you choose. Set `ADK_CONFIG` to the catalog path and `BRIDGE_HOST` to your Mac's full tailnet DNS name. Use a tailnet with HTTPS enabled.
 
 ```sh
 cd Bridge
@@ -172,7 +172,7 @@ iOS 시스템 음성이 한국어를 얼마나 잘 읽는지 확인하려면 별
 
 ### Mac 에이전트 연결하기
 
-Mac에서 `mobile-call-bridge`를 실행하려면 Rust 안정판, AgentDesk 또는 호환되는 로컬 브리지, AgentDesk 형식의 에이전트 YAML 파일이 필요합니다. Mac 통화에는 기본으로 Claude CLI를 씁니다. 사용할 서비스에 먼저 로그인하세요. `ADK_CONFIG`에는 YAML 파일 경로를, `BRIDGE_HOST`에는 HTTPS를 켠 Tailscale 네트워크에서 쓰는 Mac의 전체 DNS 이름을 지정합니다.
+Mac에서 `mobile-call-bridge`를 실행하려면 Rust 안정판, AgentDesk 또는 호환되는 로컬 브리지, AgentDesk 형식의 에이전트 YAML 파일이 필요합니다. Mac 통화에는 기본으로 Claude CLI를 씁니다. 통화 상대는 최근 대화를 알고 짧게 답하며, 오래 걸리는 일은 에이전트의 원래 대화로 넘깁니다. 그래서 Codex나 Antigravity 에이전트에게 맡긴 일은 그 에이전트가 직접 합니다. 사용할 서비스에 먼저 로그인하세요. `ADK_CONFIG`에는 YAML 파일 경로를, `BRIDGE_HOST`에는 HTTPS를 켠 Tailscale 네트워크에서 쓰는 Mac의 전체 DNS 이름을 지정합니다.
 
 ```sh
 cd Bridge

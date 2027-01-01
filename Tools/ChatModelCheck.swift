@@ -24,6 +24,7 @@ private actor Server {
     private var pages: [String: [BridgeMessage]] = [:]
     private var delayedReplies: [String: (remainingPolls: Int, messages: [BridgeMessage])] = [:]
     private var olderPages: [String: [BridgeMessage]] = [:]
+    private var histories: [String: [BridgeMessage]] = [:]
     private var nextTurnID = "turn-new"
     private var statuses: [String: (code: Int, error: String)] = [:]
     private var held: Set<String> = []
@@ -40,6 +41,7 @@ private actor Server {
     }
     func setNextTurnID(_ turnID: String) { nextTurnID = turnID }
     func setOlder(_ messages: [BridgeMessage], for key: String) { olderPages[key] = messages }
+    func setHistory(_ messages: [BridgeMessage], for key: String) { histories[key] = messages }
     func setModel(_ model: String?, for key: String) { modelByKey[key] = model }
     func setModelOutcome(_ outcome: String) { modelOutcome = outcome }
     func setStopAlreadyIdle(_ value: Bool) { stopAlreadyIdle = value }
@@ -71,7 +73,8 @@ private actor Server {
         let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let channel = query["channel_id"] ?? query["watch_channel"] ?? body?["channel_id"] as? String
         let key = BridgeClient.conversationKey(agentID: agentID, channelID: channel)
-        while (last == "messages" || last == "events"), method == "GET", held.contains(key) {
+        while (last == "messages" || last == "events"), method == "GET",
+              held.contains(key) || (query["before"] != nil && held.contains("older \(key)")) {
             try? await Task.sleep(for: .milliseconds(2))
         }
         if last == "messages", method == "POST", let origin = body?["origin_id"] as? String { origins.append(origin) }
@@ -86,6 +89,13 @@ private actor Server {
         case "GET agents", "POST redeem":
             return try reply(#"{"agents":["alpha","beta"],"agent_details":[{"id":"alpha","name":"Alpha"},{"id":"beta","name":"Beta"}],"grant_version":"grant-1","expires_in":3600}"#)
         case "GET messages":
+            if let history = histories[key] {
+                let end = query["before"].flatMap { Int($0) } ?? history.count
+                let start = max(0, end - 2 * (Int(query["limit"] ?? "") ?? 20))
+                let encoded = try JSONEncoder().encode(Array(history[start..<end]))
+                let next = start > 0 ? "\"\(start)\"" : "null"
+                return try reply(#"{"agent_id":"\#(agentID)","messages":\#(String(decoding: encoded, as: UTF8.self)),"next_before":\#(next)}"#)
+            }
             let older = query["before"] != nil
             if !older, var delayed = delayedReplies[key] {
                 if delayed.remainingPolls > 0 {
@@ -127,6 +137,17 @@ private func message(_ id: String, _ role: String, _ text: String, minute: Int) 
         id: "\(id):\(role)", turnID: id, role: role, text: text,
         createdAt: "2027-01-01T00:\(minute < 10 ? "0" : "")\(minute):00Z", channelID: nil, model: nil
     )
+}
+
+private func talk(_ turns: ClosedRange<Int>) -> [BridgeMessage] {
+    turns.flatMap { turn in
+        ["user", "assistant"].map { role in
+            BridgeMessage(
+                id: "turn-\(turn):\(role)", turnID: "turn-\(turn)", role: role, text: "\(role) \(turn)",
+                createdAt: String(format: "2027-01-01T%02d:%02d:00Z", turn / 60, turn % 60), channelID: nil, model: nil
+            )
+        }
+    }
 }
 
 private func cardJSON(
@@ -197,7 +218,7 @@ private final class Fixture {
         return Fixture(directory: directory, store: BridgeLocalStore(directory: directory), server: server, inbox: CardInbox())
     }
 
-    private init(directory: URL, store: BridgeLocalStore, server: Server, inbox: CardInbox) {
+    init(directory: URL, store: BridgeLocalStore, server: Server, inbox: CardInbox) {
         self.directory = directory
         self.server = server
         let client = BridgeClient(
@@ -225,6 +246,13 @@ private final class Fixture {
     }
 
     func count(_ event: String) -> Int { events.filter { $0 == event }.count }
+
+    func results(_ action: () async throws -> Void) async throws -> [String] {
+        let start = events.count
+        try await action()
+        try await eventually("the action ends") { !model.busy && !model.loadingOlder }
+        return events.dropFirst(start).filter { $0 == "sent" || $0 == "sendFailed" }
+    }
 }
 
 @main
@@ -235,6 +263,7 @@ private enum ChatModelCheck {
         defer { try? FileManager.default.removeItem(at: folder) }
         try await opening(folder)
         try await switching(folder)
+        try await switchingChannelsSavedByOldVersion(folder)
         try await sending(folder)
         try await leavingWhileWaiting(folder)
         try await restartingWhileWaiting(folder)
@@ -243,10 +272,14 @@ private enum ChatModelCheck {
         try await failures(folder)
         try await readingPosition(folder)
         try await olderMessages(folder)
+        try await longAbsence(folder)
+        try await longAbsenceAfterSending(folder)
+        try await longAbsenceWhileLoadingOlder(folder)
         try await attachments(folder)
         try await connecting(folder)
         try await sharedAccess(folder)
         try await conversationControls(folder)
+        try await pressResults(folder)
         try cardPlaces()
         try await cardInbox()
         try await revokedDevice(folder)
@@ -467,6 +500,31 @@ private enum ChatModelCheck {
         try expect(f.model.draft == "for alpha" && f.model.messages.map(\.text) == ["from alpha"], "going back restores the draft")
     }
 
+    private static func switchingChannelsSavedByOldVersion(_ folder: URL) async throws {
+        let directory = folder.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let saved = #"""
+        {"bridgeURL":"https://bridge.example","grantVersion":"grant-1","agents":[{"id":"alpha","name":"Alpha","channels":[{"id":"41","name":"alpha-cc","provider":"claude"},{"id":"42","name":"alpha-cdx","provider":"codex"}]}],"selectedAgentID":"alpha","selectedChannelID":"41","messagesByAgent":{"alpha#41":[{"id":"t1:assistant","turn_id":"t1","role":"assistant","text":"from 41","created_at":"2027-01-01T00:01:00Z","attachments":[]}],"alpha#42":[{"id":"t2:assistant","turn_id":"t2","role":"assistant","text":"from 42","created_at":"2027-01-01T00:02:00Z","attachments":[]}]},"draftsByConversation":{"alpha#41":"for 41","alpha#42":"for 42"}}
+        """#
+        try Data(saved.utf8).write(to: directory.appendingPathComponent("bridge-cache.json"))
+        let f = Fixture(directory: directory, store: BridgeLocalStore(directory: directory), server: Server(), inbox: CardInbox())
+        await f.server.setOffline(true)
+        try await f.open()
+        try expect(f.model.messages.map(\.text) == ["from 41"] && f.model.draft == "for 41", "a channel saved by the old version opens with its messages and draft")
+
+        let file = folder.appendingPathComponent("channel.txt")
+        try Data("note".utf8).write(to: file)
+        f.model.pendingAttachments = [try BridgeAttachmentPayload(filename: "channel.txt", mimeType: "text/plain", fileURL: file, thumbnailData: nil)]
+        await f.model.switchConversation(toAgentID: "alpha", channelID: "42")
+        try expect(f.model.messages.map(\.text) == ["from 42"] && f.model.draft == "for 42" && f.model.pendingAttachments.isEmpty,
+                   "another channel of the same agent has its own messages, draft and files")
+        f.model.draft = "changed in 42"
+        await f.model.switchConversation(toAgentID: "alpha", channelID: "41")
+        try expect(f.model.draft == "for 41" && f.model.pendingAttachments.map(\.filename) == ["channel.txt"], "going back restores the draft and files")
+        let drafts = await f.model.client.cachedSnapshot().draftsByConversation
+        try expect(drafts == ["41": "for 41", "42": "changed in 42"], "each channel keeps its draft under its own ID")
+    }
+
     private static func sending(_ folder: URL) async throws {
         let f = try await Fixture(folder)
         try await f.open()
@@ -623,7 +681,7 @@ private enum ChatModelCheck {
         await busy.server.setOlder([lost.userMessage, message("lost", "assistant", "answer", minute: 1)], for: "alpha")
         try await busy.open()
         try expect(!busy.model.waitingForReply, "a message older than the newest page is not waited for")
-        busy.model.loadOlderMessages { _ in }
+        busy.model.loadOlderMessages()
         try await eventually("older messages load") { !busy.model.loadingOlder }
         try expect(busy.model.messages.map(\.text) == ["lost", "answer", "much later"], "a message and its reply on an older page show once")
 
@@ -711,11 +769,69 @@ private enum ChatModelCheck {
         await f.server.setMessages([message("t2", "assistant", "two", minute: 2)], for: "alpha")
         await f.server.setOlder([message("t1", "assistant", "one", minute: 1), message("t2", "assistant", "two", minute: 2)], for: "alpha")
         try await f.open()
-        var restored: [String] = []
-        f.model.loadOlderMessages { restored.append($0) }
+        _ = f.model.scroll.takePendingTarget()
+        f.model.loadOlderMessages()
         try await eventually("older messages load") { !f.model.loadingOlder }
         try expect(f.model.messages.map(\.text) == ["one", "two"] && f.model.nextBefore == nil, "older messages go on top without duplicates")
-        try expect(restored == ["t2:assistant"], "loading older messages keeps the reading position")
+        try expect(f.model.scroll.takePendingTarget() == "t2:assistant" && f.model.scroll.pendingAnchor == .top, "loading older messages keeps the reading position")
+    }
+
+    private static func longAbsence(_ folder: URL) async throws {
+        let f = try await Fixture(folder) {
+            $0.messagesByAgent["alpha"] = talk(1...20)
+            $0.scrollAnchorByConversation["alpha"] = "turn-5:assistant"
+        }
+        await f.server.setHistory(talk(1...60), for: "alpha")
+        try await f.open()
+        try expect(f.model.messages == talk(41...60) && f.model.nextBefore != nil, "a page that does not reach the saved messages is not joined to them")
+        try expect(f.model.scroll.takePendingTarget() == ChatScroll.bottomID, "someone who was reading messages that are no longer shown goes to the newest one")
+        func loadOlder() async throws {
+            f.model.loadOlderMessages()
+            try await eventually("older messages load") { !f.model.loadingOlder }
+        }
+        try await loadOlder()
+        try expect(f.model.messages == talk(21...60), "the missing messages fill in before the newest ones")
+        try expect(f.model.scroll.takePendingTarget() == "turn-41:user", "filling in the missing messages keeps the reading position")
+
+        await f.server.setHistory(talk(1...63), for: "alpha")
+        f.model.refreshAll()
+        try await eventually("new messages load") { !f.model.busy }
+        _ = f.model.scroll.takePendingTarget()
+        try expect(f.model.messages == talk(21...63), "new messages that reach the loaded ones keep them")
+        try await loadOlder()
+        try expect(f.model.messages == talk(1...63) && f.model.nextBefore == nil, "loading older messages continues from the oldest loaded one")
+        try expect(f.model.scroll.takePendingTarget() == "turn-21:user", "each older page keeps the reading position")
+
+        f.model.refreshAll()
+        try await eventually("the chat refreshes") { !f.model.busy }
+        try await loadOlder()
+        try expect(f.model.messages == talk(1...63) && f.model.scroll.takePendingTarget() == nil, "a page that is already loaded changes nothing")
+    }
+
+    private static func longAbsenceAfterSending(_ folder: URL) async throws {
+        let sent = BridgeMessage(
+            id: "turn-41:user", turnID: "turn-41", role: "user", text: "user 41",
+            createdAt: "2027-01-01T00:40:30Z", channelID: nil, model: nil
+        )
+        let f = try await Fixture(folder) { $0.messagesByAgent["alpha"] = talk(1...20) + [sent] }
+        await f.server.setHistory(talk(1...60), for: "alpha")
+        try await f.open()
+        try expect(f.model.messages == talk(41...60), "a message sent from here does not hide the missing ones before it")
+    }
+
+    private static func longAbsenceWhileLoadingOlder(_ folder: URL) async throws {
+        let f = try await Fixture(folder)
+        await f.server.setHistory(talk(1...60), for: "alpha")
+        try await f.open()
+        for (newest, expected) in [(62, talk(21...62)), (120, talk(101...120))] {
+            await f.server.hold("older alpha")
+            f.model.loadOlderMessages()
+            await f.server.setHistory(talk(1...newest), for: "alpha")
+            await f.model.switchConversation(toAgentID: "alpha", channelID: nil)
+            await f.server.release("older alpha")
+            try await eventually("the older page arrives") { !f.model.loadingOlder }
+            try expect(f.model.messages == expected, "an older page joins only the messages it was asked for")
+        }
     }
 
     private static func attachments(_ folder: URL) async throws {
@@ -728,7 +844,11 @@ private enum ChatModelCheck {
         await f.model.switchConversation(toAgentID: "beta", channelID: nil)
         guard let target = f.model.takeAttachmentTarget() else { throw CheckFailure(message: "attachment target") }
         f.model.addAttachment(payload, to: target)
-        await f.model.finishAttaching(to: target)
+        await f.model.finishAttaching(to: target, added: true, failed: false)
+        try expect(f.events.last == "sent", "an added file reports success")
+        await f.model.finishAttaching(to: target, added: true, failed: true)
+        await f.model.finishAttaching(to: target, added: false, failed: false)
+        try expect(f.count("sent") == 1 && f.count("sendFailed") == 1, "files that cannot all be read report one failure")
         try expect(target.agentID == "alpha" && f.model.pendingAttachments.isEmpty, "a file chosen for one agent does not appear in another conversation")
         await f.model.switchConversation(toAgentID: "alpha", channelID: nil)
         try expect(f.model.pendingAttachments.map(\.filename) == ["note.txt"] && f.model.hasDraftOrAttachments, "the file waits in its own conversation")
@@ -791,6 +911,40 @@ private enum ChatModelCheck {
         try expect(f.model.selectedAgentID == nil && f.model.draft.isEmpty && f.count("disconnected") == 1, "the chat clears once")
         let kept = await f.model.client.cachedSnapshot().draftsByConversation["beta"]
         try expect(kept == "for beta", "clearing the screen keeps the saved draft")
+    }
+
+    private static func pressResults(_ folder: URL) async throws {
+        let f = try await Fixture(folder) { $0.agents = [BridgeAgent(id: "alpha", name: "Alpha"), BridgeAgent(id: "beta", name: "Beta")] }
+        await f.server.setMessages([message("t2", "assistant", "two", minute: 2)], for: "alpha")
+        await f.server.setOlder([message("t1", "assistant", "one", minute: 1)], for: "alpha")
+        try await f.open()
+        try expect(f.count("sent") == 0 && f.count("sendFailed") == 0, "opening the chat reports nothing")
+
+        let actions: [(String, String, () async -> Void)] = [
+            ("refresh", "GET messages alpha", { f.model.refreshAll() }),
+            ("stop reply", "POST stop", { await f.model.stopActiveReply() }),
+            ("new conversation", "POST new-conversation", { await f.model.startNewConversation() }),
+            ("model change", "POST model", { await f.model.changeConversationModel(to: "sonnet") })
+        ]
+        for (name, route, action) in actions {
+            await f.server.setStatus(500, for: route)
+            let failed = try await f.results(action)
+            try expect(failed == ["sendFailed"], "a failed \(name) reports one failure, not \(failed)")
+            await f.server.setStatus(nil, for: route)
+            let accepted = try await f.results(action)
+            try expect(accepted == ["sent"], "an accepted \(name) reports one success, not \(accepted)")
+        }
+
+        await f.server.setStatus(500, for: "GET messages alpha")
+        let failedOlder = try await f.results { f.model.loadOlderMessages { _ in } }
+        try expect(failedOlder == ["sendFailed"], "older messages that do not load report one failure")
+        let automatic = try await f.results { f.model.refreshAll(force: false) }
+        try expect(automatic.isEmpty, "an automatic refresh that fails reports nothing")
+        await f.server.setStatus(nil, for: "GET messages alpha")
+        let recovered = try await f.results { f.model.refreshAll(force: false) }
+        try expect(recovered.isEmpty, "an automatic refresh that works reports nothing")
+        let older = try await f.results { f.model.loadOlderMessages { _ in } }
+        try expect(older == ["sent"], "older messages report one success")
     }
 
     private static func conversationControls(_ folder: URL) async throws {

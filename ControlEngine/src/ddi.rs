@@ -8,7 +8,6 @@ use idevice::{
     mobile_image_mounter::ImageMounter,
     provider::RsdProvider,
     rsd::RsdHandshake,
-    tcp::handle::AdapterHandle,
     tss::{
         apply_restore_request_rules, cryptex1_udid, select_build_identity,
         select_cryptex_build_identity,
@@ -43,7 +42,7 @@ const DDI_BUDGET_MS: u64 = 60_000;
 const APPLE_ROOT_CA_PEM: &[u8] = include_bytes!("apple_roots.pem");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DdiError {
+pub enum DdiError {
     NotConfigured,
     Unsupported,
     BadBundle,
@@ -58,7 +57,7 @@ pub(crate) enum DdiError {
 }
 
 impl DdiError {
-    pub(crate) fn status(self) -> Status {
+    pub fn status(self) -> Status {
         match self {
             Self::NotConfigured | Self::Unsupported => Status::Unsupported,
             Self::BadBundle | Self::InsecureEndpoint => Status::Invalid,
@@ -72,7 +71,7 @@ impl DdiError {
         }
     }
 
-    pub(crate) fn detail(self) -> &'static str {
+    pub fn detail(self) -> &'static str {
         match self {
             Self::NotConfigured => "ddi_not_mounted",
             Self::Unsupported => "ddi_service_unavailable",
@@ -183,7 +182,7 @@ pub(crate) fn apple_root_cert_store()
     Ok((roots, apple_added))
 }
 
-pub(crate) trait TssTransport: Send + Sync {
+pub trait TssTransport: Send + Sync {
     fn post_tss(
         &self,
         url: &str,
@@ -210,6 +209,14 @@ impl HttpsTssTransport {
     pub(crate) fn apple() -> std::result::Result<Self, DdiError> {
         let (roots, _) = apple_root_cert_store()?;
         Self::with_roots(roots)
+    }
+}
+
+pub struct AppleTss;
+
+impl TssTransport for AppleTss {
+    async fn post_tss(&self, url: &str, xml_body: &[u8]) -> std::result::Result<Secret, DdiError> {
+        HttpsTssTransport::apple()?.post_tss(url, xml_body).await
     }
 }
 
@@ -406,14 +413,14 @@ pub(crate) trait DdiBackend: Send {
     -> impl Future<Output = std::result::Result<(), DdiError>> + Send;
 }
 
-pub(crate) struct LiveDdiBackend<'a> {
-    pub adapter: &'a mut AdapterHandle,
+pub struct LiveDdiBackend<'a, P> {
+    pub provider: &'a mut P,
     pub rsd: &'a mut RsdHandshake,
     pub rsd_port: u16,
     pub host_uuid: Uuid,
 }
 
-impl LiveDdiBackend<'_> {
+impl<P: RsdProvider> LiveDdiBackend<'_, P> {
     async fn open_service(
         &mut self,
         name: &str,
@@ -424,7 +431,7 @@ impl LiveDdiBackend<'_> {
             .get(name)
             .map(|service| service.port)
             .ok_or(DdiError::Unsupported)?;
-        self.adapter
+        self.provider
             .connect_to_service_port(port)
             .await
             .map_err(|_| DdiError::InstallFailed)
@@ -447,7 +454,7 @@ impl LiveDdiBackend<'_> {
     }
 }
 
-impl DdiBackend for LiveDdiBackend<'_> {
+impl<P: RsdProvider> DdiBackend for LiveDdiBackend<'_, P> {
     fn has_developer_services(&self) -> bool {
         self.rsd.services.contains_key(INFO) && self.rsd.services.contains_key(HID)
     }
@@ -577,7 +584,7 @@ impl DdiBackend for LiveDdiBackend<'_> {
 
     async fn rehandshake_rsd(&mut self) -> std::result::Result<(), DdiError> {
         let socket = self
-            .adapter
+            .provider
             .connect_to_service_port(self.rsd_port)
             .await
             .map_err(|_| DdiError::RehandshakeFailed)?;
@@ -989,6 +996,49 @@ pub(crate) fn parse_tss_ticket(body: &Secret) -> std::result::Result<Secret, Ddi
     Ok(ticket)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum ImageSource<'a> {
+    Cache(&'a Path),
+    Restore(&'a Path),
+}
+
+impl ImageSource<'_> {
+    async fn cryptex_assets(self) -> std::result::Result<Cryptex1Assets, DdiError> {
+        match self {
+            Self::Cache(dir) => load_verified_files(dir)?.into_cryptex_assets(),
+            Self::Restore(dir) => {
+                let assets = Cryptex1Assets::load(dir)
+                    .await
+                    .map_err(|_| DdiError::BadBundle)?;
+                validate_cryptex_manifest_digests(&assets.build_identity)?;
+                Ok(assets)
+            }
+        }
+    }
+
+    fn mounter_files(self) -> std::result::Result<VerifiedDdiFiles, DdiError> {
+        match self {
+            Self::Cache(dir) => load_verified_files(dir),
+            Self::Restore(_) => Err(DdiError::BadBundle),
+        }
+    }
+}
+
+pub async fn ensure_image<P: RsdProvider, T: TssTransport>(
+    mut device: LiveDdiBackend<'_, P>,
+    tss: &T,
+    source: Option<ImageSource<'_>>,
+    limit: Deadline,
+    stop: &Cancel,
+) -> std::result::Result<(), DdiError> {
+    if device.has_developer_services() || !(device.has_cryptexd() || device.has_image_mounter()) {
+        return Ok(());
+    }
+    ensure_ddi_mounted(&mut device, tss, APPLE_TSS_HTTPS_URL, source, limit, stop)
+        .await
+        .map(|_| ())
+}
+
 async fn run_budgeted<T>(
     limit: Deadline,
     stop: &Cancel,
@@ -1010,7 +1060,7 @@ pub(crate) async fn ensure_ddi_mounted<B: DdiBackend, T: TssTransport>(
     backend: &mut B,
     tss: &T,
     tss_url: &str,
-    ddi_path: Option<&Path>,
+    source: Option<ImageSource<'_>>,
     deadline: Deadline,
     stop: &Cancel,
 ) -> std::result::Result<DdiOutcome, DdiError> {
@@ -1026,9 +1076,9 @@ pub(crate) async fn ensure_ddi_mounted<B: DdiBackend, T: TssTransport>(
             run_budgeted(budget, stop, backend.rehandshake_rsd()).await?;
             return Ok(DdiOutcome::AlreadyMounted);
         }
-        let dir = ddi_path.ok_or(DdiError::NotConfigured)?;
+        let source = source.ok_or(DdiError::NotConfigured)?;
         validate_tss_url(tss_url)?;
-        let cryptex = load_verified_files(dir)?.into_cryptex_assets()?;
+        let cryptex = source.cryptex_assets().await?;
         let chip_instance =
             run_budgeted(budget, stop, backend.read_personalization_identifiers()).await?;
         let domain = cryptex.nonce_domain().map_err(|_| DdiError::BadBundle)?;
@@ -1068,9 +1118,9 @@ pub(crate) async fn ensure_ddi_mounted<B: DdiBackend, T: TssTransport>(
             run_budgeted(budget, stop, backend.rehandshake_rsd()).await?;
             return Ok(DdiOutcome::AlreadyMounted);
         }
-        let dir = ddi_path.ok_or(DdiError::NotConfigured)?;
+        let source = source.ok_or(DdiError::NotConfigured)?;
         validate_tss_url(tss_url)?;
-        let files = load_verified_files(dir)?;
+        let files = source.mounter_files()?;
         let digest = Sha384::digest(&files.image);
         let ticket = if let Some(cached) =
             run_budgeted(budget, stop, backend.mounter_query_manifest(&digest)).await?

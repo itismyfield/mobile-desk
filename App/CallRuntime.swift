@@ -184,6 +184,7 @@ final class CallRuntime: SkydiveCommandHost {
     var cellularMachine: CellularControlStartMachine?
     var networkPathTask: Task<Void, Never>?
     var pendingScreenShare: PendingScreenShare?
+    @ObservationIgnored var screenShareReport: ((Bool) -> Void)?
     var prewarmedGrantID: UUID?
     var prewarmedDriver: LiveControlDriver?
     var prewarmedExternalLink = false
@@ -1112,6 +1113,7 @@ final class CallRuntime: SkydiveCommandHost {
             clearScreenShare()
         }
         pendingScreenShare = nil
+        screenShareReport = nil
         endCellularBackgroundTask()
         await cellularMachine?.cancel()
         syncCellularPhase()
@@ -1284,6 +1286,7 @@ final class CallRuntime: SkydiveCommandHost {
             clearScreenShare()
         }
         pendingScreenShare = nil
+        screenShareReport = nil
         endCellularBackgroundTask()
         await cellularMachine?.cancel()
         syncCellularPhase()
@@ -1398,8 +1401,9 @@ final class CallRuntime: SkydiveCommandHost {
         }
     }
 
-    func respond(to id: UUID, allow: Bool, userInitiated: Bool = true) {
-        guard ownerConsent?.id == id else { return }
+    @discardableResult
+    func respond(to id: UUID, allow: Bool, userInitiated: Bool = true) -> Bool {
+        guard ownerConsent?.id == id else { return false }
         let allowed = allow && coordinator.canControl
         ownerConsent = nil
         if allowed {
@@ -1420,6 +1424,7 @@ final class CallRuntime: SkydiveCommandHost {
         #endif
         answer?.resume(returning: allowed)
         answer = nil
+        return allowed
     }
 
     func cancelConfirmation() {

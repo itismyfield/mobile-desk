@@ -139,6 +139,7 @@ fn parse_decision_options(val: Option<&Value>) -> Vec<CatchUpOption> {
 struct RoutineAnswer {
     kind: &'static str,
     text: String,
+    channel_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -203,7 +204,7 @@ async fn fetch_routine_answer(
         format!("routine:{routine_id}:once"),
     ] {
         match adk.fetch_input_result(agent_id, &origin).await {
-            Ok((_, body)) => return Ok(routine_answer(&body["terminal"])),
+            Ok((_, body)) => return Ok(routine_answer(&body)),
             Err(Failure::NOT_FOUND) => {}
             Err(failure) => return Err(failure),
         }
@@ -211,7 +212,8 @@ async fn fetch_routine_answer(
     Ok(None)
 }
 
-fn routine_answer(terminal: &Value) -> Option<RoutineAnswer> {
+fn routine_answer(body: &Value) -> Option<RoutineAnswer> {
+    let terminal = &body["terminal"];
     let text = non_empty_str(terminal.get("summary"))
         .or_else(|| non_empty_str(terminal.get("final_answer_text")));
     let kind = match terminal["status"].as_str()? {
@@ -223,6 +225,7 @@ fn routine_answer(terminal: &Value) -> Option<RoutineAnswer> {
     Some(RoutineAnswer {
         kind,
         text: text.unwrap_or_default(),
+        channel_id: non_empty_str(body.get("channel_id")),
     })
 }
 
@@ -474,7 +477,8 @@ pub async fn project_catchup(
             multiple: false,
             decision_request_id: None,
             latest_agent_reply: None,
-            thread_id: non_empty_str(run["result_json"].get("input_thread_id")),
+            thread_id: non_empty_str(run["result_json"].get("input_thread_id"))
+                .or_else(|| answers.get(&run_id)?.channel_id.clone()),
         });
     }
 

@@ -193,6 +193,7 @@ import Foundation
         await cleared.press(pick, selection: [])
         await cleared.press(send)
         precondition(preset.sent.isEmpty && cleared.notice == .invalid && cleared.phase == .live)
+        precondition(cleared.results == 1 && !cleared.succeeded)
     }
 
     @MainActor static func uncertain() async throws {
@@ -201,6 +202,7 @@ import Foundation
         server.readings = [.card(server.card)]
         await session.press(send)
         precondition(session.phase == .failed && server.sent.count == 1 && server.reads == 1)
+        precondition(session.results == 1 && !session.succeeded)
         server.replies = [.lost]
         server.readings = [.unavailable]
         await session.retry()
@@ -211,14 +213,17 @@ import Foundation
         server.readings = [.unavailable, .card(try server.next(.answered, by: "app", answer: "Done"))]
         await session.recheck()
         precondition(session.phase == .unknown && server.sent.count == 2)
+        precondition(session.results == 3 && !session.succeeded)
         await session.recheck()
         precondition(session.phase == .answered && session.answer == "Done" && server.sent.count == 2)
+        precondition(session.results == 4 && session.succeeded)
 
         let polled = try Self.server(), waiting = try polled.session()
         polled.replies = [.lost]
         polled.readings = [.unavailable]
         await waiting.press(send)
         precondition(waiting.phase == .unknown && waiting.update(polled.card) && waiting.phase == .failed)
+        precondition(waiting.results == 1 && !waiting.succeeded)
         polled.replies = [.unsent]
         await waiting.retry()
         precondition(waiting.phase == .failed && polled.sent[0] == polled.sent[1] && polled.reads == 1)
@@ -233,12 +238,17 @@ import Foundation
         await steps.retry()
         let last = try body(halfway.sent[1])
         precondition(halfway.sent.count == 2 && last["component_id"].text == "send" && last["revision"].text == "4")
+        precondition(steps.phase == .sending && steps.results == 1)
+        let done = try halfway.next(.answered, by: "app", answer: "Done"), closed = try halfway.next(.expired, by: "app", answer: "Done")
+        precondition(steps.update(done) && steps.results == 2 && steps.succeeded)
+        precondition(steps.update(closed) && steps.results == 2)
 
         let again = try Self.server(), open = try again.session()
         again.replies = [.lost]
         again.readings = [.card(try again.next(.open, by: "app", answer: "Done"))]
         await open.press(send)
         precondition(open.phase == .live && open.notice == nil && open.answer == "Done")
+        precondition(open.results == 1 && open.succeeded)
     }
 
     @MainActor static func elsewhere() async throws {
@@ -248,6 +258,7 @@ import Foundation
             server.readings = [.card(try server.next(state, by: "discord", answer: "Blue"))]
             await session.press(send)
             precondition(session.phase == phase && session.card.answeredBy == "discord" && session.answer == "Blue")
+            precondition(session.results == 1 && !session.succeeded)
             await session.press(send)
             await session.retry()
             precondition(server.sent.count == 1)
@@ -265,6 +276,7 @@ import Foundation
         precondition(session.phase == .live && session.notice == .invalid)
         await session.press(send)
         precondition(session.phase == .live && session.notice == .off)
+        precondition(session.results == 3 && !session.succeeded)
 
         let shared = try Self.server(), other = try shared.session()
         shared.replies = [.refused, .lost]
@@ -289,7 +301,7 @@ import Foundation
         let second = try quiet.next(.open), third = try quiet.next(.open)
         precondition(idle.update(second) && idle.notice == nil)
         await idle.press(idle.surface.components["pick"]!, selection: ["r"])
-        precondition(idle.update(third) && idle.notice == .changed)
+        precondition(idle.update(third) && idle.notice == .changed && idle.results == 0)
         precondition(idle.surface.resolve(idle.surface.components["pick"]!["value"]).items.map(\.text) == ["r"])
         quiet.replies = [.refused]
         quiet.readings = [.gone]
@@ -321,6 +333,7 @@ import Foundation
                 #"{"channel_id":"42","component_id":"\#(button)","kind":"button","revision":3}"#
             ])
             precondition(session.ending == .sent && session.answer == shown)
+            precondition(session.results == 1 && session.succeeded)
             await session.press(session.surface.components["deny"]!)
             precondition(server.sent.count == 1 && other.sent.isEmpty && untouched.phase == .live)
             let reopened = try server.session()
@@ -333,6 +346,7 @@ import Foundation
             server.readings = [.card(try server.next(.answered, by: by, answer: allowed))]
             await session.press(deny)
             precondition(session.ending == ending && session.answer == "Allow")
+            precondition(session.results == 1 && !session.succeeded)
             await session.press(deny)
             await session.retry()
             precondition(server.sent.count == 1)
@@ -340,6 +354,7 @@ import Foundation
             let answered = try watched.next(.answered, by: by, answer: allowed)
             precondition(watching.update(answered))
             precondition(watching.ending == (by == "discord" ? .discord : .answered))
+            precondition(watching.results == 0)
             await watching.press(deny)
             precondition(watched.sent.isEmpty)
         }

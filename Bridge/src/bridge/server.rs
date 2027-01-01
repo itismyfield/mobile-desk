@@ -1280,7 +1280,7 @@ async fn stop_agent_reply(
     let (channel_id, _) = resolve_agent_channel(&app.catalog, &agent_id, requested)?;
     let adk = AdkClient::from_config(&app.config);
     let outcome = match channel_id.as_deref() {
-        Some(ch) => adk.cancel_channel_turn(ch).await,
+        Some(ch) => adk.cancel_channel_turn(ch, None).await,
         None => adk.stop_agent_turn(&agent_id).await,
     };
     match outcome {
@@ -1886,6 +1886,8 @@ async fn delete_automation(
 struct StartCallRequest {
     agent_id: String,
     #[serde(default)]
+    channel_id: Option<String>,
+    #[serde(default)]
     device_udid: Option<String>,
     #[serde(default)]
     call_instruction_packet: Option<String>,
@@ -1912,10 +1914,13 @@ async fn start_call(
     if !grant.agents.contains(&req.agent_id) {
         return Err(Failure::NOT_FOUND);
     }
+    let requested = valid_optional_channel_id(req.channel_id.as_deref())?;
+    let (channel_id, _) = resolve_agent_channel(&app.catalog, &req.agent_id, requested)?;
     let session = CallSession::start(
         grant.grant_version,
         req.agent_id.clone(),
         CallStartOptions {
+            channel_id,
             device_udid: req.device_udid,
             call_instruction_packet: req.call_instruction_packet,
             model: req.model,
@@ -2379,11 +2384,19 @@ async fn ack_task_event(
     Ok(respond(StatusCode::OK, json!({ "ok": true })))
 }
 
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct StopCallRequest {
+    #[serde(default)]
+    text: Option<String>,
+}
+
 async fn stop_call(
     State(app): State<BridgeApp>,
     Extension(DeviceKey(key)): Extension<DeviceKey>,
     call_id: Result<Path<Uuid>, PathRejection>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Response, Failure> {
     let now = app.now();
     let version = proof::only_header(&headers, "mobile-grant-version");
@@ -2397,7 +2410,12 @@ async fn stop_call(
         .calls
         .get_for_grant(call_id, grant.grant_version)
         .await?;
-    session.stop_current_turn("user_stop").await;
+    let req: StopCallRequest = if body.is_empty() {
+        StopCallRequest::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|_| Failure::INVALID)?
+    };
+    session.stop_for_owner(req.text.as_deref()).await;
     Ok(respond(
         StatusCode::OK,
         json!({

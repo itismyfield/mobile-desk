@@ -10,6 +10,10 @@ Wi-Fi에서 연 터널이 셀룰러 전환 후에도 유지되는 경우와 셀�
 
 [통합 VPN](Network.md)의 패킷 터널 확장이 안쪽 CDTunnel을 유지한다. 등록한 Mac의 `control-ctl`이 포트 49202로 접속하면 확장은 IPv6 프레임을 중계한다. 화면 캡처와 입력 처리는 Mac에서 맡는다. 중계는 등록한 Mac의 IP와 발급한 토큰을 모두 확인한다.
 
+## 기기를 재시작한 뒤
+
+재시작하면 조작에 필요한 개발자 이미지가 내려간다. `control-ctl`은 연결할 때 이를 확인하고, 내려가 있으면 Mac에 설치된 Xcode의 이미지를 올린 다음 명령을 처리한다. 티켓을 받기 위해 Mac이 인터넷에 연결돼 있어야 한다. 이미지는 약 20MB이고 60초 안에 끝나지 않으면 `ddi_expired`로 멈춘다. Mac에 Xcode 이미지가 없으면 `ddi_not_mounted`로 알린다.
+
 ## 명령 사이에 연결 유지하기
 
 `control-ctl goal-daemon`이 떠 있으면 기기 연결도 맡는다. `--goal-sock`과 `--proxy-addr`를 상주 프로그램과 같게 주면 `display`, `screenshot`, `elements`, `batch`, `launch-no-activate`가 그 연결을 함께 쓴다. 상주 프로그램이 없거나 다른 기기를 맡고 있으면 명령이 직접 연결해서 처리하고 끊는다.
