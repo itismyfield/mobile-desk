@@ -345,10 +345,10 @@ extension CallRuntime {
             throw CancellationError()
         }
         #if MOBILE_DESK_LOCAL_TUNNEL_TEST
-        let onTurn: (@Sendable (Int, Int, Int, Int, String) async -> Void)? = { @MainActor [weak self] turn, capMs, modMs, dispMs, summary in
+        let onTurn: (@Sendable (ScreenControlStepLog) async -> Void)? = { @MainActor [weak self] log in
             guard let self else { return }
-            self.diagnostics.screenControlStatus = "step \(turn)"
-            self.diagnostics.screenControlSteps.append("T\(turn) cap=\(capMs)ms mod=\(modMs)ms disp=\(dispMs)ms \(summary)")
+            self.diagnostics.screenControlStatus = "step \(log.step)"
+            self.diagnostics.screenControlSteps.append(log.line)
         }
         let onFinish: (@Sendable (String, Int, Int) async -> Void)? = { @MainActor [weak self] outcome, turns, totalMs in
             guard let self else { return }
@@ -359,7 +359,7 @@ extension CallRuntime {
             }
         }
         #else
-        let onTurn: (@Sendable (Int, Int, Int, Int, String) async -> Void)? = nil
+        let onTurn: (@Sendable (ScreenControlStepLog) async -> Void)? = nil
         let onFinish: (@Sendable (String, Int, Int) async -> Void)? = nil
         #endif
         let hooks = ScreenControlCallLoop.Hooks(capture: { @MainActor [weak self] completion in
@@ -390,7 +390,9 @@ extension CallRuntime {
             guard let self, self.connectionID == id, !Task.isCancelled else { return }
             self.failCurrentTask(reason: reason, speak: false)
         })
-        let loop = ScreenControlCallLoop(model: screenControlModel, instructions: request.packet.instructions, hooks: hooks)
+        let loop = ScreenControlCallLoop(model: screenControlModel, instructions: request.packet.instructions,
+                                         context: screenControlContext, hooks: hooks)
+        screenControlContext = .init()
         activeBridgeCall = ActiveBridgeCallState(connectionID: id, backend: .screenControl(loop), audioPolicy: policy)
         sessionStartedConnectionID = id
         await flushPendingMemories(connectionID: id)
@@ -497,7 +499,7 @@ extension CallRuntime {
         stopInkSpeech()
         failedBridgeUtterance = nil
         failedBridgeUtteranceOriginID = nil
-        await active.screenControl?.close()
+        if let loop = active.screenControl { screenControlContext = await loop.close() }
         await bridgeAudioActivator?.deactivate(policy: active.audioPolicy)
         let deleteError = await active.session?.close()
         if let deleteError {

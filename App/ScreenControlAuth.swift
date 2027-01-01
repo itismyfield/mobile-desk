@@ -37,6 +37,7 @@ struct ScreenControlHTTPResponse: Sendable {
     let status: Int
     let data: Data
     var retryAfter: TimeInterval? = nil
+    var body: AsyncThrowingStream<UInt8, any Error>? = nil
 
     private var error: Any? { (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] }
 
@@ -223,10 +224,18 @@ struct ScreenControlCredentials: ScreenControlKeychain {
     func clear() throws { try box.delete(account: "session") }
 
     static func send(_ request: URLRequest) async throws -> ScreenControlHTTPResponse {
-        let (data, response) = try await SkydiveOAuthClient.send(request)
+        let session = SkydiveOAuthClient.makeSession()
+        defer { session.finishTasksAndInvalidate() }
+        let (body, response) = try await session.byteStream(for: request)
         guard let http = response as? HTTPURLResponse else { throw ScreenControlError.invalidResponse }
-        return .init(status: http.statusCode, data: data,
-                     retryAfter: http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init))
+        let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
+        if http.statusCode == 200, request.value(forHTTPHeaderField: "Accept") == "text/event-stream" {
+            return .init(status: 200, data: Data(), retryAfter: retryAfter, body: body)
+        }
+        var data = Data()
+        for try await byte in body { data.append(byte) }
+        try Task.checkCancellation()
+        return .init(status: http.statusCode, data: data, retryAfter: retryAfter)
     }
 
     @MainActor

@@ -1,6 +1,37 @@
 import Foundation
 import CryptoKit
 
+struct ScreenControlStepLog: Sendable {
+    let step: Int
+    let captureMs: Int
+    let firstMs: Int?
+    let fullMs: Int?
+    let dispatchMs: Int
+    let summary: String
+
+    var line: String {
+        func text(_ milliseconds: Int?) -> String { milliseconds.map { "\($0)ms" } ?? "-" }
+        return "T\(step) cap=\(captureMs)ms first=\(text(firstMs)) full=\(text(fullMs)) disp=\(dispatchMs)ms \(summary)"
+    }
+}
+
+private extension ScreenControlCommand {
+    var summary: String {
+        switch self {
+        case .act(let step): step.screenControlSummary
+        case .goal: "goal"
+        case .ask: "ask"
+        case .answer: "answer"
+        case .fail: "fail"
+        case .malformed: "malformed"
+        }
+    }
+}
+
+private extension Duration {
+    var milliseconds: Int { Int(components.seconds * 1000 + components.attoseconds / 1_000_000_000_000_000) }
+}
+
 actor ScreenControlCallLoop {
     struct Hooks: Sendable {
         let capture: @Sendable (ContinuousClock.Instant?) async throws -> ScreenControlFrame
@@ -9,7 +40,7 @@ actor ScreenControlCallLoop {
         let goal: @Sendable (String) async -> Void
         let hardStop: @Sendable () -> Void
         let teardown: @Sendable () -> Void
-        let onTurn: (@Sendable (Int, Int, Int, Int, String) async -> Void)?
+        let onTurn: (@Sendable (ScreenControlStepLog) async -> Void)?
         let onFinish: (@Sendable (String, Int, Int) async -> Void)?
         let onAsk: (@Sendable (String) async -> Void)?
         let onFail: (@Sendable (String) async -> Void)?
@@ -21,7 +52,7 @@ actor ScreenControlCallLoop {
             goal: @escaping @Sendable (String) async -> Void,
             hardStop: @escaping @Sendable () -> Void,
             teardown: @escaping @Sendable () -> Void,
-            onTurn: (@Sendable (Int, Int, Int, Int, String) async -> Void)? = nil,
+            onTurn: (@Sendable (ScreenControlStepLog) async -> Void)? = nil,
             onFinish: (@Sendable (String, Int, Int) async -> Void)? = nil,
             onAsk: (@Sendable (String) async -> Void)? = nil,
             onFail: (@Sendable (String) async -> Void)? = nil
@@ -46,10 +77,10 @@ actor ScreenControlCallLoop {
     private let hooks: Hooks
     private var active: Task<Void, Error>?
     private var closed = false
-    private var pending = Pending()
+    private var pending: Context
     private var working: Work?
 
-    private struct Pending {
+    struct Context: Sendable {
         var dialogue: [ScreenControlExchange] = []
         var completed: [ControlStep] = []
         var failure: String?
@@ -58,19 +89,54 @@ actor ScreenControlCallLoop {
     private struct Work {
         let id: UUID
         let prompt: String
-        let dialogue: [ScreenControlExchange]
+        let prior: Context
         var completed: [ControlStep]
         var dispatching: ControlStep?
 
-        var interrupted: Pending {
-            .init(dialogue: dialogue + [.init(request: prompt, question: nil)], completed: completed,
+        init(id: UUID, prompt: String, prior: Context) {
+            self.id = id
+            self.prompt = prompt
+            self.prior = prior
+            completed = prior.completed
+        }
+
+        var interrupted: Context {
+            .init(dialogue: prior.dialogue + [.init(request: prompt, question: nil)], completed: completed,
                   failure: dispatching.map { "\($0.screenControlSummary) may have partly run." })
+        }
+
+        var failed: Context {
+            completed.count > prior.completed.count || dispatching != nil ? interrupted : prior
         }
     }
 
-    init(model: any ScreenControlModelClient, instructions: String, hooks: Hooks) {
+    private struct Turn {
+        let index: Int
+        let frame: ScreenControlFrame
+        let captureMs: Int
+        let start = ContinuousClock.now
+        var repeated: [ScreenControlCommand]?
+        var commands: [ScreenControlCommand] = []
+        var next = 0
+        var completed: [ControlStep]
+        var failure: String?
+        var first: ContinuousClock.Instant?
+        var full: ContinuousClock.Instant?
+        var dispatched = Duration.zero
+
+        func log(_ summary: String? = nil) -> ScreenControlStepLog {
+            .init(step: index, captureMs: captureMs, firstMs: first.map { ($0 - start).milliseconds },
+                  fullMs: full.map { ($0 - start).milliseconds }, dispatchMs: dispatched.milliseconds,
+                  summary: summary ?? commands.map(\.summary).joined(separator: ","))
+        }
+    }
+
+    private enum Outcome { case next, stuck, ask(String), answer(String), fail(String) }
+
+    init(model: any ScreenControlModelClient, instructions: String, context: Context = .init(), hooks: Hooks) {
         self.model = model
         self.instructions = instructions
+        pending = context
         self.hooks = hooks
     }
 
@@ -88,19 +154,24 @@ actor ScreenControlCallLoop {
         guard !closed else { return }
         if let text = event.draftText, BridgeCallStopDetector.isStopUtterance(text) {
             stop()
-            if case .final = event { pending = Pending() }
+            if case .final = event { pending = Context() }
             return
         }
         if case .failure = event { throw ScreenControlError.dictationFailed }
         guard case .final = event, let prompt = event.draftText else { return }
         let prior = working?.interrupted ?? pending
         if active != nil { stop() }
-        pending = Pending()
+        pending = Context()
         let id = UUID()
-        working = Work(id: id, prompt: prompt, dialogue: prior.dialogue, completed: prior.completed)
+        working = Work(id: id, prompt: prompt, prior: prior)
         let task = Task {
             defer { endWork(id) }
-            try await run(prompt, after: prior, id: id)
+            do {
+                try await run(prompt, after: prior, id: id)
+            } catch let error where !(error is CancellationError) {
+                if let working, working.id == id { pending = working.failed }
+                throw error
+            }
         }
         active = task
         defer { if active == task { active = nil } }
@@ -151,12 +222,13 @@ actor ScreenControlCallLoop {
         return result
     }
 
-    private static func milliseconds(since start: ContinuousClock.Instant) -> Int {
-        let elapsed = ContinuousClock.now - start
-        return Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+    private static func mayRepeat(_ arrived: [ScreenControlCommand], _ last: [ScreenControlCommand]) -> Bool {
+        var actions = normalized(arrived)
+        if case .answer = actions.last { actions.removeLast() }
+        return last.starts(with: actions)
     }
 
-    private func run(_ prompt: String, after prior: Pending, id: UUID) async throws {
+    private func run(_ prompt: String, after prior: Context, id: UUID) async throws {
         var completed = prior.completed
         var failure = prior.failure
         var lastDigest: SHA256.Digest?
@@ -164,140 +236,151 @@ actor ScreenControlCallLoop {
         var repeats = 0
         var turnIndex = 0
         let runStart = ContinuousClock.now
+        func finished(_ outcome: String) async {
+            await hooks.onFinish?(outcome, turnIndex, (ContinuousClock.now - runStart).milliseconds)
+        }
         while true {
             try Task.checkCancellation()
             turnIndex += 1
             let captureStart = ContinuousClock.now
             let frame = try await hooks.capture(lastActionCompletion)
             try Task.checkCancellation()
-            let captureMs = Self.milliseconds(since: captureStart)
             lastActionCompletion = nil
-            let modelStart = ContinuousClock.now
-            let commands: [ScreenControlCommand]
+            let digest = SHA256.hash(data: frame.bytes)
+            var turn = Turn(index: turnIndex, frame: frame, captureMs: (ContinuousClock.now - captureStart).milliseconds,
+                            repeated: digest == lastDigest && repeats == 2 ? lastCommands : nil, completed: completed)
+            let outcome: Outcome
             do {
-                commands = try await model.turn(.init(instructions: instructions, prompt: prompt, frame: frame,
+                outcome = try await respond(to: .init(instructions: instructions, prompt: prompt, frame: frame,
                                                       completed: completed, dialogue: prior.dialogue, failure: failure,
-                                                      lateMemories: lateMemories))
-            } catch let error as ScreenControlError {
+                                                      lateMemories: lateMemories), in: &turn, id: id)
+            } catch {
                 try Task.checkCancellation()
-                switch error {
-                case .rateLimited, .usageUnavailable, .http(429), .http(503):
-                    working = nil
-                    pending = Pending(dialogue: prior.dialogue, completed: completed)
-                default: break
-                }
-                await hooks.onFinish?("error:\(error)", turnIndex, Self.milliseconds(since: runStart))
+                await hooks.onTurn?(turn.log())
+                await finished("error:\(error)")
                 throw error
             }
-            let modelMs = Self.milliseconds(since: modelStart)
-            try Task.checkCancellation()
-            let digest = SHA256.hash(data: frame.bytes)
-            let actions = Self.normalized(commands)
+            completed = turn.completed
+            failure = turn.failure
+            let actions = Self.normalized(turn.commands)
             repeats = digest == lastDigest && actions == lastCommands ? repeats + 1 : 1
             lastDigest = digest
             lastCommands = actions
-            if repeats == 3 {
+            if case .stuck = outcome { await hooks.onTurn?(turn.log("repeat3")) }
+            else { await hooks.onTurn?(turn.log()) }
+            switch outcome {
+            case .next: continue
+            case .stuck:
                 let korean = prompt.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
                 let notice = korean ? "더 진행되지 않아요. 어떻게 할까요?"
                     : "I'm not making progress. How should I proceed?"
-                await hooks.onTurn?(turnIndex, captureMs, modelMs, 0, "repeat3")
-                await hooks.onFinish?("stuck", turnIndex, Self.milliseconds(since: runStart))
+                await finished("stuck")
                 await ask(notice, about: prompt, after: prior, completed: completed)
-                return
+            case .ask(let text):
+                await finished("ask")
+                await ask(text, about: prompt, after: prior, completed: completed)
+            case .answer(let text):
+                await finished("answer")
+                await hooks.speak(text)
+            case .fail(let reason):
+                await finished("fail")
+                await hooks.onFail?(reason)
+                await hooks.speak(reason)
             }
-            failure = nil
-            let dispatchStart = ContinuousClock.now
-            let summary = commands.map { cmd -> String in
-                switch cmd {
-                case .act(let s): return s.screenControlSummary
-                case .goal: return "goal"
-                case .ask: return "ask"
-                case .answer: return "answer"
-                case .fail: return "fail"
-                case .malformed: return "malformed"
-                }
-            }.joined(separator: ",")
-            batch: for (index, command) in commands.enumerated() {
-                try Task.checkCancellation()
-                switch command {
-                case .act(let step):
-                    do {
-                        let mapped = try frame.normalized(step)
-                        updateWork(id, completed: completed, dispatching: step)
-                        defer { lastActionCompletion = .now }
-                        guard try await hooks.dispatch(mapped) else { throw ScreenControlError.actionFailed }
-                    } catch let error where !(error is CancellationError) {
-                        failure = "\(step.screenControlSummary) failed (\(error)) and may have partly run. Later commands were skipped."
-                        break batch
-                    }
-                    completed.append(step)
-                    updateWork(id, completed: completed)
-                    switch step {
-                    case .openApp, .openSetting, .openURL: break batch
-                    default: break
-                    }
-                case .goal(let text): await hooks.goal(text)
-                case .malformed(let reason):
-                    failure = reason
-                    break batch
-                case .ask(let text):
-                    await hooks.onTurn?(turnIndex, captureMs, modelMs, Self.milliseconds(since: dispatchStart), summary)
-                    await hooks.onFinish?("ask", turnIndex, Self.milliseconds(since: runStart))
-                    await ask(text, about: prompt, after: prior, completed: completed)
-                    return
-                case .answer(let text):
-                    if Self.hasRemainingWork(in: commands, after: index) {
-                        await hooks.speak(text)
-                        continue batch
-                    }
-                    working = nil
-                    for next in commands[(index + 1)...] {
-                        if case .goal(let g) = next {
-                            await hooks.goal(g)
-                        }
-                    }
-                    await hooks.onTurn?(turnIndex, captureMs, modelMs, Self.milliseconds(since: dispatchStart), summary)
-                    await hooks.onFinish?("answer", turnIndex, Self.milliseconds(since: runStart))
-                    await hooks.speak(text)
-                    return
-                case .fail(let reason):
-                    working = nil
-                    for next in commands[(index + 1)...] {
-                        if case .goal(let g) = next {
-                            await hooks.goal(g)
-                        }
-                    }
-                    await hooks.onTurn?(turnIndex, captureMs, modelMs, Self.milliseconds(since: dispatchStart), summary)
-                    await hooks.onFinish?("fail", turnIndex, Self.milliseconds(since: runStart))
-                    await hooks.onFail?(reason)
-                    await hooks.speak(reason)
-                    return
-                }
-            }
-            await hooks.onTurn?(turnIndex, captureMs, modelMs, Self.milliseconds(since: dispatchStart), summary)
+            return
         }
     }
 
-    private func ask(_ question: String, about prompt: String, after prior: Pending, completed: [ControlStep]) async {
+    private func respond(to input: ScreenControlTurn, in turn: inout Turn, id: UUID) async throws -> Outcome {
+        for try await event in try await model.turn(input) {
+            try Task.checkCancellation()
+            switch event {
+            case .command(let command): turn.commands.append(command)
+            case .completed(let instant): turn.full = instant
+            }
+            let start = ContinuousClock.now
+            defer { turn.dispatched += ContinuousClock.now - start }
+            if let outcome = try await execute(&turn, id: id) { return outcome }
+        }
+        try Task.checkCancellation()
+        throw ScreenControlError.invalidResponse
+    }
+
+    private func execute(_ turn: inout Turn, id: UUID) async throws -> Outcome? {
+        let isFull = turn.full != nil
+        let unfinished: Outcome? = isFull ? .next : nil
+        if turn.failure != nil { return unfinished }
+        if let repeated = turn.repeated {
+            if isFull {
+                if Self.normalized(turn.commands) == repeated { return .stuck }
+            } else if Self.mayRepeat(turn.commands, repeated) {
+                return nil
+            }
+            turn.repeated = nil
+        }
+        while turn.next < turn.commands.count {
+            try Task.checkCancellation()
+            let command = turn.commands[turn.next]
+            switch command {
+            case .act(let step):
+                do {
+                    let mapped = try turn.frame.normalized(step)
+                    updateWork(id, completed: turn.completed, dispatching: step)
+                    if turn.first == nil { turn.first = .now }
+                    defer { lastActionCompletion = .now }
+                    guard try await hooks.dispatch(mapped) else { throw ScreenControlError.actionFailed }
+                } catch let error where !(error is CancellationError) {
+                    turn.failure = "\(step.screenControlSummary) failed (\(error)) and may have partly run. Later commands were skipped."
+                    return unfinished
+                }
+                turn.completed.append(step)
+                updateWork(id, completed: turn.completed)
+                switch step {
+                case .openApp, .openSetting, .openURL: return .next
+                default: break
+                }
+            case .goal(let text): await hooks.goal(text)
+            case .malformed(let reason):
+                turn.failure = reason
+                return .next
+            case .ask(let text): return .ask(text)
+            case .answer(let text) where Self.hasRemainingWork(in: turn.commands, after: turn.next):
+                await hooks.speak(text)
+            case .answer(let text), .fail(let text):
+                guard isFull else { return nil }
+                working = nil
+                for case .goal(let goal) in turn.commands[(turn.next + 1)...] { await hooks.goal(goal) }
+                if case .fail = command { return .fail(text) }
+                return .answer(text)
+            }
+            turn.next += 1
+        }
+        return unfinished
+    }
+
+    private func ask(_ question: String, about prompt: String, after prior: Context, completed: [ControlStep]) async {
         guard !Task.isCancelled else { return }
         working = nil
-        pending = Pending(dialogue: prior.dialogue + [.init(request: prompt, question: question)], completed: completed)
+        pending = Context(dialogue: prior.dialogue + [.init(request: prompt, question: question)], completed: completed)
         await hooks.onAsk?(question)
         await hooks.speak(question)
     }
 
     func stop(clearContext: Bool = false) {
-        if clearContext { pending = Pending() }
+        if clearContext { pending = Context() }
         active?.cancel()
         active = nil
         working = nil
         hooks.hardStop()
     }
 
-    func close() {
-        guard !closed else { return }
+    @discardableResult
+    func close() -> Context {
+        let context = working?.interrupted ?? pending
+        guard !closed else { return context }
         closed = true
         stop()
         hooks.teardown()
+        return context
     }
 }

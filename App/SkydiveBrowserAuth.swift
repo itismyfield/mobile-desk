@@ -197,7 +197,7 @@ struct SkydiveOAuthClient: Sendable, CustomStringConvertible, CustomReflectable 
         }
     }
 
-    static func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    static func makeSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
@@ -205,7 +205,11 @@ struct SkydiveOAuthClient: Sendable, CustomStringConvertible, CustomReflectable 
         config.urlCredentialStorage = nil
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+        return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+    }
+
+    static func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let session = makeSession()
         defer { session.finishTasksAndInvalidate() }
         return try await session.data(for: request)
     }

@@ -386,25 +386,9 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
     }
 
     static func defaultStreamOpener(_ request: URLRequest) async throws -> (Int, AsyncThrowingStream<UInt8, Error>) {
-        let (bytes, response) = try await BridgeClient.streamSession.bytes(for: request)
+        let (stream, response) = try await BridgeClient.streamSession.byteStream(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw BridgeError.invalidResponse
-        }
-        let stream = AsyncThrowingStream<UInt8, Error> { continuation in
-            let reader = Task {
-                do {
-                    for try await byte in bytes {
-                        if Task.isCancelled { break }
-                        continuation.yield(byte)
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in
-                reader.cancel()
-            }
         }
         return (http.statusCode, stream)
     }

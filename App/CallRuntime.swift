@@ -84,6 +84,7 @@ final class CallRuntime: SkydiveCommandHost {
     var screenControlSignedIn = false
     let screenControlCredentials: ScreenControlCredentials?
     let screenControlModel: OpenAIResponsesScreenControlClient?
+    var screenControlContext = ScreenControlCallLoop.Context()
     private var usesScreenControl: Bool {
         switch state {
         case .connecting(let request): request.route == .direct
@@ -927,7 +928,10 @@ final class CallRuntime: SkydiveCommandHost {
                 Task { await beginBridgeDictationIfPermitted(for: active) }
             }
         }
-        if screenControl && !resume { await screenControlModel?.beginCall() }
+        if screenControl && !resume {
+            screenControlContext = .init()
+            await screenControlModel?.beginCall()
+        }
         func check() throws {
             guard dialID == id, screenControl ? screenControlSignedIn : skydiveSignedIn, canInteract(), !Task.isCancelled else { throw CancellationError() }
         }
