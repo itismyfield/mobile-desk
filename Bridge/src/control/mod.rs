@@ -1,6 +1,7 @@
 pub mod apns;
 pub mod batch;
 pub mod changes;
+mod clock;
 pub mod coords;
 pub mod device;
 pub mod goal;

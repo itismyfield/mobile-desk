@@ -486,6 +486,115 @@ async fn a_screen_that_never_stops_is_returned_at_the_limit() {
     assert!((SETTLE_LIMIT_MS - 150..SETTLE_LIMIT_MS + 300).contains(&polled_ms(&phone)));
 }
 
+fn no_op_tap() -> Value {
+    json!({"op": "double_tap", "x": 5.0, "y": 5.0})
+}
+
+fn timer(n: u64) -> String {
+    let ms = 50_000 + n * SETTLE_POLL_MS;
+    format!(
+        "{}:{:02}.{:02}",
+        ms / 60_000,
+        ms / 1_000 % 60,
+        ms % 1_000 / 10
+    )
+}
+
+#[tokio::test]
+async fn a_running_timer_does_not_keep_the_screen_from_settling() {
+    let frames = (0..100).map(|n| screen_of_app(1, &["취소", &timer(n)]));
+    let (phone, _, settled) = settle_after(no_op_tap(), frames.collect()).await;
+    assert!(settled);
+    assert!((NO_CHANGE_LIMIT_MS - 150..NO_CHANGE_LIMIT_MS + 300).contains(&polled_ms(&phone)));
+
+    let frames = (0..100).map(|n| {
+        let button = if n == 0 { "재생" } else { "일시 정지" };
+        screen_of_app(1, &[button, &timer(n)])
+    });
+    let (phone, screen, settled) = settle_after(no_op_tap(), frames.collect()).await;
+    assert!(settled);
+    assert_eq!(polled_ms(&phone), SETTLE_POLL_MS);
+    assert_eq!(screen["elements"][1]["label"], timer(2));
+}
+
+#[tokio::test]
+async fn a_running_timer_is_not_taken_for_the_result_of_a_tap() {
+    let frames = (0..100).map(|n| {
+        let title = if n < 6 { "목록" } else { "상세" };
+        screen_of_app(1, &[title, &timer(n)])
+    });
+    let (_, screen, settled) = settle_after(no_op_tap(), frames.collect()).await;
+    assert!(settled);
+    assert_eq!(screen["elements"][0]["label"], "상세");
+}
+
+#[tokio::test]
+async fn a_timer_that_ran_during_a_long_action_is_not_taken_for_its_result() {
+    let display = FakePhone::with_fields(["", ""]).state().display.clone();
+    let shows = |title, time| Read::Screen(screen_of_app(1, &[title, time]));
+    let mut reads = vec![Read::Hang(Duration::from_millis(600))];
+    reads.extend((0..4).map(|_| shows("목록", "0:52")));
+    reads.push(shows("상세", "0:53"));
+    let mut phone = FakePhone::reading(display, reads);
+    phone.state().last_read = Some(screen_of_app(1, &["목록", "0:50"]));
+    let input: BatchInput = serde_json::from_value(json!([no_op_tap()])).unwrap();
+    let done = execute_batch_with_options(&mut phone, &input.into_spec()).await;
+    assert_eq!(done.unwrap().screen.unwrap().elements[0].label, "상세");
+}
+
+#[tokio::test]
+async fn something_moving_next_to_a_timer_is_still_waited_for() {
+    let frames = (0..100).map(|n| screen_of_app(1, &[&timer(n), &format!("{n}개")]));
+    let (phone, _, settled) = settle_after(no_op_tap(), frames.collect()).await;
+    assert!(!settled);
+    assert!((SETTLE_LIMIT_MS - 150..SETTLE_LIMIT_MS + 300).contains(&polled_ms(&phone)));
+
+    let frames = (0..100).map(|n| screen_of_app(1, &[&timer(n), &format!("{}%", 10 * n.min(10))]));
+    let (_, screen, settled) = settle_after(no_op_tap(), frames.collect()).await;
+    assert!(settled);
+    assert_eq!(screen["elements"][0]["label"], timer(11));
+    assert_eq!(screen["elements"][1]["label"], "100%");
+
+    let sliding = (0..100).map(|n| {
+        let mut screen = screen_of_app(1, &[&timer(n)]);
+        screen.elements[0].y = Some(n as f64);
+        screen
+    });
+    assert!(!settle_after(no_op_tap(), sliding.collect()).await.2);
+}
+
+#[tokio::test]
+async fn a_picker_wheel_that_is_still_turning_is_waited_for() {
+    let frames = (0..100).map(|n| {
+        let mut screen = screen_of_app(1, &[&format!("{}초", n % 60)]);
+        screen.elements[0].kind = "PickerWheel".into();
+        screen
+    });
+    assert!(!settle_after(no_op_tap(), frames.collect()).await.2);
+}
+
+#[tokio::test]
+async fn waits_work_on_a_screen_with_a_running_timer() {
+    let display = FakePhone::with_fields(["", ""]).state().display.clone();
+    let frames = || (0..100).map(|n| screen_of_app(1, &[&timer(n)])).collect();
+    let run = async |wait: Value| {
+        let mut phone = FakePhone::showing(display.clone(), frames());
+        let input: BatchInput = serde_json::from_value(json!([wait])).unwrap();
+        let done = execute_batch_with_options(&mut phone, &input.into_spec()).await;
+        let reads = phone.state().screen_reads;
+        (done, reads)
+    };
+    let (done, reads) = run(json!({"op": "wait_for_text", "text": timer(4), "exact": true})).await;
+    assert_eq!(done.unwrap().screen.unwrap().elements[0].label, timer(4));
+    assert_eq!(reads, 5);
+    let (done, reads) = run(json!({"op": "wait_for_text_gone", "text": timer(0)})).await;
+    assert!(done.is_ok());
+    assert_eq!(reads, 2);
+    let (done, reads) = run(json!({"op": "wait_for_stable"})).await;
+    assert!(done.is_ok());
+    assert_eq!(reads, 2);
+}
+
 #[tokio::test]
 async fn a_label_is_looked_up_on_the_screen_the_last_action_opened() {
     let display = FakePhone::with_fields(["", ""]).state().display.clone();

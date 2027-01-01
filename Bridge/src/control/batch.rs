@@ -1,3 +1,4 @@
+use crate::control::clock::only_time_passed;
 use crate::control::coords::{CoordsError, DisplayMetrics};
 use crate::control::typing::type_text;
 use mobile_desk_control::input::{Point, SETTINGS_BUNDLE, SETTINGS_SCREENS, settings_url};
@@ -23,6 +24,7 @@ pub const SETTLE_POLL_MS: u64 = 150;
 pub const SETTLE_LIMIT_MS: u64 = 4_000;
 pub const NO_CHANGE_LIMIT_MS: u64 = 1_500;
 pub const NO_APP_SWITCH_LIMIT_MS: u64 = 2_500;
+const TICK_SHIFT_PT: f64 = 4.0;
 pub const APP_SWITCHER_SWIPE_MS: u64 = 800;
 pub const APP_SWITCHER_END_HOLD_MS: u64 = 200;
 
@@ -75,6 +77,27 @@ impl ScreenElement {
         }
         false
     }
+
+    fn only_ticked_to(&self, now: &Self, apart_ms: u64) -> bool {
+        let ticked = |old: &Option<String>, new: &Option<String>| match (old, new) {
+            (Some(old), Some(new)) => only_time_passed(old, new, apart_ms),
+            _ => old == new,
+        };
+        let shows_other_text =
+            (&self.label, &self.text, &self.value) != (&now.label, &now.text, &now.value);
+        let in_place = match (self.x, now.x) {
+            (Some(old), Some(new)) => (old - new).abs() <= TICK_SHIFT_PT,
+            (old, new) => old == new,
+        };
+        shows_other_text
+            && in_place
+            && self.kind != "PickerWheel"
+            && (&self.kind, self.y, self.enabled, self.focused)
+                == (&now.kind, now.y, now.enabled, now.focused)
+            && only_time_passed(&self.label, &now.label, apart_ms)
+            && ticked(&self.text, &now.text)
+            && ticked(&self.value, &now.value)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -94,8 +117,14 @@ impl ScreenSnapshot {
             .any(|el| el.matches_text(&needle_lower, exact))
     }
 
-    fn shows_the_same_as(&self, other: &Self) -> bool {
-        self.app == other.app && self.elements == other.elements
+    fn only_ticked_to(&self, now: &Self, apart_ms: u64) -> bool {
+        self.app == now.app
+            && self.elements.len() == now.elements.len()
+            && self
+                .elements
+                .iter()
+                .zip(&now.elements)
+                .all(|(old, new)| old == new || old.only_ticked_to(new, apart_ms))
     }
 }
 
@@ -1403,6 +1432,7 @@ async fn run_wait_for_text<D: ControlDriver>(
 
 struct LastInput {
     before: Option<ScreenSnapshot>,
+    started: Instant,
     switches_app: bool,
     waited_ms: u64,
 }
@@ -1412,12 +1442,15 @@ impl LastInput {
         let Some(before) = &self.before else {
             return true;
         };
+        let waited_ms = self.waited_ms.saturating_add(elapsed_ms);
+        let apart_ms = waited_ms.max(self.started.elapsed().as_millis() as u64);
+        let changed = || !before.only_ticked_to(now, apart_ms);
         let (changed, limit_ms) = match (self.switches_app, before.app, now.app) {
             (true, Some(old), Some(new)) => (old != new, NO_APP_SWITCH_LIMIT_MS),
-            (true, _, _) => (!before.shows_the_same_as(now), NO_APP_SWITCH_LIMIT_MS),
-            (false, _, _) => (!before.shows_the_same_as(now), NO_CHANGE_LIMIT_MS),
+            (true, _, _) => (changed(), NO_APP_SWITCH_LIMIT_MS),
+            (false, _, _) => (changed(), NO_CHANGE_LIMIT_MS),
         };
-        changed || self.waited_ms.saturating_add(elapsed_ms) >= limit_ms
+        changed || waited_ms >= limit_ms
     }
 }
 
@@ -1426,22 +1459,23 @@ async fn settle<D: ControlDriver>(
     input: &LastInput,
 ) -> Result<(ScreenSnapshot, bool), BatchError> {
     let mut elapsed_ms: u64 = 0;
-    let mut last: Option<ScreenSnapshot> = None;
+    let mut last: Option<(ScreenSnapshot, u64)> = None;
     loop {
+        let read_at_ms = elapsed_ms;
         let started = Instant::now();
         let screen = driver.read_screen(false).await?;
         let read_ms = started.elapsed().as_millis() as u64;
         elapsed_ms += read_ms;
         let still = last
             .as_ref()
-            .is_some_and(|last| last.shows_the_same_as(&screen));
+            .is_some_and(|(last, at_ms)| last.only_ticked_to(&screen, elapsed_ms - at_ms));
         if still && input.took_effect(&screen, elapsed_ms) {
             return Ok((screen, true));
         }
         if elapsed_ms >= SETTLE_LIMIT_MS {
             return Ok((screen, false));
         }
-        last = Some(screen);
+        last = Some((screen, read_at_ms));
         let rest_ms = SETTLE_POLL_MS.saturating_sub(read_ms);
         if rest_ms > 0 {
             let started = Instant::now();
@@ -1456,6 +1490,7 @@ pub async fn read_settled_screen<D: ControlDriver>(
 ) -> Result<ScreenSnapshot, BatchError> {
     let input = LastInput {
         before: None,
+        started: Instant::now(),
         switches_app: false,
         waited_ms: 0,
     };
@@ -1512,9 +1547,11 @@ async fn run_wait_for_stable<D: ControlDriver>(
     let mut polls: u32 = 0;
     let mut consecutive: u32 = 0;
     let mut last_snapshot: Option<ScreenSnapshot> = None;
+    let mut last_read_at_ms: u64 = 0;
     let mut last_error: Option<String> = None;
 
     loop {
+        let read_at_ms = elapsed_ms;
         let remaining_before = limit_ms.saturating_sub(elapsed_ms);
         let (read_res, poll_real_ms, timed_out) =
             read_screen_with_timeout(driver, false, remaining_before.max(1)).await;
@@ -1525,9 +1562,9 @@ async fn run_wait_for_stable<D: ControlDriver>(
                 elapsed_ms = elapsed_ms.saturating_add(poll_real_ms);
                 last_error = None;
                 if consecutive > 0
-                    && last_snapshot
-                        .as_ref()
-                        .is_some_and(|last| last.shows_the_same_as(&snapshot))
+                    && last_snapshot.as_ref().is_some_and(|last| {
+                        last.only_ticked_to(&snapshot, elapsed_ms - last_read_at_ms)
+                    })
                 {
                     consecutive += 1;
                 } else {
@@ -1539,6 +1576,7 @@ async fn run_wait_for_stable<D: ControlDriver>(
                     return Ok(snapshot);
                 }
                 last_snapshot = Some(snapshot);
+                last_read_at_ms = read_at_ms;
             }
             Err(err) => {
                 if timed_out {
@@ -1653,6 +1691,7 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
     let mut keyboard_connected = false;
 
     for (index, action) in spec.actions.iter().enumerate() {
+        let started = Instant::now();
         let before_send = |err: BatchError| err.at_action(executed, false);
         let after_send = |err: BatchError| err.at_action(executed, true);
         let needs_before =
@@ -1704,6 +1743,7 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
             dispatch_prepared(driver, tap).await.map_err(after_send)?;
             last_input = Some(LastInput {
                 before,
+                started,
                 switches_app: false,
                 waited_ms: 0,
             });
@@ -1717,6 +1757,7 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
             keyboard_connected = true;
             last_input = Some(LastInput {
                 before: None,
+                started,
                 switches_app: false,
                 waited_ms: 0,
             });
@@ -1751,6 +1792,7 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
                     .map_err(after_send)?;
                 last_input = Some(LastInput {
                     before,
+                    started,
                     switches_app: switches_app(action),
                     waited_ms: 0,
                 });
