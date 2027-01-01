@@ -853,9 +853,10 @@ enum CatchUpCardCheck {
             now: { 1_798_691_200 },
             transport: { try await fixMock.handle($0) }
         )
+        let fixHaptics = AppHaptics()
         let fixStore = CatchUpStore(
             demoMode: nil,
-            haptics: AppHaptics(),
+            haptics: fixHaptics,
             bridgeClient: fixClient,
             triageStore: CatchUpTriageStore(directory: fixTempDir),
             locale: Locale(identifier: "ko_KR")
@@ -880,11 +881,15 @@ enum CatchUpCardCheck {
 
         await fixMock.setFailCatchUpFetch(true)
         await fixStore.refreshFromBridge()
+        try check(fixHaptics.recordedEvents.isEmpty, "automatic loading reports nothing")
+        await fixStore.reload()
+        try check(fixHaptics.recordedEvents == [.replyFailed], "a reload that fails reports one failure")
         try check(fixStore.loadErrorMessage == CatchUpStore.loadErrorMessage, "subsequent fetch error records loadErrorMessage")
         try check(fixStore.engine.cards.count == 5, "fetch failure preserves cached cards")
         await fixMock.setFailCatchUpFetch(false)
         await fixMock.setPartialErrorOnFetch(false)
-        await fixStore.refreshFromBridge()
+        await fixStore.reload()
+        try check(fixHaptics.recordedEvents == [.replyFailed, .replySent], "a reload that works reports one success")
         try check(fixStore.loadErrorMessage == nil && fixStore.partialErrors.isEmpty, "clean fetch clears loadErrorMessage and partialErrors")
 
         await fixMock.setMode(.gateway502)

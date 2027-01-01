@@ -100,14 +100,7 @@ struct AgentCardView: View {
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.quaternary))
         .frame(maxWidth: 580, alignment: .leading)
         .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: session.phase)
-        .onChange(of: session.phase) { old, new in
-            guard session.pressed, session.notice != .invalid, old == .sending || new == .failed else { return }
-            let sent = new == .answered || (new == .live && session.notice == nil && session.card.refused == nil)
-            sent ? AppHaptics.shared.replySent() : AppHaptics.shared.replyFailed()
-        }
-        .onChange(of: session.notice) { _, notice in
-            if notice == .invalid { AppHaptics.shared.replyFailed() }
-        }
+        .onChange(of: session.results) { AppHaptics.shared.finished(session.succeeded) }
         .environment(\.openURL, OpenURLAction { CardValue.string($0.absoluteString).https == nil ? .discarded : .systemAction })
         .sheet(isPresented: Binding(get: { modal != nil }, set: { if !$0 { modal = nil } })) {
             if let modal { AgentCardForm(session: session, node: modal) }

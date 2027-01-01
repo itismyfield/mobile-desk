@@ -322,6 +322,12 @@ struct MobileDesk: App {
         }
         let runtime = CallRuntime()
         #if DEBUG
+        if let log = ProcessInfo.processInfo.environment["HAPTIC_LOG"] {
+            AppHaptics.shared.onEvent = { _ in
+                let events = AppHaptics.shared.recordedEvents.map { "\($0)" }
+                try? events.joined(separator: "\n").write(toFile: log, atomically: true, encoding: .utf8)
+            }
+        }
         if let demo = CallAISelectorDemoMode.fromProcessArguments() {
             runtime.applyModelSheetDemo(demo)
             _selectedTab = State(initialValue: .call)

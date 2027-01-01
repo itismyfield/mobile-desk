@@ -72,7 +72,10 @@ struct ControlEnrollmentView: View {
                 )
             }
             if controller.state.inProgress {
-                Button(role: .cancel, action: controller.cancelEnrollment) {
+                Button(role: .cancel) {
+                    controller.cancelEnrollment()
+                    AppHaptics.shared.replySent()
+                } label: {
                     Label("enrollmentCancel", systemImage: "xmark.circle")
                         .frame(maxWidth: .infinity)
                 }
@@ -88,7 +91,10 @@ struct ControlEnrollmentView: View {
                 .disabled(controller.busy)
                 .accessibilityIdentifier("controlEnrollmentStart")
             }
-            Button(action: controller.refreshStatus) {
+            Button {
+                controller.refreshStatus()
+                reportStatus()
+            } label: {
                 Label("enrollmentRefresh", systemImage: "arrow.clockwise")
                     .frame(maxWidth: .infinity)
             }
@@ -198,6 +204,10 @@ struct ControlEnrollmentView: View {
 
     private func deleteEnrollment() {
         controller.deleteEnrollment()
+        reportStatus()
+    }
+
+    private func reportStatus() {
         if case .failed = controller.state {
             AppHaptics.shared.replyFailed()
         } else {

@@ -20,7 +20,10 @@ struct CallProfileView: View {
                     } description: {
                         Text("profileReadHint")
                     } actions: {
-                        Button("retry", action: load)
+                        Button("retry") {
+                            load()
+                            AppHaptics.shared.finished(!loadFailed)
+                        }
                             .buttonStyle(TouchTargetButtonStyle(.automatic))
                     }
                 } else {
@@ -43,6 +46,7 @@ struct CallProfileView: View {
                     let url = try result.get()
                     let document = try await Task.detached { try SkillFileDocument.read(from: url) }.value
                     editor = .skill(profile.skills.count, document.draft())
+                    AppHaptics.shared.replySent()
                 } catch {
                     importFailed = true
                     AppHaptics.shared.replyFailed()

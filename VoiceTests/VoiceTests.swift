@@ -29,6 +29,7 @@ final class VoiceTests: XCTestCase {
         let voice = Voice()
         var draft = "Keep this"
         var outcomes: [Bool] = []
+        AppHaptics.shared.resetRecordedEvents()
         await voice.listen("en-US", permission: { false }, speechPermission: unexpectedSpeechRequest,
                            start: unexpectedStart, ended: { outcomes.append($0) }) { draft = $0 }
         XCTAssertEqual(outcomes, [false])
@@ -36,6 +37,7 @@ final class VoiceTests: XCTestCase {
         XCTAssertFalse(voice.requesting)
         XCTAssertFalse(voice.listening)
         XCTAssertNotNil(voice.warning)
+        XCTAssertEqual(AppHaptics.shared.recordedEvents, [.replyFailed])
     }
 
     func testSpeechDenialAfterMicrophoneGrantKeepsDraft() async {
@@ -374,14 +376,36 @@ final class VoiceTests: XCTestCase {
         let voice = Voice()
         var draft = ""
         var outcomes: [Bool] = []
+        AppHaptics.shared.resetRecordedEvents()
         let receive = try await startDictation(voice, ended: { outcomes.append($0) }) { draft = $0 }
         receive(.partial(" Keep this "))
+        XCTAssertEqual(AppHaptics.shared.recordedEvents, [])
         receive(.failure)
         XCTAssertFalse(voice.listening)
+        receive(.failure)
         receive(.final("Late final"))
+        XCTAssertEqual(AppHaptics.shared.recordedEvents, [.replyFailed])
         XCTAssertEqual(outcomes, [false])
         XCTAssertEqual(draft, " Keep this ")
         XCTAssertEqual(voice.warning, "audioError")
+    }
+
+    func testFailureWhileStartingReportsOnce() async {
+        let voice = Voice()
+        AppHaptics.shared.resetRecordedEvents()
+        await voice.listen("en-US", permission: { true }, speechPermission: { .authorized },
+                           start: { _, receive in receive(.failure) }) { _ in XCTFail("Unexpected transcription") }
+        XCTAssertEqual(voice.warning, "audioError")
+        XCTAssertEqual(AppHaptics.shared.recordedEvents, [.replyFailed])
+    }
+
+    func testStoppedDictationReportsNothing() async throws {
+        let voice = Voice()
+        AppHaptics.shared.resetRecordedEvents()
+        let receive = try await startDictation(voice) { _ in }
+        voice.stop()
+        receive(.failure)
+        XCTAssertEqual(AppHaptics.shared.recordedEvents, [])
     }
 
     func testOldDictationCannotReplaceOrStopNewDictation() async throws {

@@ -279,6 +279,7 @@ struct CallAISelectorSheet: View {
                 Task {
                     defer { retryingBridge = false }
                     await runtime.refreshPCBridgeStatus()
+                    AppHaptics.shared.finished(runtime.pcBridgeStatus.isReachable)
                     reconcilePCAgentSelection()
                 }
             } label: {
