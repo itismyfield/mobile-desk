@@ -620,6 +620,7 @@
 "catchUpRetryRequested" = "다시 실행을 요청했습니다.";
 "catchUpAppliedShort" = "반영됨";
 "catchUpErrorSendFailed" = "보내지 못했습니다.";
+"catchUpErrorCardConversation" = "이 카드의 대화로 보내지 못했습니다. 다른 대화로도 보내지 않았습니다.";
 "catchUpErrorUncertainDelivery" = "전달됐는지 확인하지 못했습니다.";
 "catchUpErrorOwnerSessionRequired" = "답을 보내려면 Mac에서 Discord 연결이 필요합니다.";
 "catchUpErrorPairingRequired" = "Mac 연결이 필요합니다.";

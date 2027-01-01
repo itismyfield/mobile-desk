@@ -608,6 +608,141 @@ private func checkSharedState(in directory: URL) async throws {
     try expect(latest == final, "overlapping updates leave the newest state")
 }
 
+private let savedByOldVersion = #"""
+{
+  "bridgeURL": "https://home.example",
+  "conversationsBridgeURL": "https://home.example",
+  "grantVersion": "grant-1",
+  "agents": [{"id": "alpha", "name": "Alpha", "channels": [
+    {"id": "101", "name": "alpha-cc", "provider": "claude"},
+    {"id": "102", "name": "alpha-cdx", "provider": "codex"}
+  ]}],
+  "selectedAgentID": "alpha",
+  "selectedChannelID": "101",
+  "messagesByAgent": {
+    "alpha#101": [{"id": "t1:assistant", "turn_id": "t1", "role": "assistant", "text": "첫 채널 답", "created_at": "2026-12-31T01:00:00Z", "channel_id": "101", "attachments": []}],
+    "alpha#102": [{"id": "t2:assistant", "turn_id": "t2", "role": "assistant", "text": "둘째 채널 답", "created_at": "2026-12-31T02:00:00Z", "channel_id": "102", "attachments": []}]
+  },
+  "draftsByConversation": {"alpha#101": "첫 채널 글", "alpha#102": "둘째 채널 글", "alpha": "채널 없는 글"},
+  "pendingRetriesByConversation": {"alpha#102": {"originID": "origin-102", "text": "다시 보낼 글", "attachmentDigests": []}},
+  "pendingTurns": [{
+    "agentID": "alpha", "channelID": "102", "originID": "origin-wait", "turnID": "t3", "priorAssistantIDs": [],
+    "userMessage": {"id": "t3:user", "turn_id": "t3", "role": "user", "text": "기다리는 글", "created_at": "2026-12-31T03:00:00Z", "channel_id": "102", "attachments": []}
+  }],
+  "scrollAnchorByConversation": {"alpha#101": "t1:assistant"},
+  "lastReadMessageIDByConversation": {"alpha#102": "t2:assistant"},
+  "unsentWorkByBridge": {"https://office.example": {
+    "drafts": {"alpha#201": "사무실 글"},
+    "retries": {"alpha#201": {"originID": "origin-201", "text": "사무실에서 보낼 글", "attachmentDigests": []}}
+  }}
+}
+"""#
+
+private func conversationClient(
+    _ store: BridgeLocalStore,
+    messages: @escaping @Sendable () -> String = { #"{"agent_id":"alpha","messages":[],"next_before":null}"# },
+    agents: @escaping @Sendable () -> String
+) -> BridgeClient {
+    BridgeClient(store: store, keyStore: InMemoryBridgeKeyStore(), transport: { request in
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+            throw URLError(.badURL)
+        }
+        return (Data((url.path.hasSuffix("/messages") ? messages() : agents()).utf8), response)
+    })
+}
+
+private func checkSavedConversations(in tempDir: URL) async throws {
+    let dir = tempDir.appendingPathComponent("old-version", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try Data(savedByOldVersion.utf8).write(to: dir.appendingPathComponent("bridge-cache.json"))
+
+    func verify(_ state: BridgeCacheSnapshot, _ when: String) throws {
+        try expect(state.draftsByConversation == ["101": "첫 채널 글", "102": "둘째 채널 글", "alpha": "채널 없는 글"], "drafts move to the channel ID \(when)")
+        try expect(state.messagesByAgent.mapValues { $0.map(\.text) } == ["101": ["첫 채널 답"], "102": ["둘째 채널 답"]], "messages move to the channel ID \(when)")
+        try expect(state.pendingRetriesByConversation.mapValues(\.originID) == ["102": "origin-102"], "text to send again moves to the channel ID \(when)")
+        try expect(state.scrollAnchorByConversation == ["101": "t1:assistant"], "the reading position moves to the channel ID \(when)")
+        try expect(state.lastReadMessageIDByConversation == ["102": "t2:assistant"], "the read mark moves to the channel ID \(when)")
+        try expect(state.pendingTurns.map(\.conversationKey) == ["102"], "a wait for a reply stays with its channel \(when)")
+        let office = state.unsentWorkByBridge["https://office.example"]
+        try expect(office?.drafts == ["201": "사무실 글"] && office?.retries.mapValues(\.originID) == ["201": "origin-201"],
+                   "unsent text of another Mac moves to the channel ID \(when)")
+    }
+
+    let store = BridgeLocalStore(directory: dir)
+    try verify(await store.current(), "when the old file is opened")
+    let client = conversationClient(store) {
+        #"{"agents":["alpha"],"agent_details":[{"id":"alpha","name":"Alpha","channels":[{"id":"101","name":"alpha-cc","provider":"claude"},{"id":"102","name":"alpha-cdx","provider":"codex"}]}],"grant_version":"grant-2","expires_in":3600}"#
+    }
+    _ = try await client.fetchAgents()
+    try verify(await store.current(), "after the agent list is loaded")
+    try verify(await BridgeLocalStore(directory: dir).current(), "after the new file is opened")
+    let draft = await client.draft(agentID: "alpha", channelID: "102")
+    try expect(draft == "둘째 채널 글", "the chat finds the draft of its channel")
+}
+
+private func checkThreads(in tempDir: URL) async throws {
+    let home = "https://home.example"
+    let listed = Mutex(#"{"channel_id":"101","name":"alpha-cc","parent_channel_id":null,"last_at":"2026-12-31T02:00:00Z"},{"channel_id":"900","name":"정리","parent_channel_id":"102","last_at":"2026-12-31T01:00:00Z"},{"channel_id":"901","name":null,"parent_channel_id":"777","last_at":"2026-12-31T00:00:00Z"}"#)
+    let details = Mutex(#"{"id":"alpha","name":"Alpha","channels":[{"id":"101","name":"alpha-cc","provider":"claude"},{"id":"102","name":"alpha-cdx","provider":"codex"}]},{"id":"beta","name":"Beta"}"#)
+    let dir = tempDir.appendingPathComponent("threads", isDirectory: true)
+    let store = BridgeLocalStore(directory: dir)
+    let client = conversationClient(store, messages: {
+        #"{"agent_id":"alpha","messages":[{"id":"t9:assistant","turn_id":"t9","role":"assistant","text":"스레드 답","created_at":"2026-12-31T01:00:00Z","channel_id":"900","attachments":[]}],"next_before":null,"channels":[\#(listed.withLock { $0 })]}"#
+    }, agents: {
+        #"{"agents":["alpha","beta"],"agent_details":[\#(details.withLock { $0 })],"grant_version":"grant-1","expires_in":3600}"#
+    })
+    try await store.update {
+        $0.bridgeURL = home
+        $0.grantVersion = "grant-1"
+    }
+    _ = try await client.fetchAgents()
+    _ = try await client.fetchMessages(agentID: "alpha", channelID: "900")
+
+    var state = await store.current()
+    try expect(state.conversation("900") == BridgeConversation(id: "900", agentID: "alpha", parentID: "102", provider: "codex", computer: home),
+               "a thread is known by its ID, with its agent, parent channel, provider and computer")
+    try expect(state.conversation("101") == BridgeConversation(id: "101", agentID: "alpha", parentID: nil, provider: "claude", computer: home),
+               "a main channel has the same properties")
+    try expect(state.conversation("901") == nil, "a thread under a channel the agent does not own is left out")
+    try expect(state.messagesByAgent["900"]?.map(\.text) == ["스레드 답"], "messages of a thread are saved under its ID")
+
+    await client.setDraft("스레드 글", agentID: "alpha", channelID: "900")
+    await client.setDraft("채널 글", agentID: "alpha", channelID: "102")
+    listed.withLock { $0 = "" }
+    _ = try await client.fetchMessages(agentID: "alpha", channelID: "101")
+    state = await store.current()
+    try expect(state.conversation("900") != nil, "a page without a list keeps the known threads")
+    listed.withLock { $0 = #"{"channel_id":"902","name":null,"parent_channel_id":"101","last_at":"2026-12-31T04:00:00Z"}"# }
+    _ = try await client.fetchMessages(agentID: "alpha", channelID: "101")
+    listed.withLock { $0 = #"{"channel_id":"903","name":null,"parent_channel_id":"101","last_at":"2026-12-31T05:00:00Z"}"# }
+    _ = try await client.fetchMessages(agentID: "alpha", channelID: "101")
+    _ = try await client.fetchAgents()
+    state = await BridgeLocalStore(directory: dir).current()
+    try expect(state.conversation("903")?.parentID == "101" && state.conversation("902") == nil, "a new list replaces threads that hold nothing")
+    try expect(state.conversation("900")?.parentID == "102" && state.draftsByConversation["900"] == "스레드 글" && state.messagesByAgent["900"]?.count == 1,
+               "a thread with a draft or messages stays after the lists are loaded again")
+    try expect(state.draftsByConversation["102"] == "채널 글", "the draft of the parent channel stays separate")
+
+    let agents = state.agents
+    try await store.update { $0.openConversations(of: "https://office.example") }
+    state = await store.current()
+    try expect(state.threads.isEmpty, "threads of one Mac are not shown for another")
+    try await store.update {
+        $0.openConversations(of: home)
+        $0.agents = agents
+    }
+    _ = try await client.fetchAgents()
+    state = await store.current()
+    try expect(state.draftsByConversation == ["900": "스레드 글", "102": "채널 글"], "drafts of threads return with their own Mac")
+    try expect(state.conversation("903") == nil, "only threads with unsent text return")
+
+    details.withLock { $0 = #"{"id":"alpha","name":"Alpha","channels":[{"id":"101","name":"alpha-cc","provider":"claude"}]},{"id":"beta","name":"Beta"}"# }
+    _ = try await client.fetchAgents()
+    state = await store.current()
+    try expect(state.conversation("900") == nil && state.draftsByConversation.isEmpty, "a thread goes when the agent loses its parent channel")
+}
+
 private func checkLatestMessage() throws {
     let closedDecision = CatchUpItem(
         id: "decision:r1", kind: .completed, agentID: "theta", title: "닫힌 결정 제목", summary: "",
@@ -615,16 +750,23 @@ private func checkLatestMessage() throws {
         decisionRequestID: "r1", latestAgentReply: nil, threadID: nil
     )
     var snapshot = BridgeCacheSnapshot(
+        agents: [
+            BridgeAgent(id: "theta", name: "Theta", channels: [
+                BridgeAgentChannel(id: "cc", name: "claude", provider: "claude"),
+                BridgeAgentChannel(id: "cdx", name: "codex", provider: "codex")
+            ]),
+            BridgeAgent(id: "theta-two", name: "Theta Two")
+        ],
         catchUp: CatchUpFeed(items: [closedDecision], ownerSessionReady: true, partialErrors: [])
     )
     try expect(snapshot.latestMessage(for: "theta") == nil, "a closed decision never stands in for a message")
 
     snapshot.messagesByAgent = [
-        "theta#cc": [
+        "cc": [
             message("t1:user", "user", "질문", "2026-12-30T10:00:00Z"),
             message("t1:assistant", "assistant", "어제 답", "2026-12-30T10:00:00Z")
         ],
-        "theta#cdx": [message("t2:assistant", "assistant", "오늘 답", "2026-12-31T16:30:00+09:00")],
+        "cdx": [message("t2:assistant", "assistant", "오늘 답", "2026-12-31T16:30:00+09:00")],
         "theta-two": [message("t3:assistant", "assistant", "다른 에이전트", "2026-12-31T08:59:00Z")]
     ]
     let across = snapshot.latestMessage(for: "theta")
@@ -636,7 +778,7 @@ private func checkLatestMessage() throws {
     try expect(refreshed?.text == "방금 답" && refreshed?.createdAt == "2026-12-31T08:00:00Z",
                "a fetched message newer than the cache supplies both preview and time")
 
-    snapshot.messagesByAgent["theta#cc"]?.append(
+    snapshot.messagesByAgent["cc"]?.append(
         message("t5:user", "user", "[사용자 결정 ref=r1] 닫힌 결정 제목 → 선택: A", "2026-12-31T08:50:00Z")
     )
     try expect(snapshot.latestMessage(for: "theta") == refreshed, "a decision receipt is not a conversation message")
@@ -657,8 +799,8 @@ private func checkUnread() throws {
         BridgeAgentChannel(id: "ag", name: "antigravity", provider: "antigravity")
     ])
     var snapshot = BridgeCacheSnapshot(
-        messagesByAgent: ["theta#cc": [reply("old", "2026-12-31T08:00:00Z", channel: "cc")]],
-        lastReadMessageIDByConversation: ["theta#cc": "old"]
+        messagesByAgent: ["cc": [reply("old", "2026-12-31T08:00:00Z", channel: "cc")]],
+        lastReadMessageIDByConversation: ["cc": "old"]
     )
     try expect(!snapshot.hasAnyUnread(for: agent), "a read conversation has no dot")
 
@@ -667,13 +809,13 @@ private func checkUnread() throws {
     try expect(snapshot.hasUnread(for: agent, channelID: "cc") && !snapshot.hasUnread(for: agent, channelID: "ag"),
                "only the channel that received the reply is unread")
 
-    snapshot.messagesByAgent["theta#cc"]?.append(reply("t2:assistant", "2026-12-31T08:10:00Z", channel: "cc"))
+    snapshot.messagesByAgent["cc"]?.append(reply("t2:assistant", "2026-12-31T08:10:00Z", channel: "cc"))
     try expect(snapshot.hasAnyUnread(for: agent), "a loaded reply stays unread until it is read")
-    snapshot.lastReadMessageIDByConversation["theta#cc"] = "t2:assistant"
+    snapshot.lastReadMessageIDByConversation["cc"] = "t2:assistant"
     try expect(!snapshot.hasAnyUnread(for: agent), "reading the reply clears the dot, though the preview has no message number")
 
-    snapshot.messagesByAgent["theta#cc"]?.append(reply("newest", "2026-12-31T08:20:00Z", channel: "cc"))
-    snapshot.lastReadMessageIDByConversation["theta#cc"] = "newest"
+    snapshot.messagesByAgent["cc"]?.append(reply("newest", "2026-12-31T08:20:00Z", channel: "cc"))
+    snapshot.lastReadMessageIDByConversation["cc"] = "newest"
     try expect(!snapshot.hasAnyUnread(for: agent), "an older fetched reply never revives the dot")
 
     snapshot.latestMessageByAgent["theta"] = reply("mine", "2026-12-31T08:30:00Z", channel: "cc", role: "user")
@@ -1121,13 +1263,15 @@ struct BridgeClientCheck {
         try expect(offlineSnap.selectedAgentID == "alpha" && offlineSnap.selectedChannelID == "ch-alpha-ag", "persisted conversation selection mismatch")
         try expect(offlineSnap.catchUp?.items.count == 4, "persisted catchup mismatch")
         try expect(offlineSnap.messagesByAgent["alpha"]?.count == 3, "persisted optimistic + fetched messages mismatch")
-        try expect(offlineSnap.messagesByAgent["alpha#ch-alpha-ag"]?.count == 2, "persisted channel-isolated messages mismatch")
-        try expect(offlineSnap.draftsByConversation["alpha#ch-alpha-cc"] == "cc 초안", "persisted cc draft mismatch")
-        try expect(offlineSnap.draftsByConversation["alpha#ch-alpha-ag"] == "ag 초안", "persisted ag draft mismatch")
-        try expect(offlineSnap.pendingRetriesByConversation["alpha#ch-alpha-ag"]?.originID == "retry-origin-1", "persisted pending retry mismatch")
-        try expect(offlineSnap.scrollAnchorByConversation["alpha#ch-alpha-cc"] == "t1:user", "persisted cc scroll anchor mismatch")
-        try expect(offlineSnap.scrollAnchorByConversation["alpha#ch-alpha-ag"] == "ag1:assistant", "persisted ag scroll anchor mismatch")
+        try expect(offlineSnap.messagesByAgent["ch-alpha-ag"]?.count == 2, "persisted channel-isolated messages mismatch")
+        try expect(offlineSnap.draftsByConversation["ch-alpha-cc"] == "cc 초안", "persisted cc draft mismatch")
+        try expect(offlineSnap.draftsByConversation["ch-alpha-ag"] == "ag 초안", "persisted ag draft mismatch")
+        try expect(offlineSnap.pendingRetriesByConversation["ch-alpha-ag"]?.originID == "retry-origin-1", "persisted pending retry mismatch")
+        try expect(offlineSnap.scrollAnchorByConversation["ch-alpha-cc"] == "t1:user", "persisted cc scroll anchor mismatch")
+        try expect(offlineSnap.scrollAnchorByConversation["ch-alpha-ag"] == "ag1:assistant", "persisted ag scroll anchor mismatch")
 
+        try await checkSavedConversations(in: tempDir)
+        try await checkThreads(in: tempDir)
         try checkLatestMessage()
         try checkUnread()
         try checkTimeline()
@@ -1303,9 +1447,9 @@ struct BridgeClientCheck {
         let afterUnauthorized = await BridgeLocalStore(directory: tempDir).current()
         try expect(afterUnauthorized.automations.isEmpty && !afterUnauthorized.fileWatchSupported, "401 must clear automations and file watch capability")
         try expect(afterUnauthorized.grantVersion == nil && afterUnauthorized.messagesByAgent.isEmpty, "unauthorized must clear grant and messages")
-        try expect(afterUnauthorized.draftsByConversation["alpha#ch-alpha-cc"] == "cc 초안", "unauthorized clearGrant must preserve user drafts")
-        try expect(afterUnauthorized.draftsByConversation["alpha#ch-alpha-ag"] == "ag 초안", "unauthorized clearGrant must preserve channel drafts")
-        try expect(afterUnauthorized.pendingRetriesByConversation["alpha#ch-alpha-ag"]?.originID == "retry-origin-1", "unauthorized clearGrant must preserve pending retry records")
+        try expect(afterUnauthorized.draftsByConversation["ch-alpha-cc"] == "cc 초안", "unauthorized clearGrant must preserve user drafts")
+        try expect(afterUnauthorized.draftsByConversation["ch-alpha-ag"] == "ag 초안", "unauthorized clearGrant must preserve channel drafts")
+        try expect(afterUnauthorized.pendingRetriesByConversation["ch-alpha-ag"]?.originID == "retry-origin-1", "unauthorized clearGrant must preserve pending retry records")
 
         _ = try await client.redeemPairing(bridgeURL: bridgeOrigin, pairingID: pairing.pairingID)
         _ = try await client.fetchMessages(agentID: "alpha")
@@ -1330,7 +1474,7 @@ struct BridgeClientCheck {
         await mock.setForceOffline(false)
         let clearedOffline = await BridgeLocalStore(directory: tempDir).current()
         try expect(clearedOffline.grantVersion == nil && clearedOffline.agents.isEmpty && clearedOffline.messagesByAgent.isEmpty && clearedOffline.catchUp == nil, "offline revoke must clear local cache")
-        try expect(clearedOffline.draftsByConversation["alpha#ch-alpha-cc"] == "cc 초안", "clearGrant must keep drafts for re-pairing")
+        try expect(clearedOffline.draftsByConversation["ch-alpha-cc"] == "cc 초안", "clearGrant must keep drafts for re-pairing")
         let keyAfterOfflineRevoke = try keyStore.loadOrCreateKey().rawRepresentation
         try expect(keyBeforeOfflineRevoke != keyAfterOfflineRevoke, "revoke must reset local signing key")
 
@@ -1525,17 +1669,17 @@ struct BridgeClientCheck {
             selectedAgentID: "alpha",
             selectedChannelID: "ch-1",
             messagesByAgent: [
-                "alpha#ch-1": [alphaMsg1, alphaMsg2],
-                "alpha#ch-revoked": [alphaMsg1],
+                "ch-1": [alphaMsg1, alphaMsg2],
+                "ch-revoked": [alphaMsg1],
                 "beta": [betaMsg]
             ],
-            draftsByConversation: ["alpha#ch-1": "keep", "beta": "drop"],
+            draftsByConversation: ["ch-1": "keep", "beta": "drop"],
             pendingRetriesByConversation: [
-                "alpha#ch-1": BridgePendingRetry(originID: "o1", text: "keep", attachmentDigests: []),
+                "ch-1": BridgePendingRetry(originID: "o1", text: "keep", attachmentDigests: []),
                 "beta": BridgePendingRetry(originID: "o2", text: "drop", attachmentDigests: [])
             ],
-            scrollAnchorByConversation: ["alpha#ch-1": "s1", "beta": "b1"],
-            lastReadMessageIDByConversation: ["alpha#ch-1": "s2", "beta": "b1"],
+            scrollAnchorByConversation: ["ch-1": "s1", "beta": "b1"],
+            lastReadMessageIDByConversation: ["ch-1": "s2", "beta": "b1"],
             latestMessageByAgent: [
                 "alpha": BridgeMessage(
                     id: "revoked-ch-msg",
@@ -1557,16 +1701,16 @@ struct BridgeClientCheck {
             )
         }
         BridgeClient.pruneInaccessibleState(&isoSnapshot)
-        try expect(isoSnapshot.pendingTurns.map(\.conversationKey) == ["alpha#ch-1"], "pruneInaccessibleState removes waits of revoked agents and channels")
+        try expect(isoSnapshot.pendingTurns.map(\.conversationKey) == ["ch-1"], "pruneInaccessibleState removes waits of revoked agents and channels")
         try expect(
-            Array(isoSnapshot.messagesByAgent.keys) == ["alpha#ch-1"],
+            Array(isoSnapshot.messagesByAgent.keys) == ["ch-1"],
             "pruneInaccessibleState removes revoked agent and channel cached messages"
         )
         try expect(
-            Array(isoSnapshot.draftsByConversation.keys) == ["alpha#ch-1"]
-                && Array(isoSnapshot.scrollAnchorByConversation.keys) == ["alpha#ch-1"]
-                && Array(isoSnapshot.pendingRetriesByConversation.keys) == ["alpha#ch-1"]
-                && Array(isoSnapshot.lastReadMessageIDByConversation.keys) == ["alpha#ch-1"]
+            Array(isoSnapshot.draftsByConversation.keys) == ["ch-1"]
+                && Array(isoSnapshot.scrollAnchorByConversation.keys) == ["ch-1"]
+                && Array(isoSnapshot.pendingRetriesByConversation.keys) == ["ch-1"]
+                && Array(isoSnapshot.lastReadMessageIDByConversation.keys) == ["ch-1"]
                 && isoSnapshot.latestMessageByAgent.isEmpty,
             "pruneInaccessibleState clears all per-conversation metadata and revoked-channel previews"
         )
@@ -1618,7 +1762,7 @@ struct BridgeClientCheck {
         try expect(
             afterForbidden.messagesByAgent["beta"] == nil
                 && afterForbidden.latestMessageByAgent["beta"] == nil
-                && afterForbidden.messagesByAgent["alpha#ch-1"]?.count == 2
+                && afterForbidden.messagesByAgent["ch-1"]?.count == 2
                 && afterForbidden.grantVersion == "gv-iso",
             "403 forbidden clears only revoked conversation cache and keeps device grant and allowed agents"
         )
@@ -1630,7 +1774,7 @@ struct BridgeClientCheck {
         try expect(
             afterNotFound.messagesByAgent["gamma"] == nil
                 && afterNotFound.latestMessageByAgent["gamma"] == nil
-                && afterNotFound.messagesByAgent["alpha#ch-1"]?.count == 2
+                && afterNotFound.messagesByAgent["ch-1"]?.count == 2
                 && afterNotFound.grantVersion == "gv-iso",
             "404 notFound clears only disallowed conversation cache and keeps allowed agents"
         )
@@ -1638,7 +1782,7 @@ struct BridgeClientCheck {
         let afterAgentsPrune = await isoStore.current()
         try expect(
             afterAgentsPrune.agents.map { $0.id } == ["alpha"]
-                && Array(afterAgentsPrune.messagesByAgent.keys) == ["alpha#ch-1"],
+                && Array(afterAgentsPrune.messagesByAgent.keys) == ["ch-1"],
             "fetchAgents prunes inaccessible conversation caches automatically"
         )
         await isoClient.clearLocalSession()

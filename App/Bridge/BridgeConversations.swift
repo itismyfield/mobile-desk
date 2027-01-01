@@ -1,5 +1,18 @@
 import Foundation
 
+struct BridgeThread: Codable, Sendable, Equatable {
+    let agentID: String
+    let parentID: String?
+}
+
+struct BridgeConversation: Sendable, Equatable {
+    let id: String
+    let agentID: String
+    let parentID: String?
+    let provider: String?
+    let computer: String?
+}
+
 struct BridgePendingRetry: Codable, Sendable, Equatable {
     let originID: String
     let text: String
@@ -26,26 +39,53 @@ struct BridgePendingTurn: Codable, Sendable, Equatable {
     }
 }
 
+extension BridgeCacheSnapshot {
+    func conversation(_ id: String) -> BridgeConversation? {
+        let computer = conversationsBridgeURL ?? bridgeURL
+        for agent in agents {
+            if let channel = agent.channels.first(where: { $0.id == id }) {
+                return BridgeConversation(id: id, agentID: agent.id, parentID: nil, provider: channel.provider, computer: computer)
+            }
+        }
+        guard let thread = threads[id] else { return nil }
+        let parent = agents.first { $0.id == thread.agentID }?.channels.first { $0.id == thread.parentID }
+        return BridgeConversation(
+            id: id, agentID: thread.agentID, parentID: thread.parentID, provider: parent?.provider, computer: computer
+        )
+    }
+
+    func conversationIDs(of agentID: String) -> Set<String> {
+        guard let agent = agents.first(where: { $0.id == agentID }) else { return [] }
+        return Set([agentID] + agent.channels.map(\.id) + threads.filter { $0.value.agentID == agentID }.keys)
+    }
+
+    func hasSavedWork(in id: String) -> Bool {
+        draftsByConversation[id] != nil || pendingRetriesByConversation[id] != nil
+            || messagesByAgent[id] != nil || pendingTurns.contains { $0.conversationKey == id }
+    }
+
+    mutating func replaceThreads(of agentID: String, with listed: [BridgeMessagesPage.Channel]) {
+        guard !listed.isEmpty, let agent = agents.first(where: { $0.id == agentID }) else { return }
+        threads = threads.filter { $0.value.agentID != agentID || hasSavedWork(in: $0.key) }
+        for channel in listed where agent.channels.contains(where: { $0.id == channel.parentID }) {
+            threads[channel.id] = BridgeThread(agentID: agentID, parentID: channel.parentID)
+        }
+    }
+}
+
 extension BridgeClient {
     static func conversationKey(agentID: String, channelID: String?) -> String {
         let trimmedChannel = channelID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmedChannel.isEmpty ? agentID : "\(agentID)#\(trimmedChannel)"
-    }
-
-    static func allowedConversationKeys(for agents: [BridgeAgent]) -> Set<String> {
-        var keys: Set<String> = []
-        for agent in agents {
-            keys.insert(conversationKey(agentID: agent.id, channelID: nil))
-            for channel in agent.channels {
-                keys.insert(conversationKey(agentID: agent.id, channelID: channel.id))
-            }
-        }
-        return keys
+        return trimmedChannel.isEmpty ? agentID : trimmedChannel
     }
 
     static func pruneInaccessibleState(_ state: inout BridgeCacheSnapshot) {
-        let allowed = allowedConversationKeys(for: state.agents)
         let agentsByID = Dictionary(uniqueKeysWithValues: state.agents.map { ($0.id, $0) })
+        state.threads = state.threads.filter { _, thread in
+            guard let agent = agentsByID[thread.agentID] else { return false }
+            return thread.parentID == nil || agent.channels.contains { $0.id == thread.parentID }
+        }
+        let allowed = state.agents.reduce(into: Set<String>()) { $0.formUnion(state.conversationIDs(of: $1.id)) }
         state.messagesByAgent = state.messagesByAgent.filter { allowed.contains($0.key) }
         state.draftsByConversation = state.draftsByConversation.filter { allowed.contains($0.key) }
         state.scrollAnchorByConversation = state.scrollAnchorByConversation.filter { allowed.contains($0.key) }

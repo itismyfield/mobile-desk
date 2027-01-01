@@ -65,12 +65,23 @@ struct BridgeMessage: Identifiable, Codable, Sendable, Equatable {
 }
 
 struct BridgeMessagesPage: Codable, Sendable, Equatable {
+    struct Channel: Codable, Sendable, Equatable {
+        let id: String
+        let parentID: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case id = "channel_id"
+            case parentID = "parent_channel_id"
+        }
+    }
+
     let agentID: String
     let messages: [BridgeMessage]
     let nextBefore: String?
+    let channels: [Channel]?
 
     private enum CodingKeys: String, CodingKey {
-        case messages
+        case messages, channels
         case agentID = "agent_id"
         case nextBefore = "next_before"
     }
@@ -205,6 +216,7 @@ extension BridgeClient {
             if err == .forbidden || err == .notFound {
                 let key = Self.conversationKey(agentID: agentID, channelID: channelID)
                 try? await store.update { state in
+                    state.threads.removeValue(forKey: key)
                     state.messagesByAgent.removeValue(forKey: key)
                     state.draftsByConversation.removeValue(forKey: key)
                     state.scrollAnchorByConversation.removeValue(forKey: key)
@@ -225,8 +237,8 @@ extension BridgeClient {
             let key = Self.conversationKey(agentID: agentID, channelID: channelID)
             try? await store.update { state in
                 guard state.grantVersion == grantVersion else { return }
-                let allowed = Self.allowedConversationKeys(for: state.agents)
-                guard allowed.contains(key) else { return }
+                state.replaceThreads(of: agentID, with: page.channels ?? [])
+                guard state.conversationIDs(of: agentID).contains(key) else { return }
                 state.messagesByAgent[key] = page.messages
                 Self.settlePendingTurns(&state, with: page, key: key)
             }
@@ -370,6 +382,9 @@ extension BridgeClient {
             )
             let key = Self.conversationKey(agentID: agentID, channelID: channelID)
             try? await store.update { state in
+                if key != agentID, state.conversation(key)?.agentID != agentID {
+                    state.threads[key] = BridgeThread(agentID: agentID, parentID: nil)
+                }
                 var existing = state.messagesByAgent[key] ?? []
                 if !existing.contains(where: { $0.id == optimistic.id }) {
                     existing.append(optimistic)

@@ -620,6 +620,7 @@
 "catchUpRetryRequested" = "Asked to run this again.";
 "catchUpAppliedShort" = "Applied";
 "catchUpErrorSendFailed" = "Couldn’t send.";
+"catchUpErrorCardConversation" = "Couldn’t send to this card’s conversation. Nothing was sent to another one.";
 "catchUpErrorUncertainDelivery" = "Couldn’t confirm whether it was delivered.";
 "catchUpErrorOwnerSessionRequired" = "Connect Discord on your Mac to send replies.";
 "catchUpErrorPairingRequired" = "Connect your Mac first.";
