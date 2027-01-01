@@ -499,6 +499,8 @@ enum CallAISelectorCheck {
         try await verifyInterruptionKeepsAgentWork(routeLost: false)
         try await verifyInterruptionKeepsAgentWork(routeLost: true)
         try await verifyInterruptionEdges()
+        try await verifyCallNamesOnlyAChosenChannel()
+        try await verifyHandedOverWorkDuringACall()
         try await verifyAuditCoordinatorInterruptLockAndControlParity()
         #endif
         print("CallAISelectorCheck passed \(checks.withLock { $0 }) checks")
@@ -1776,6 +1778,117 @@ enum CallAISelectorCheck {
         try await runtime.startCall(resume: true)
         try await wait { spoken.count == other + 1 }
         try expect(spoken.count == other + 1, "another task is announced after the pause")
+        await runtime.stop()
+    }
+
+    private static func verifyCallNamesOnlyAChosenChannel() async throws {
+        let channels = ["1001", "1002"].map { BridgeAgentChannel(id: $0, name: $0, provider: "claude") }
+        for (agent, channel, sent) in [
+            ("alpha", "1002", "1002"), ("alpha", "1001", nil), ("alpha", nil, nil), ("beta", "1002", nil), ("alpha", "9999", nil)
+        ] as [(String, String?, String?)] {
+            let server = MockBridgeServer()
+            let (client, tempDir) = try await makePairedClient(server: server)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            try await client.store.update { state in
+                state.agents = [BridgeAgent(id: "alpha", name: "Alpha", channels: channels)]
+                state.selectedAgentID = agent
+                state.selectedChannelID = channel
+            }
+            let session = BridgeCallSession(client: client, openStream: { try await server.openSSE($0) })
+            _ = try await session.start(agentID: "alpha")
+            let named = await server.lastRequestStringField(method: "POST", path: "/api/mobile/v1/calls", key: "channel_id")
+            try expect(named == sent, "\(agent) \(channel ?? "no channel") sends \(sent ?? "no channel")")
+            _ = await session.close()
+        }
+    }
+
+    private static func verifyHandedOverWorkDuringACall() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+        let dictation = MockDictationBackend()
+        var spoken: [String] = []
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults, signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { try await server.openSSE($0) })
+            },
+            dictationBackend: dictation, onBridgeSpeak: { spoken.append($0) }
+        )
+        var seq = 0
+        func push(_ event: String, _ text: String, turn: String? = nil) async {
+            seq += 1
+            let id = turn.map { "\"\($0)\"" } ?? "null"
+            await server.pushSSE("id: \(seq)\nevent: \(event)\ndata: {\"call_id\":\"call1234\",\"turn_id\":\(id),\"origin_id\":\(id),\"text\":\"\(text)\"}\n\n")
+        }
+        func stopCount() async -> Int {
+            await server.recordedPaths().filter { $0.1.hasSuffix("/stop") }.count
+        }
+        func stopWords() async -> String? {
+            await server.lastRequestStringField(method: "POST", path: "/api/mobile/v1/calls/call1234/stop", key: "text")
+        }
+        try await runtime.startCall()
+        _ = await runtime.sendText("로그 조사해 줘")
+        await push("answer", "맡겼어요.", turn: "t1")
+        await push("goal", "에이전트가 작업 중")
+        try await wait { runtime.goalText == "에이전트가 작업 중" }
+        try expect(runtime.taskStatus.card?.state == .inProgress, "handed over work is not shown as done")
+        runtime.bridgeSpeechPlaybackDidFinish()
+
+        dictation.emit(.partial("내일 날씨"))
+        await push("answer", "조사가 끝났어요.")
+        try await wait { runtime.inkText == "조사가 끝났어요." }
+        try expect(!spoken.contains("조사가 끝났어요."), "a result does not talk over the owner")
+        dictation.emit(.final("내일 날씨 알려 줘"))
+        try await wait { await server.recordedTurnTexts().count == 2 }
+        await push("answer", "맑아요.", turn: "t2")
+        try await wait { spoken.last == "맑아요." }
+        runtime.bridgeSpeechPlaybackDidFinish()
+        try expect(spoken.last == "조사가 끝났어요.", "the result is told after the answer: \(spoken)")
+        runtime.bridgeSpeechPlaybackDidFinish()
+
+        dictation.emit(.partial("음"))
+        await push("answer", "둘째 일이 끝났어요.")
+        try await wait { runtime.inkText == "둘째 일이 끝났어요." }
+        dictation.emit(.final(nil))
+        try expect(spoken.last == "둘째 일이 끝났어요.", "a result is told when nothing was asked")
+        runtime.bridgeSpeechPlaybackDidFinish()
+
+        _ = await runtime.sendText("일정 알려 줘")
+        await push("goal", "일정 보는 중", turn: "t3")
+        try await wait { runtime.goalText == "일정 보는 중" }
+        await push("answer", "셋째 일이 끝났어요.")
+        try await wait { spoken.last == "셋째 일이 끝났어요." }
+        try expect(runtime.taskStatus.card?.state == .inProgress, "a result does not finish the open question")
+        await push("answer", "일정은 없어요.", turn: "t3")
+        try await wait { runtime.taskStatus.card?.state == .done }
+        runtime.bridgeSpeechPlaybackDidFinish()
+        runtime.bridgeSpeechPlaybackDidFinish()
+
+        await push("goal", "에이전트가 작업 중")
+        try await wait { runtime.goalText == "에이전트가 작업 중" }
+        dictation.emit(.partial("잠깐만"))
+        try await wait { await stopCount() == 1 }
+        var words = await stopWords()
+        try expect(words == "잠깐만", "the bridge hears that it is only a pause")
+        try await Task.sleep(for: .milliseconds(30))
+        try expect(runtime.goalText == "에이전트가 작업 중", "a pause does not show the agent as stopped")
+        dictation.emit(.final("잠깐만 그만해"))
+        try await wait { await stopCount() == 2 }
+        words = await stopWords()
+        try expect(words == "잠깐만 그만해", "the rest of the words reach the bridge")
+
+        _ = await runtime.stopPCAgentCurrentTurn()
+        let stops = await stopCount()
+        let turns = await server.recordedTurnTexts().count
+        try expect(stops == 3 && turns == 3, "the stop button sends a stop and no question")
+        await push("stopped", "")
+        try await wait { runtime.taskStatus.card?.state == .stopped }
         await runtime.stop()
     }
 

@@ -111,6 +111,13 @@ struct BridgeCacheSnapshot: Codable, Sendable, Equatable {
         pendingRetriesByConversation = restored?.retries ?? [:]
         clearLoadedContent()
     }
+
+    func chosenChannelID(agentID: String) -> String? {
+        guard selectedAgentID == agentID, let selectedChannelID,
+              let agent = agents.first(where: { $0.id == agentID }),
+              agent.channels.dropFirst().contains(where: { $0.id == selectedChannelID }) else { return nil }
+        return selectedChannelID
+    }
 }
 
 actor BridgeLocalStore {

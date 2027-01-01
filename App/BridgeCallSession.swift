@@ -309,7 +309,7 @@ protocol BridgeCallSessionProtocol: Sendable {
     func sendUtterance(_ text: String, originID: String) async throws -> BridgeCallTurnReceipt
     @discardableResult
     func recordCompletedTask(_ event: BridgeTaskFinishedEvent) async -> Bool
-    func stopCurrentTurn() async throws
+    func stopCurrentTurn(spoken: String?) async throws
     @discardableResult
     func close() async -> BridgeError?
     func setStreamStateHandler(_ handler: (@Sendable (Bool) -> Void)?) async
@@ -405,6 +405,9 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
         guard !trimmedAgent.isEmpty else { throw BridgeError.invalidInput }
 
         var payload: [String: Any] = ["agent_id": trimmedAgent]
+        if let channelID = await client.store.state.snapshot.chosenChannelID(agentID: trimmedAgent) {
+            payload["channel_id"] = channelID
+        }
         if let deviceUDID, !deviceUDID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             payload["device_udid"] = deviceUDID
         }
@@ -447,7 +450,7 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
         guard !trimmed.isEmpty, !trimmed.contains("\0") else { throw BridgeError.invalidInput }
 
         if hasActiveTurn && BridgeCallStopDetector.isStopUtterance(trimmed) {
-            try await stopCurrentTurn()
+            try await stopCurrentTurn(spoken: trimmed)
             return BridgeCallTurnReceipt(
                 turnID: nil,
                 callID: callID,
@@ -552,12 +555,13 @@ actor BridgeCallSession: BridgeCallSessionProtocol {
         return false
     }
 
-    func stopCurrentTurn() async throws {
+    func stopCurrentTurn(spoken: String?) async throws {
         guard !closed, let callID else { throw BridgeError.notFound }
+        let body = try spoken.map { try JSONSerialization.data(withJSONObject: ["text": $0]) }
         let (data, status) = try await client.sendAuthorized(
             method: "POST",
             path: "/api/mobile/v1/calls/\(callID)/stop",
-            jsonBody: nil
+            jsonBody: body
         )
         guard status == 200 else {
             throw await client.handleFailure(status: status, data: data)
