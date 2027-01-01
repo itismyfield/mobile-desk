@@ -107,7 +107,8 @@ private extension SharedHandoffInbox {
             pendingDecisionCount: waiting.count,
             workingCount: working.count,
             updatedAt: syncedAt,
-            items: cardItems + workingItems
+            items: cardItems + workingItems,
+            knownIDs: cards.map(\.id)
         )
     }
 }

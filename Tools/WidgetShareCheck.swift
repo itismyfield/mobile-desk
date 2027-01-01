@@ -105,6 +105,7 @@ enum WidgetShareCheck {
         try await checkDelivery(root: root.appendingPathComponent("delivery"), check: check)
         try await checkShareCancellation(root: root.appendingPathComponent("share"), check: check)
         try checkWidgetPrivacy(check: check)
+        try checkNotificationUpdates(root: root.appendingPathComponent("notification", isDirectory: true), check: check)
         print("build/widget-share-check passed (\(checks) checks)")
     }
 
@@ -408,6 +409,53 @@ enum WidgetShareCheck {
                 return responses.isEmpty ? .delivered : responses.removeFirst()
             }
         }
+    }
+
+    private static func checkNotificationUpdates(root: URL, check: Check) throws {
+        let store = SharedWidgetStore(directory: root, isShared: true)
+        func notify(_ id: String, _ kind: String, agent: String = "alpha", title: String = "Alpha: 배포할까요?") -> Bool {
+            store.recordNotification(id: id, kind: kind, agentID: agent, title: title)
+        }
+        try check(!notify("decision:1", "decision"), "no widget data before the app saved a status")
+
+        let updatedAt = Date(timeIntervalSince1970: 1_798_706_681)
+        func status(unread: Int = 2, waiting: Int = 1, knownIDs: [String]?, after: TimeInterval = 0) -> SharedAgentStatusSnapshot {
+            SharedAgentStatusSnapshot(
+                grantVersion: "grant-1", agents: [SharedAgentEntry(id: "alpha", name: "Alpha", channelID: "c1")],
+                unreadCount: unread, pendingDecisionCount: waiting, workingCount: 1, updatedAt: updatedAt.addingTimeInterval(after),
+                items: [
+                    SharedStatusItem(id: "decision:0", agentID: "alpha", channelID: "c1", agentName: "Alpha", title: "이전 질문", state: .waiting),
+                    SharedStatusItem(id: "working-alpha", agentID: "alpha", channelID: "c1", agentName: "Alpha", title: "", state: .working)
+                ],
+                knownIDs: knownIDs
+            )
+        }
+        try store.saveSnapshot(status(knownIDs: nil))
+        try check(!notify("decision:1", "decision"), "a status without card numbers is left alone")
+
+        try check(!store.saveSnapshot(status(knownIDs: ["decision:0", "routine:0"], after: 60)), "card numbers alone do not redraw the widget")
+        try check(store.loadSnapshot()?.updatedAt == updatedAt, "card numbers alone keep the shown time")
+        try check(!notify("routine:0", "completed"), "a card that the app already has is not counted again")
+        try check(!notify("decision:9", "decision", agent: "unknown") && !notify("file", "taildrop"), "other notifications do not change the widget")
+
+        try check(notify("decision:1", "decision"), "a question updates the widget")
+        try check(!notify("decision:1", "decision"), "a repeated notification is counted once")
+        var saved = store.loadSnapshot()!
+        try check(saved.unreadCount == 3 && saved.pendingDecisionCount == 2, "a question counts as new and waiting")
+        try check(saved.topItems.map(\.id) == ["decision:1", "decision:0", "working-alpha"], "a new question comes first")
+        try check(saved.topItems[0].title == "배포할까요?" && saved.topItems[0].channelID == "c1", "the agent name is not repeated in the title")
+        try check(saved.updatedAt == updatedAt, "the time of the last full update stays")
+
+        try check(notify("routine:1", "failed", title: "백업"), "a failure updates the widget")
+        saved = store.loadSnapshot()!
+        try check(saved.topItems.map(\.id) == ["decision:1", "decision:0", "routine:1"] && saved.topItems[2].state == .failed,
+                  "a failure comes after questions")
+        try check(notify("routine:2", "completed"), "a finished task updates the widget")
+        saved = store.loadSnapshot()!
+        try check(saved.unreadCount == 5 && saved.pendingDecisionCount == 2 && saved.topItems.count == 3, "a finished task only counts as new")
+
+        try check(store.saveSnapshot(status(unread: 0, waiting: 0, knownIDs: ["decision:1"])), "the app replaces the counts")
+        try check(store.loadSnapshot()?.unreadCount == 0, "the app has the last word")
     }
 
     @MainActor

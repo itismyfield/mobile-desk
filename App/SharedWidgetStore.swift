@@ -40,11 +40,12 @@ struct SharedAgentStatusSnapshot: Codable, Sendable, Equatable {
     let grantVersion: String
     let bridgeURL: String?
     let agents: [SharedAgentEntry]
-    let unreadCount: Int
-    let pendingDecisionCount: Int
+    private(set) var unreadCount: Int
+    private(set) var pendingDecisionCount: Int
     let workingCount: Int
     private(set) var updatedAtKST: String
-    let topItems: [SharedStatusItem]
+    private(set) var topItems: [SharedStatusItem]
+    private(set) var knownIDs: [String]?
 
     init(
         grantVersion: String,
@@ -54,7 +55,8 @@ struct SharedAgentStatusSnapshot: Codable, Sendable, Equatable {
         pendingDecisionCount: Int,
         workingCount: Int,
         updatedAt: Date,
-        items: [SharedStatusItem]
+        items: [SharedStatusItem],
+        knownIDs: [String]? = nil
     ) {
         self.grantVersion = grantVersion
         self.bridgeURL = bridgeURL
@@ -64,6 +66,7 @@ struct SharedAgentStatusSnapshot: Codable, Sendable, Equatable {
         self.workingCount = workingCount
         self.updatedAtKST = Self.timestampFormatter().string(from: updatedAt)
         self.topItems = Array(items.prefix(Self.topItemLimit))
+        self.knownIDs = knownIDs
     }
 
     var updatedAt: Date {
@@ -82,7 +85,41 @@ struct SharedAgentStatusSnapshot: Codable, Sendable, Equatable {
         guard next.updatedAt.timeIntervalSince(updatedAt) < Self.staleInterval / 2 else { return false }
         var aligned = next
         aligned.updatedAtKST = updatedAtKST
+        aligned.knownIDs = knownIDs
         return aligned == self
+    }
+
+    func replacingKnownIDs(with next: Self) -> Self {
+        var result = self
+        result.knownIDs = next.knownIDs
+        return result
+    }
+
+    func adding(id: String, kind: String, agentID: String, title: String) -> Self? {
+        guard !id.isEmpty, let knownIDs, !knownIDs.contains(id),
+              let agent = agents.first(where: { $0.id == agentID }) else { return nil }
+        let state: SharedAgentState?
+        switch kind {
+        case "decision": state = .waiting
+        case "failed": state = .failed
+        case "completed": state = nil
+        default: return nil
+        }
+        var result = self
+        result.knownIDs = knownIDs + [id]
+        result.unreadCount += 1
+        if state == .waiting { result.pendingDecisionCount += 1 }
+        if let state {
+            let prefix = agent.name + ": "
+            let item = SharedStatusItem(
+                id: id, agentID: agent.id, channelID: agent.channelID, agentName: agent.name,
+                title: title.hasPrefix(prefix) ? String(title.dropFirst(prefix.count)) : title, state: state
+            )
+            let index = state == .waiting ? 0 : topItems.firstIndex { $0.state != .waiting } ?? topItems.count
+            result.topItems.insert(item, at: index)
+            result.topItems = Array(result.topItems.prefix(Self.topItemLimit))
+        }
+        return result
     }
 
     func updatedLabel(at now: Date) -> String {
@@ -216,10 +253,20 @@ struct SharedWidgetStore: Sendable {
 
     @discardableResult
     func saveSnapshot(_ snapshot: SharedAgentStatusSnapshot) throws -> Bool {
-        if loadSnapshot()?.covers(snapshot) == true { return false }
+        if let stored = loadSnapshot(), stored.covers(snapshot) {
+            if stored.knownIDs != snapshot.knownIDs {
+                try write(stored.replacingKnownIDs(with: snapshot), to: snapshotURL)
+            }
+            return false
+        }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try write(snapshot, to: snapshotURL)
         return true
+    }
+
+    func recordNotification(id: String, kind: String, agentID: String, title: String) -> Bool {
+        guard let updated = loadSnapshot()?.adding(id: id, kind: kind, agentID: agentID, title: title) else { return false }
+        return (try? write(updated, to: snapshotURL)) != nil
     }
 
     func loadSnapshot() -> SharedAgentStatusSnapshot? {

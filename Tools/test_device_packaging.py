@@ -110,10 +110,12 @@ class DeviceProjectTests(unittest.TestCase):
         sources = block(self.route, "sources")
         self.assertIn("path: ../Route/Extension", sources)
         self.assertIn("path: ../App/TunnelProtocol.swift", sources)
+        self.assertIn("path: ../App/SharedWidgetStore.swift", sources)
         base = block(block(self.route, "settings"), "base")
         self.assertIn("APPLICATION_EXTENSION_API_ONLY: YES", base)
         self.assertIn("SKIP_INSTALL: YES", base)
         props = block(block(self.route, "info"), "properties")
+        self.assertIn('MobileDeskAppGroup: "$(MOBILE_DESK_APP_GROUP)"', props)
         extension = block(props, "NSExtension")
         self.assertIn("NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel", extension)
         self.assertIn('NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).PacketTunnelProvider"', extension)
@@ -132,7 +134,7 @@ class DeviceProjectTests(unittest.TestCase):
         self.assertIn("-lresolv", self.route)
         links = block(self.route, "dependencies")
         self.assertIn("framework: ../build/DeviceDeps/RouteLab.a", links)
-        for framework in ("NetworkExtension", "Security", "CoreFoundation"):
+        for framework in ("NetworkExtension", "Security", "CoreFoundation", "WidgetKit"):
             self.assertIn(f"sdk: {framework}.framework", links)
 
     def test_app_only_control_engine(self):

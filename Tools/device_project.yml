@@ -105,6 +105,7 @@ targets:
       - path: ../Route/Extension
         excludes: ["._*"]
       - path: ../App/TunnelProtocol.swift
+      - path: ../App/SharedWidgetStore.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "$(MOBILE_DESK_ROUTE_ID)"
@@ -122,6 +123,7 @@ targets:
         CFBundleDisplayName: Mobile Desk Route
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        MobileDeskAppGroup: "$(MOBILE_DESK_APP_GROUP)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).PacketTunnelProvider"
@@ -137,6 +139,7 @@ targets:
       - sdk: NetworkExtension.framework
       - sdk: Security.framework
       - sdk: CoreFoundation.framework
+      - sdk: WidgetKit.framework
   MobileDeskWidgets:
     type: app-extension
     platform: iOS

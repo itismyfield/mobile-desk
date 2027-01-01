@@ -34,7 +34,7 @@ The app itself runs on iOS 17 or later.
 
 **Sharing:** Send text, links, photos or files to an agent from another app. When your Mac is reachable and Keychain Sharing is configured, the share sheet sends right away; otherwise it queues delivery for the next time you open Mobile Desk. There is no limit on the number or size of files you attach. Update the app and the bridge on your Mac together.
 
-**Widgets:** Home Screen and Lock Screen widgets show the last status the app saved, not live data. The app updates it when you open it and in the background, at most about every 30 minutes, when iOS allows and your Mac is reachable. Background updates stop if you turn off Background App Refresh or swipe the app away in the app switcher. If your Mac is unreachable, the last status and its time stay. A new notification does not update the widget by itself yet. Decision titles can appear on the Lock Screen.
+**Widgets:** Home Screen and Lock Screen widgets show the last status the app saved, not live data. The app updates it when you open it and in the background, at most about every 30 minutes, when iOS allows and your Mac is reachable. Background updates stop if you turn off Background App Refresh or swipe the app away in the app switcher. If your Mac is unreachable, the last status and its time stay. A notification that arrives through Mobile Desk VPN also updates the widget without opening the app. Decision titles can appear on the Lock Screen.
 
 **Control during calls:** A screen-sharing call controls the device through the connection that Mobile Desk VPN already keeps open. If that fails before any command is sent, the same call switches to a direct connection. Update the app and `control-ctl` on your Mac together.
 
@@ -100,7 +100,7 @@ If you started the bridge with `--state-dir` or a different `--owner-bind`, chan
 
 ### Build for your device
 
-Use your own Apple Developer account, a registered device, and signing profiles for the app, packet tunnel, widgets and share extension. Register an App Group for the app, widgets and share extension, and enable Keychain Sharing for the app and share extension to send directly from the share sheet. Install Go matching [go.mod](Route/Engine/go.mod) and run `rustup target add aarch64-apple-ios`. Supply an arm64 iOS WebRTC framework for live ChatGPT calls. Follow the [device build guide](Docs/DeviceBuild.md) for dependency preparation, private signing variables and installation. Generate the separate device project with `xcodegen --spec Tools/device_project.yml --project Tools`. Device control stays off unless you build the control engine with the option in that guide.
+Use your own Apple Developer account, a registered device, and signing profiles for the app, packet tunnel, widgets and share extension. Register an App Group for the app, packet tunnel, widgets and share extension, and enable Keychain Sharing for the app and share extension to send directly from the share sheet. Install Go matching [go.mod](Route/Engine/go.mod) and run `rustup target add aarch64-apple-ios`. Supply an arm64 iOS WebRTC framework for live ChatGPT calls. Follow the [device build guide](Docs/DeviceBuild.md) for dependency preparation, private signing variables and installation. Generate the separate device project with `xcodegen --spec Tools/device_project.yml --project Tools`. Device control stays off unless you build the control engine with the option in that guide.
 
 ### How the screens are made
 

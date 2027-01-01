@@ -30,7 +30,7 @@ python3 -B Tools/prepare_device_deps.py --webrtc-path "$WEBRTC_PATH" --control-f
 
 ## 2. 사설 서명과 프로젝트 생성
 
-같은 팀의 앱 ID 네 개(앱, `.route` 패킷 터널 확장, `.widgets` 위젯 확장, `.share` 공유 확장)와 해당 인증서·프로비저닝 프로파일을 Mac에 준비한다. App Group `group.<앱 ID>`를 등록하고 앱, 위젯, 공유 확장에 연결한다. 그룹이 없으면 공유하기와 현황 위젯이 동작하지 않는다. 앱과 패킷 터널 확장은 Network Extensions의 Packet Tunnel 권한이 필요하다. 저장소 밖의 비공개 셸에서 `MOBILE_DESK_SIGNING_TEAM`과 `MOBILE_DESK_APP_ID`를 설정한다. 아래 명령은 확장 ID에 `.route`와 `.widgets`를 붙이고 네 타깃에 빌드 설정을 전달한다. 공유 확장의 `.share`는 프로젝트가 붙인다. 명세의 예시 ID는 그대로 둔다.
+같은 팀의 앱 ID 네 개(앱, `.route` 패킷 터널 확장, `.widgets` 위젯 확장, `.share` 공유 확장)와 해당 인증서·프로비저닝 프로파일을 Mac에 준비한다. App Group `group.<앱 ID>`를 등록하고 앱, 패킷 터널, 위젯, 공유 확장에 연결한다. 그룹이 없으면 공유하기와 현황 위젯이 동작하지 않는다. 앱과 패킷 터널 확장은 Network Extensions의 Packet Tunnel 권한이 필요하다. 저장소 밖의 비공개 셸에서 `MOBILE_DESK_SIGNING_TEAM`과 `MOBILE_DESK_APP_ID`를 설정한다. 아래 명령은 확장 ID에 `.route`와 `.widgets`를 붙이고 네 타깃에 빌드 설정을 전달한다. 공유 확장의 `.share`는 프로젝트가 붙인다. 명세의 예시 ID는 그대로 둔다.
 
 ```sh
 : "${MOBILE_DESK_SIGNING_TEAM:?}" "${MOBILE_DESK_APP_ID:?}"

@@ -2,6 +2,7 @@ import Foundation
 import Network
 import NetworkExtension
 import UserNotifications
+import WidgetKit
 import os
 
 final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
@@ -144,7 +145,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 self.applyNext(id)
             }
         }, notify: { request in
-            Self.deliverLocalNotification(request)
+            if SharedWidgetStore.live().recordNotification(
+                id: request.id, kind: request.kind, agentID: request.agentID, title: request.title
+            ) {
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+            return Self.deliverLocalNotification(request)
         }, goal: { [goalPresenter] event in
             goalPresenter.apply(event)
         }, file: { file in
