@@ -60,13 +60,8 @@ final class AccessibilityAuditTests: XCTestCase {
     ]
 
     private static let replacedAudits: [(audit: XCUIAccessibilityAuditType, reason: String)] = [
-        (.contrast, "It failed black text on white at random on iOS 26.2. checkContrast measures every visible text instead.")
+        (.contrast, "It fails black text on white on iOS 27.3, such as the Close button. checkContrast measures every visible text instead.")
     ]
-
-    private static let unfinishedOnPad = (
-        screens: ["auto-editor", "auto-trigger"],
-        reason: "The text size audits often passed their 15-second limit on these sheets on iPadOS 26.2, also before #60. The iPhone run covers them."
-    )
 
     private static let behindDeckReason =
         "XCUITest still lists the screen behind the open deck, which is hidden from VoiceOver. Findings inside the deck, without a name or from an unknown place still fail."
@@ -249,10 +244,7 @@ final class AccessibilityAuditTests: XCTestCase {
         on app: XCUIApplication, screen: String, look: Look, place: String, behindDeck: Set<ElementKey>
     ) throws -> [FixedText] {
         var fixedText: [FixedText] = []
-        let skipsResizing = look.largestText
-            || UIDevice.current.userInterfaceIdiom == .pad && Self.unfinishedOnPad.screens.contains(screen)
-        let probe = ProcessInfo.processInfo.environment["A11Y_PROBE"]
-        for audit in Self.audits + (probe == nil ? [] : [.contrast]) where probe != nil || !skipsResizing || !Self.resizingAudits.contains(audit) {
+        for audit in Self.audits where !look.largestText || !Self.resizingAudits.contains(audit) {
             try app.performAccessibilityAudit(for: audit) { issue in
                 let element = issue.element
                 let label = element?.label ?? ""
@@ -288,7 +280,10 @@ final class AccessibilityAuditTests: XCTestCase {
             let pixels = try self.pixels(of: crop)
             let whole = Area(x: 0..<pixels.width, y: 0..<pixels.height)
             let lines = pieces(of: pixels, in: whole, scale: scale).filter {
-                CGFloat($0.y.count) >= 6 * scale && Double($0.x.count) > 1.5 * Double($0.y.count)
+                let isRoundedCorner = ($0.x.lowerBound == 0 || $0.x.upperBound == pixels.width)
+                    && ($0.y.lowerBound == 0 || $0.y.upperBound == pixels.height)
+                let isSymbol = Double($0.x.count) <= 1.5 * Double($0.y.count)
+                return CGFloat($0.y.count) >= 6 * scale && !isRoundedCorner && !isSymbol
             }
             for line in lines.isEmpty ? [whole] : lines {
                 let ratio = contrast(of: pixels, in: line)
