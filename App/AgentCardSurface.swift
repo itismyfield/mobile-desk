@@ -95,7 +95,6 @@ enum CardError: Error { case invalid }
 struct AgentCardSurface {
     let surfaceId: String
     let catalogId: String
-    let oneShot: Bool
     private(set) var dataModel: CardValue
     private(set) var components: [String: CardValue] = [:]
 
@@ -105,7 +104,6 @@ struct AgentCardSurface {
         catalogId = source["catalogId"].text
         guard envelope["version"].text == "1.0", !surfaceId.isEmpty,
               ["https://openui.com/catalogs/channels", "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"].contains(catalogId) else { throw CardError.invalid }
-        oneShot = source["oneShot"] != .bool(false)
         dataModel = source.fields["dataModel"] ?? .object([:])
         try install(source["components"].items)
     }
@@ -131,7 +129,6 @@ struct AgentCardSurface {
                 menu["id"] = .string(id)
                 menu["value"] = binding
                 menu["submitOnSelect"] = .bool(inputs.isEmpty)
-                menu["oneShot"] = selects.count == 1 ? node["oneShot"] : .bool(false)
                 components[id] = .object(menu)
                 selections.append(.object(["id": field["id"], "menu": .string(id), "value": binding,
                                            "required": .bool(field.required), "multiple": .bool(field.multiple)]))
@@ -147,6 +144,51 @@ struct AgentCardSurface {
     }
 
     func resolve(_ value: CardValue) -> CardValue { (try? bound(value)) ?? .null }
+
+    func menus(answering node: CardValue) -> [CardValue] {
+        let event = node["action"]["event"]
+        let sources = event.fields["context"].map { [event["userMessage"]] + Array($0.fields.values) }
+        let paths = sources?.map { $0["@path"].text }.filter { !$0.isEmpty }
+        let chosen = Set(node["selections"].items.map { $0["menu"].text })
+        return mounted.filter { menu in
+            guard menu.picker else { return false }
+            guard node.kind == "Button" else { return menu.id == node.id || chosen.contains(menu.id) }
+            return paths?.contains { $0 == "/" || menu.path == $0 || menu.path.hasPrefix($0 + "/") } ?? true
+        }
+    }
+
+    func name(of value: CardValue, in menu: CardValue) -> String? {
+        menu["options"].items.first { $0["value"] == value }.map { resolve($0["label"]).text }
+    }
+
+    func summary(of answer: String) -> String? {
+        let body = answer.components(separatedBy: "\n\n").last ?? answer
+        guard body.hasPrefix("{") else { return answer }
+        guard let sent = try? JSONDecoder().decode(CardValue.self, from: Data(body.utf8)) else { return nil }
+        var shown: [String]
+        if let action = sent.fields["action"] {
+            guard let node = mounted.first(where: { $0.id == action["sourceComponentId"].text }) else { return nil }
+            if node.picker {
+                shown = action["context"]["values"].items.compactMap { name(of: $0, in: node) }
+            } else {
+                shown = menus(answering: node).flatMap { menu in
+                    resolve(menu["value"]).items.compactMap { name(of: $0, in: menu) }
+                }
+                if shown.isEmpty { shown = [label(node)] }
+            }
+        } else {
+            let form = mounted.first { node in
+                node.kind == "Modal" && Set((node["fields"].items + node["selections"].items).map(\.id)) == Set(sent.fields.keys)
+            }
+            guard let form else { return nil }
+            shown = form["selections"].items.flatMap { field in
+                let value = sent[field.id], menu = components[field["menu"].text] ?? .null
+                return (value.items.isEmpty ? [value] : value.items).compactMap { name(of: $0, in: menu) }
+            } + form["fields"].items.map { sent[$0.id].text }
+        }
+        shown.removeAll(where: \.isEmpty)
+        return shown.isEmpty ? nil : shown.joined(separator: ", ")
+    }
 
     func label(_ node: CardValue) -> String {
         resolve(components[node["child"].text]?["text"] ?? node["label"]).text
@@ -266,16 +308,43 @@ struct AgentCardSurface {
     }
 }
 
-struct AgentCardPress: Identifiable, Equatable, Sendable {
-    let id = UUID()
-    let componentId: String
-    let payload: CardValue
-    let answer: String
-    let oneShot: Bool
+struct AgentCard: Decodable, Equatable, Sendable {
+    enum State: String, Decodable, Sendable { case open, view, sending, answered, unknown, expired, withdrawn }
+
+    let id: String
+    let agentID: String
+    let channelID: String
+    let parentChannelID: String
+    let kind: String
+    let createdAt: String
+    var mark = ""
+    var question: String?
+    var afterTurnID: String?
+    var surface: CardValue
+    var revision: Int64
+    var state: State
+    var refused: String?
+    var answeredBy: String?
+    var answer: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id = "card_id", agentID = "agent_id", channelID = "channel_id", parentChannelID = "parent_channel_id"
+        case kind, createdAt = "created_at", mark, question, afterTurnID = "after_turn_id"
+        case surface, revision, state, refused, answeredBy = "answered_by", answer
+    }
 }
 
-@MainActor protocol AgentCardTransport {
-    func send(_ press: AgentCardPress) async throws
+enum AgentCardReply {
+    case taken(AgentCard), refused, invalid, off, unsent, lost
+}
+
+enum AgentCardReading {
+    case card(AgentCard), gone, unavailable
+}
+
+@MainActor protocol AgentCardTransport: AnyObject {
+    func send(_ body: Data, to card: String) async -> AgentCardReply
+    func read(_ card: String) async -> AgentCardReading
 }
 
 struct AgentCardDraft: Equatable {
@@ -283,74 +352,221 @@ struct AgentCardDraft: Equatable {
     var choices = [String: [String]]()
 }
 
-@MainActor @Observable final class AgentCardSession {
-    enum Phase: Equatable { case live, sending, closed(String), expired, failed }
-    private(set) var invalidSelection = false
-    private(set) var phase: Phase
+@MainActor @Observable final class AgentCardSession: Identifiable {
+    enum Phase: Equatable { case live, sending, answered, unknown, expired, withdrawn, failed }
+    enum Notice { case invalid, changed, off }
+
+    private struct Step {
+        let component: String
+        let kind: String
+        var values: CardValue?
+    }
+
+    private struct Pending {
+        let steps: [Step]
+        let body: Data
+    }
+
+    let id: String
+    private(set) var card: AgentCard
     private(set) var surface: AgentCardSurface
+    private(set) var phase: Phase
+    private(set) var notice: Notice?
+    private(set) var busy = false
+    private(set) var pressed = false
     var drafts = [String: AgentCardDraft]()
-    private var pending: AgentCardPress?
-    private let transport: any AgentCardTransport
+    var writing = false
+    private var served: AgentCardSurface
+    private var picks = [String: [String]]()
+    private var pending: Pending?
+    private weak var transport: (any AgentCardTransport)?
 
-    init(_ surface: AgentCardSurface, transport: any AgentCardTransport, phase: Phase = .live) {
-        self.surface = surface
+    init(_ card: AgentCard, transport: any AgentCardTransport) throws {
+        id = card.id
+        self.card = card
         self.transport = transport
-        self.phase = phase
+        let parsed = try AgentCardSurface(card.surface)
+        served = parsed
+        surface = parsed
+        phase = Self.phase(card.state)
     }
 
-    func apply(_ update: CardValue) throws {
-        try surface.apply(update)
+    private static func phase(_ state: AgentCard.State) -> Phase {
+        switch state {
+        case .open, .view: .live
+        case .sending: .sending
+        case .answered: .answered
+        case .unknown: .unknown
+        case .expired: .expired
+        case .withdrawn: .withdrawn
+        }
     }
+
+    var answer: String? { card.answer.flatMap(surface.summary) }
+
+    var hidden: Bool { card.kind == "answer" && !pressed && (phase == .withdrawn || phase == .expired) }
 
     func draft(_ node: CardValue) -> AgentCardDraft {
-        if let saved = drafts[node.id] { return saved }
+        let saved = drafts[node.id]
         var draft = AgentCardDraft()
-        for field in node["fields"].items { draft.inputs[field.id] = surface.resolve(field["value"]).text }
-        for field in node["selections"].items { draft.choices[field.id] = surface.resolve(field["value"]).items.map(\.text) }
+        for field in node["fields"].items {
+            draft.inputs[field.id] = saved?.inputs[field.id] ?? surface.resolve(field["value"]).text
+        }
+        for field in node["selections"].items {
+            let options = surface.components[field["menu"].text]?["options"].items.map { $0["value"].text } ?? []
+            draft.choices[field.id] = saved?.choices[field.id]?.filter(options.contains)
+                ?? surface.resolve(field["value"]).items.map(\.text)
+        }
         return draft
     }
 
-    func expire() {
-        if case .closed = phase { return }
+    @discardableResult func update(_ fresh: AgentCard) -> Bool {
+        guard !busy, fresh.revision >= card.revision else { return false }
+        settle(fresh)
+        return true
+    }
+
+    func remove() {
+        guard !busy, phase != .answered else { return }
         pending = nil
-        phase = .expired
+        notice = nil
+        card.state = .withdrawn
+        phase = .withdrawn
     }
 
     func press(_ node: CardValue, selection: [String]? = nil, inputs: [String: String]? = nil, choices: [String: [String]] = [:]) async {
-        guard phase == .live else { return }
-        invalidSelection = false
+        guard phase == .live, !busy else { return }
+        notice = nil
         do {
-            guard let payload = try surface.activate(node.id, selection: selection, inputs: inputs, choices: choices) else { return }
-            let context = node["action"]["event"].fields["context"]
-            let paths = context?.fields.values.map { $0["@path"].text } ?? []
-            let labels = surface.mounted.filter { menu in
-                menu.picker && (menu.id == node.id || (node.kind == "Button" && (context == nil || paths.contains(menu.path))) ||
-                    node["selections"].items.contains { $0["menu"].text == menu.id })
-            }.flatMap { menu in
-                surface.resolve(menu["value"]).items.compactMap { value in
-                    menu["options"].items.first { $0["value"] == value }.map { surface.resolve($0["label"]).text }
-                }
+            var next = surface
+            guard try next.activate(node.id, selection: selection, inputs: inputs, choices: choices) != nil else {
+                picks[node.id] = next.resolve(node["value"]) == served.resolve(node["value"]) ? nil : selection
+                surface = next
+                return
             }
-            let once = node["oneShot"] == .null ? surface.oneShot : node["oneShot"] == .bool(true)
-            pending = AgentCardPress(componentId: node.id, payload: payload,
-                                     answer: labels.isEmpty ? surface.label(node) : labels.joined(separator: ", "), oneShot: once)
+            var steps = [Step]()
+            if let selection {
+                steps = [Step(component: node.id, kind: "choice", values: .array(selection.map(CardValue.string)))]
+            } else {
+                for menu in next.menus(answering: node) {
+                    let chosen = next.resolve(menu["value"])
+                    guard chosen != served.resolve(menu["value"]) else { continue }
+                    guard !chosen.items.isEmpty else { throw CardError.invalid }
+                    steps.append(Step(component: menu.id, kind: "choice", values: chosen))
+                }
+                let written = inputs.map { inputs in
+                    CardValue.object(Dictionary(uniqueKeysWithValues: node["fields"].items.map { ($0.id, .string(inputs[$0.id] ?? "")) }))
+                }
+                steps.append(Step(component: node.id, kind: written == nil ? "button" : "form", values: written))
+            }
+            pending = try prepare(steps)
+            pressed = true
             await deliver()
-        } catch { invalidSelection = true }
+        } catch { notice = .invalid }
     }
 
     func retry() async {
-        if phase == .failed { await deliver() }
+        guard phase == .failed, !busy else { return }
+        await deliver()
+    }
+
+    func recheck() async {
+        guard phase == .unknown, !busy else { return }
+        busy = true
+        await check()
+        busy = false
+    }
+
+    private func prepare(_ steps: [Step]) throws -> Pending {
+        var body: [String: CardValue] = [
+            "channel_id": .string(card.channelID), "revision": .number(Decimal(card.revision)),
+            "component_id": .string(steps[0].component), "kind": .string(steps[0].kind)
+        ]
+        body["values"] = steps[0].values
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return Pending(steps: steps, body: try encoder.encode(CardValue.object(body)))
     }
 
     private func deliver() async {
-        guard let press = pending else { return }
+        busy = true
         phase = .sending
-        do {
-            try await transport.send(press)
-            guard phase == .sending else { return }
-            phase = press.oneShot ? .closed(press.answer) : .live
-            drafts[press.componentId] = nil
+        defer { busy = false }
+        while let sent = pending {
+            switch await transport?.send(sent.body, to: id) ?? .unsent {
+            case .taken(let fresh):
+                show(fresh)
+                let left = Array(sent.steps.dropFirst())
+                pending = fresh.state == .open && !left.isEmpty ? try? prepare(left) : nil
+                if left.isEmpty { drafts[sent.steps[0].component] = nil }
+            case .invalid: reject(.invalid)
+            case .off: reject(.off)
+            case .unsent:
+                phase = .failed
+                return
+            case .refused, .lost:
+                await check()
+                return
+            }
+        }
+        phase = Self.phase(card.state)
+    }
+
+    private func reject(_ reason: Notice) {
+        pending = nil
+        notice = reason
+    }
+
+    private func check() async {
+        switch await transport?.read(id) ?? .unavailable {
+        case .card(let fresh): settle(fresh)
+        case .gone:
             pending = nil
-        } catch { if phase == .sending { phase = .failed } }
+            card.state = .withdrawn
+            phase = .withdrawn
+        case .unavailable: phase = .unknown
+        }
+    }
+
+    private func settle(_ fresh: AgentCard) {
+        let waiting = pending
+        let changed = fresh.revision != card.revision
+        let answering = waiting != nil || writing || !drafts.isEmpty || !picks.isEmpty
+        show(fresh)
+        phase = Self.phase(fresh.state)
+        guard phase == .live else {
+            pending = nil
+            notice = nil
+            return
+        }
+        guard changed else {
+            if waiting != nil { phase = .failed }
+            return
+        }
+        pending = nil
+        if let waiting, waiting.steps.count > 1, let menu = served.components[waiting.steps[0].component],
+           served.resolve(menu["value"]) == waiting.steps[0].values,
+           let rest = try? prepare(Array(waiting.steps.dropFirst())) {
+            pending = rest
+            phase = .failed
+        } else if let waiting, fresh.answer != nil, fresh.answeredBy == "app" {
+            drafts[waiting.steps.last?.component ?? ""] = nil
+            notice = nil
+        } else if answering {
+            notice = .changed
+        }
+    }
+
+    private func show(_ fresh: AgentCard) {
+        card = fresh
+        guard let next = try? AgentCardSurface(fresh.surface) else { return }
+        var merged = next
+        picks = picks.filter { id, values in
+            guard let old = served.components[id], let menu = next.components[id],
+                  served.resolve(old["value"]) == next.resolve(menu["value"]) else { return false }
+            return (try? merged.updateDataModel(path: menu.path, value: .array(values.map(CardValue.string)))) != nil
+        }
+        served = next
+        surface = merged
     }
 }

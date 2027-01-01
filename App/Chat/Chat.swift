@@ -40,10 +40,19 @@ struct Chat: View {
         navigationRouter: ChatNavigationRouter = ChatNavigationRouter()
     ) {
         self.catchUpStore = catchUpStore
-        _model = State(initialValue: ChatModel(client: client, navigationRouter: navigationRouter, isDemo: Self.isDemo))
+        let inbox = CardInbox { await CrateDeviceSession.configured?.send($0) ?? .unsent }
+        _model = State(initialValue: ChatModel(
+            client: client, navigationRouter: navigationRouter, isDemo: Self.isDemo, inbox: inbox
+        ))
     }
 
     private var crate: CrateDeviceSession? { Self.isDemo ? nil : CrateDeviceSession.configured }
+
+    private var showsCards: Bool { Self.isDemo || crate?.cards == true }
+
+    private var cardWatch: ChatCardWatch? {
+        phase == .active && crate?.cards == true && model.connected ? model.cardWatch : nil
+    }
 
     private static var isDemo: Bool {
         #if DEBUG
@@ -61,7 +70,7 @@ struct Chat: View {
                         model: model,
                         voice: voice,
                         catchUpStore: catchUpStore,
-                        showsCards: Self.isDemo || crate?.cards == true,
+                        showsCards: showsCards,
                         composerFocused: editing,
                         search: $search,
                         showingAgentPicker: $showingAgentPicker,
@@ -180,7 +189,7 @@ struct Chat: View {
                 if Self.isDemo {
                     model.showDemo(
                         ChatDemoMode.makeSnapshot(),
-                        cards: ChatDemoMode.makeCards(),
+                        card: ChatDemoMode.makeCard(),
                         showsWorkingStatus: ChatDemoMode.showsWorkingStatus
                     )
                     if ChatDemoMode.showsModelPicker {
@@ -194,6 +203,10 @@ struct Chat: View {
                 #endif
                 model.navigationRouter.appendToDraft = model.appendToDraft
                 await model.load()
+            }
+            .task(id: cardWatch) {
+                guard cardWatch != nil else { return }
+                await model.followCards()
             }
             .onChange(of: model.connected) { _, connected in
                 guard !connected else { return }

@@ -423,6 +423,13 @@
 "card.sent" = "Sent";
 "card.expired" = "The time to reply has passed";
 "card.failed" = "Couldn’t send your reply";
+"card.thread" = "Card from a thread";
+"card.answeredDiscord" = "Answered in Discord";
+"card.unknown" = "Couldn’t confirm that your reply was delivered";
+"card.recheck" = "Check again";
+"card.withdrawn" = "This card no longer takes replies";
+"card.changed" = "The card changed. Check it again.";
+"card.off" = "Replying from the app is turned off";
 "card.unsupported" = "This version can’t display this content";
 "card.more" = "More";
 "card.imageError" = "Couldn’t load the image";

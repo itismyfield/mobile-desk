@@ -3,7 +3,6 @@ import SwiftUI
 struct MessageRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let message: BridgeMessage
-    let card: AgentCardSession?
     let agent: BridgeAgent?
     let locale: Locale
     let isSpeaking: Bool
@@ -85,13 +84,6 @@ struct MessageRow: View {
                     isUserBubble: false,
                     onPreviewImage: onPreviewImage
                 )
-            }
-
-            if let card {
-                AgentCardView(session: card) { source in
-                    AnyView(MarkdownMessageText(source: source, font: CardFont.body))
-                }
-                .padding(.bottom, 4)
             }
 
             if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

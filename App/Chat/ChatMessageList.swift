@@ -84,7 +84,7 @@ struct ChatMessageList: View {
         .animation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion), value: model.scroll.hasUnreadBelow)
         .safeAreaInset(edge: .top, spacing: 0) {
             if search.isShowing && !model.hasMissingSelection {
-                ChatSearchBar(search: $search, searchFocused: $searchFocused, matchCount: displayedMessages.count)
+                ChatSearchBar(search: $search, searchFocused: $searchFocused, matchCount: displayedRows.count)
             }
         }
     }
@@ -110,36 +110,22 @@ struct ChatMessageList: View {
             loadOlderButton(proxy: proxy)
         }
 
-        let visibleMessages = displayedMessages
-        if search.isActive && visibleMessages.isEmpty && !model.hasMissingSelection {
+        let rows = displayedRows
+        if search.isActive && rows.isEmpty && !model.hasMissingSelection {
             ChatNoSearchMatches()
-        } else if visibleMessages.isEmpty && !model.hasMissingSelection {
+        } else if rows.isEmpty && !model.hasMissingSelection {
             ChatEmptyConversation(model: model)
         } else {
-            ForEach(Array(visibleMessages.enumerated()), id: \.element.id) { index, message in
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 if ChatTimeline.startsNewDay(
-                    message.createdAt,
-                    after: index == 0 ? nil : visibleMessages[index - 1].createdAt
-                ), let day = ChatTimeline.dayLabel(message.createdAt, locale: locale) {
+                    row.createdAt,
+                    after: index == 0 ? nil : rows[index - 1].createdAt
+                ), let day = ChatTimeline.dayLabel(row.createdAt, locale: locale) {
                     ChatDateSeparator(label: day)
                 }
                 let viewportHeight = model.scroll.viewportHeight
-                MessageRow(
-                    message: message,
-                    card: card(for: message),
-                    agent: model.selectedAgent,
-                    locale: locale,
-                    isSpeaking: voice.playing,
-                    onReadAloud: {
-                        if voice.playing {
-                            voice.stop()
-                        } else {
-                            voice.play(message.text)
-                        }
-                    },
-                    onPreviewImage: onPreviewImage
-                )
-                .id(message.id)
+                content(row)
+                .id(row.id)
                 .onGeometryChange(for: CGFloat?.self) { geo in
                     let frame = geo.frame(in: .named(Self.scrollSpaceName))
                     guard viewportHeight > 0,
@@ -149,10 +135,10 @@ struct ChatMessageList: View {
                     }
                     return frame.midY
                 } action: { midY in
-                    model.scroll.setVisible(message.id, midY: midY)
+                    model.scroll.setVisible(row.id, midY: midY)
                 }
                 .onDisappear {
-                    model.scroll.setVisible(message.id, midY: nil)
+                    model.scroll.setVisible(row.id, midY: nil)
                 }
             }
         }
@@ -164,17 +150,39 @@ struct ChatMessageList: View {
         }
     }
 
-    private var displayedMessages: [BridgeMessage] {
-        guard search.isActive else { return model.messages }
-        return BridgeClient.searchMessages(model.messages, query: search.query) { card(for: $0)?.surface.searchableText }
+    @ViewBuilder
+    private func content(_ row: ChatRow) -> some View {
+        switch row {
+        case .message(let message):
+            MessageRow(
+                message: message,
+                agent: model.selectedAgent,
+                locale: locale,
+                isSpeaking: voice.playing,
+                onReadAloud: {
+                    if voice.playing {
+                        voice.stop()
+                    } else {
+                        voice.play(message.text)
+                    }
+                },
+                onPreviewImage: onPreviewImage
+            )
+        case .card(let session, let question):
+            AgentCardView(session: session, question: question) { source in
+                AnyView(MarkdownMessageText(source: source, font: CardFont.body))
+            }
+        }
     }
 
-    private func card(for message: BridgeMessage) -> AgentCardSession? {
-        showsCards ? model.cardSessions[message.id] : nil
+    private var rows: [ChatRow] { model.rows(showsCards: showsCards) }
+
+    private var displayedRows: [ChatRow] {
+        search.isActive ? rows.filter { $0.matches(search.query) } : rows
     }
 
     private var showsFloatingScrollButton: Bool {
-        model.connected && !search.isActive && !model.messages.isEmpty && !model.scroll.isNearBottom && !(verticalSizeClass == .compact && composerFocused)
+        model.connected && !search.isActive && !rows.isEmpty && !model.scroll.isNearBottom && !(verticalSizeClass == .compact && composerFocused)
     }
 
     private func performPendingScroll(using proxy: ScrollViewProxy) {
@@ -220,7 +228,7 @@ struct ChatMessageList: View {
     }
 
     private var lastRowID: String? {
-        model.isSelectedAgentWorking ? Self.workingStatusID : model.messages.last?.id
+        model.isSelectedAgentWorking ? Self.workingStatusID : rows.last?.id
     }
 
     private func updateNearBottomFromGeometry() {

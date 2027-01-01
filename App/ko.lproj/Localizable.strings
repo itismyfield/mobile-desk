@@ -423,6 +423,13 @@
 "card.sent" = "보냈습니다";
 "card.expired" = "답할 수 있는 시간이 지났습니다";
 "card.failed" = "답을 보내지 못했습니다";
+"card.thread" = "스레드에서 온 카드";
+"card.answeredDiscord" = "Discord에서 답했습니다";
+"card.unknown" = "답이 전달됐는지 확인하지 못했습니다";
+"card.recheck" = "다시 확인";
+"card.withdrawn" = "더는 답할 수 없는 카드입니다";
+"card.changed" = "카드가 바뀌었습니다. 내용을 다시 확인하세요.";
+"card.off" = "앱에서 답하기가 꺼져 있습니다";
 "card.unsupported" = "이 버전에서는 볼 수 없는 내용입니다";
 "card.more" = "더 보기";
 "card.imageError" = "이미지를 불러오지 못했습니다";

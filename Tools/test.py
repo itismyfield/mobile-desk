@@ -10,8 +10,9 @@ from subprocess import DEVNULL, PIPE, STDOUT, CalledProcessError, run
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = {}
 BRIDGE_SOURCES = tuple(sorted(str(path.relative_to(ROOT)) for path in (ROOT / "App/Bridge").glob("*.swift")))
+CARD_SOURCES = ("App/AgentCardSurface.swift", "App/CardInbox.swift", "App/CrateDeviceIdentity.swift")
 CHAT_MODEL_SOURCES = tuple(f"App/Chat/{name}.swift" for name in (
-    "ChatModel", "ChatModelConnection", "ChatModelSending", "ChatNavigation", "ChatScroll", "ChatTimeline",
+    "ChatCards", "ChatModel", "ChatModelConnection", "ChatModelSending", "ChatNavigation", "ChatScroll", "ChatTimeline",
 ))
 
 
@@ -456,7 +457,7 @@ def bridge_event_check():
 def chat_model_check():
     check("swiftc", "-D", "DEBUG", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           *BRIDGE_SOURCES, *CHAT_MODEL_SOURCES, "App/TunnelProtocol.swift", "App/SharedWidgetStore.swift",
-          "App/AgentCardSurface.swift", "Tools/ChatModelCheck.swift", "-o", "build/chat-model-check")
+          *CARD_SOURCES, "App/AgentCardSample.swift", "Tools/ChatModelCheck.swift", "-o", "build/chat-model-check")
     check("build/chat-model-check")
 
 
@@ -567,7 +568,8 @@ def portable_swift_checks():
               "-o", "build/crate-device-check")
         check("build/crate-device-check")
         check("swiftc", "-typecheck", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-              *BRIDGE_SOURCES, "App/TunnelProtocol.swift", "Tools/AgentDeskCheck.swift")
+              *BRIDGE_SOURCES, *CARD_SOURCES, *CHAT_MODEL_SOURCES, "App/TunnelProtocol.swift",
+              "App/SharedWidgetStore.swift", "Tools/AgentDeskCheck.swift")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           *BRIDGE_SOURCES, "App/Chat/ChatNavigation.swift", "App/TunnelProtocol.swift", "App/SharedWidgetStore.swift",
           "App/SharedHandoffInbox.swift", "ShareExtension/ShareModel.swift", "Tools/WidgetShareCheck.swift",

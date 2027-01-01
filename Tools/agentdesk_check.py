@@ -25,6 +25,11 @@ GUILD, CATEGORY, FORUM, OWNER, DIRECT = "9000", "9001", "9002", "9003", "9004"
 CHANNELS = {"alpha": "9005", "beta": "9006"}
 BOTS = {"provider": "9010", "command": "9011", "notify": "9012"}
 DECISION = "Which color?"
+DEVICE_ORIGIN = "https://mobile.example.com"
+DEVICE_SOURCES = (
+    "AgentCardSurface", "CardInbox", "CrateDeviceIdentity", "TunnelProtocol", "SharedWidgetStore", "Chat/ChatCards",
+    "Chat/ChatModel", "Chat/ChatModelConnection", "Chat/ChatModelSending", "Chat/ChatNavigation", "Chat/ChatScroll",
+    "Chat/ChatTimeline")
 FIRST_EPHEMERAL_PORT = 49152
 DARWIN_USER_TEMP_DIR = 65537
 READY_SECONDS = 180
@@ -38,7 +43,7 @@ ADDRESS_SETTINGS = {
     "MOBILE_CALL_BRIDGE_OWNER_BIND": "owner",
 }
 AGENT = r'''
-import json, re, sys, uuid
+import json, re, sys, time, uuid
 
 session = str(uuid.uuid4())
 
@@ -60,6 +65,8 @@ for line in sys.stdin:
     elif method == "session/prompt":
         text = " ".join(part.get("text", "") for part in request["params"]["prompt"])
         marker = (re.findall(r"marker-[a-z]+", text) or ["nothing"])[-1]
+        if marker == "marker-slow":
+            time.sleep(4)
         send({"method": "session/update", "params": {"sessionId": session, "update": {
             "sessionUpdate": "agent_message_chunk",
             "content": {"type": "text", "text": "synthetic answer to " + marker}}}})
@@ -174,7 +181,7 @@ class DiscordRequest(BaseHTTPRequestHandler):
         if status == 404:
             self.server.unknown.append(f"{self.command} {path}")
         self.reply(status, answer)
-        button = re.search(r"adk_pair:a:[0-9a-f]+", json.dumps(body))
+        button = re.search(r"adk_pair:am?:[0-9a-f]+", json.dumps(body))
         if (self.command, path) == ("POST", f"channels/{DIRECT}/messages") and button:
             self.server.press(button[0], answer)
 
@@ -231,6 +238,8 @@ class DiscordRequest(BaseHTTPRequestHandler):
         elif (method, rest) == ("GET", "messages"):
             return 200, list(reversed(list(messages.values())))[:50]
         elif rest == "typing":
+            return 204, None
+        elif method == "DELETE" and message and messages.pop(message[1], None):
             return 204, None
         elif message and message[1] in messages:
             if method == "PATCH":
@@ -355,6 +364,8 @@ class Check:
             "MOBILE_CALL_BRIDGE_ADK_CONFIG": str(self.config_path),
             "MOBILE_CALL_BRIDGE_ADK_URL": f"http://{local['agentdesk']}",
             "MOBILE_CALL_BRIDGE_DEVICE_STATUS_BASE_URL": f"http://{local['agentdesk']}",
+            "CHECK_AGENTDESK_URL": f"http://{local['agentdesk']}", "CHECK_DISCORD_URL": f"http://{local['discord']}",
+            "CHECK_DEVICE_ORIGIN": DEVICE_ORIGIN,
             "CHECK_BRIDGE_URL": f"http://{local['device']}", "CHECK_STORE": f"{work}/store",
             "CHECK_APPROVER": f"{work}/bin/mobile-call-bridge", "CHECK_DECISION": DECISION,
             "CHECK_CHANNEL": CHANNELS["alpha"], "CHECK_HIDDEN_CHANNEL": CHANNELS["beta"],
@@ -363,6 +374,7 @@ class Check:
             "server": {"host": "127.0.0.1", "port": self.ports["agentdesk"]},
             "database": {"enabled": True, "pool_max": 6, "foreground_reserve": 1},
             "data": {"dir": f"{work}/data"},
+            "mobile": {"public_origin": DEVICE_ORIGIN, "link_required": True, "cards": True},
             "github": {"repos": [], "sync_interval_minutes": 0},
             "cluster": {"instance_id": "single-node"},
             "discord": {
@@ -441,7 +453,8 @@ class Check:
             "--target-dir", ROOT / "Bridge/target"], sandbox=False, env=None, cwd=ROOT)
         swift = self.start("device-build", [
             "swiftc", "-swift-version", "6", *sorted((ROOT / "App/Bridge").glob("*.swift")),
-            ROOT / "App/TunnelProtocol.swift", ROOT / "Tools/AgentDeskCheck.swift", "-o", self.work / "bin/device-check"],
+            *(ROOT / f"App/{name}.swift" for name in DEVICE_SOURCES), ROOT / "Tools/AgentDeskCheck.swift",
+            "-o", self.work / "bin/device-check"],
             sandbox=False, env=None, cwd=ROOT)
         self.finish("device-build", swift)
         self.finish("bridge-build", cargo)

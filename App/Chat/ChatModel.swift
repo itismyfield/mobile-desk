@@ -35,6 +35,7 @@ final class ChatModel {
     let client: BridgeClient
     let navigationRouter: ChatNavigationRouter
     let isDemo: Bool
+    let inbox: CardInbox
     let scroll = ChatScroll()
     @ObservationIgnored var onEvent: (Event) -> Void = { _ in }
     @ObservationIgnored let replyPollInterval: Duration
@@ -43,7 +44,6 @@ final class ChatModel {
     var selectedAgentID: String?
     var selectedChannelID: String?
     var messages: [BridgeMessage] = []
-    var cardSessions: [String: AgentCardSession] = [:]
     var nextBefore: String?
     var loadingOlder = false
     var pairing: BridgePairing?
@@ -61,6 +61,7 @@ final class ChatModel {
     var notice: LocalizedStringKey?
     var demoSnapshot: BridgeCacheSnapshot?
     @ObservationIgnored var initialLoaded = false
+    @ObservationIgnored var cardsFollowed: String?
     @ObservationIgnored var attachmentsByConversation: [String: [BridgeAttachmentPayload]] = [:]
     @ObservationIgnored var attachmentTargetConversation: ConversationTarget?
     @ObservationIgnored var conversationSwitchToken = 0
@@ -81,11 +82,13 @@ final class ChatModel {
         client: BridgeClient,
         navigationRouter: ChatNavigationRouter,
         isDemo: Bool = false,
+        inbox: CardInbox = CardInbox(),
         replyPollInterval: Duration = .seconds(2)
     ) {
         self.client = client
         self.navigationRouter = navigationRouter
         self.isDemo = isDemo
+        self.inbox = inbox
         self.replyPollInterval = replyPollInterval
     }
 
@@ -638,7 +641,8 @@ final class ChatModel {
         selectedChannelID = nil
         messages = []
         draft = ""
-        cardSessions = [:]
+        inbox.clear()
+        cardsFollowed = nil
         nextBefore = nil
         pendingTurns = []
         inFlightSendsByConversation = []
@@ -845,7 +849,7 @@ final class ChatModel {
     #if DEBUG
     func showDemo(
         _ snapshot: BridgeCacheSnapshot,
-        cards: [String: AgentCardSession],
+        card: AgentCard?,
         showsWorkingStatus: Bool = false
     ) {
         demoSnapshot = snapshot
@@ -855,7 +859,7 @@ final class ChatModel {
         if let agentID = snapshot.selectedAgentID {
             let key = BridgeClient.conversationKey(agentID: agentID, channelID: snapshot.selectedChannelID)
             messages = snapshot.messagesByAgent[key] ?? []
-            cardSessions = cards
+            if let card { inbox.showSample(card) }
             conversationSettings = BridgeConversationSettings(
                 agentID: agentID,
                 channelID: snapshot.selectedChannelID,

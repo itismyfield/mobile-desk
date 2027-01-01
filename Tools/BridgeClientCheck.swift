@@ -1488,30 +1488,27 @@ struct BridgeClientCheck {
             model: nil,
             attachments: []
         )
+        func search(_ query: String) -> [BridgeMessage] {
+            [alphaMsg1, alphaMsg2].filter { BridgeClient.message($0, contains: query) }
+        }
         try expect(
-            BridgeClient.searchMessages([alphaMsg1, alphaMsg2], query: "   ").map(\.id) == ["s1", "s2"],
+            search("   ").map(\.id) == ["s1", "s2"],
             "blank search query returns all messages"
         )
         try expect(
-            BridgeClient.searchMessages([alphaMsg1, alphaMsg2], query: "CAFE").map(\.id) == ["s1"],
+            search("CAFE").map(\.id) == ["s1"],
             "offline search is case-insensitive and diacritic-insensitive"
         )
         try expect(
-            BridgeClient.searchMessages([alphaMsg1, alphaMsg2], query: "quarterly-summary").map(\.id) == ["s2"],
+            search("quarterly-summary").map(\.id) == ["s2"],
             "offline search matches attachment filenames"
         )
         try expect(
-            BridgeClient.searchMessages([alphaMsg1, alphaMsg2], query: "check photos") {
-                $0.id == "s2" ? "Layout review\nCheck photos" : nil
-            }.map(\.id) == ["s2"],
-            "offline search matches card text"
-        )
-        try expect(
-            BridgeClient.searchMessages([alphaMsg1, alphaMsg2], query: "opus-5").map(\.id) == ["s2"],
+            search("opus-5").map(\.id) == ["s2"],
             "offline search matches model names"
         )
         try expect(
-            BridgeClient.searchMessages([alphaMsg1, alphaMsg2], query: "Secret beta").isEmpty,
+            search("Secret beta").isEmpty,
             "offline search stays scoped to the selected conversation's messages"
         )
 
