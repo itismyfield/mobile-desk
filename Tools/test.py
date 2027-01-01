@@ -393,7 +393,7 @@ def call_runtime_check():
         "App/DictationEvent.swift", "App/DictationEndpoint.swift", "App/DictationBackend.swift",
         "App/CallAISelector.swift", "App/CallDiagnosticsSupport.swift", "App/CallReconnectController.swift",
         "App/CallTaskStatusController.swift", "App/CallTaskCoordinator.swift",
-        "App/AppHaptics.swift", "App/CallRuntime.swift",
+        "App/AppHaptics.swift", "App/CallTextDraft.swift", "App/CallRuntime.swift",
         "App/CallScreenShareCoordinator.swift", "App/CallMemoryCoordinator.swift",
         "App/CallFeedbackCoordinator.swift", "App/CallBridgeCoordinator.swift", "App/CallRuntimeTestHarness.swift",
         "App/ScreenShareCapture.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift",
