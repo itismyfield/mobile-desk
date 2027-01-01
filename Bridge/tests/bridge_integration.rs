@@ -149,6 +149,11 @@ def bump_count():
         f.write(str(n))
     return n
 
+def utterance(text):
+    if "<owner_utterance>\n" not in text:
+        return text
+    return text.split("<owner_utterance>\n")[1].split("\n</owner_utterance>")[0]
+
 inbox = queue.Queue()
 def stdin_reader():
     for raw in sys.stdin:
@@ -157,7 +162,7 @@ def stdin_reader():
             continue
         message = json.loads(raw)
         inbox.put(message)
-        if message["message"]["content"][0]["text"].startswith("close_stdin_wait:"):
+        if utterance(message["message"]["content"][0]["text"]).startswith("close_stdin_wait:"):
             return
     inbox.put(None)
 
@@ -184,8 +189,7 @@ while True:
     with open(steer_prompts_file, "a") as f:
         f.write(json.dumps({{"pid": os.getpid(), "uuid": msg_uuid, "text": text}}, ensure_ascii=False) + "\n")
     has_retry_note = "이전 시도가" in text
-    if "<owner_utterance>\n" in text:
-        text = text.split("<owner_utterance>\n")[1].split("\n</owner_utterance>")[0]
+    text = utterance(text)
     if "<agent_result_data" in text:
         write_replay(msg)
         if os.path.exists(os.path.join(marker_dir, "fail_report")):
