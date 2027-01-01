@@ -186,7 +186,8 @@ schemes:
       targets:
         MobileDesk: all
     test:
-      targets: [MobileDeskVoiceTests, MobileDeskUITests]
+      targets: [MobileDeskUITests, MobileDeskVoiceTests]
+      preferredScreenCaptureFormat: screenshots
   SpeechQuality:
     build:
       targets:

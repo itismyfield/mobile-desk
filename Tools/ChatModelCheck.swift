@@ -909,6 +909,17 @@ private enum ChatModelCheck {
         let f = try await Fixture(folder, paired: false)
         await f.model.load()
         try expect(!f.model.connected && f.model.bridgeAddress == "https://bridge.example", "an unpaired app keeps the address")
+        f.model.draft = "before pairing"
+        f.model.stop()
+        await f.model.load()
+        try expect(f.model.draft == "before pairing", "coming back to the chat before pairing keeps the draft")
+        f.model.draft = ""
+        let revoked = try await Fixture(folder)
+        try await revoked.open()
+        revoked.model.draft = "for alpha"
+        await revoked.model.client.clearLocalSession()
+        await revoked.model.load()
+        try expect(!revoked.model.connected && revoked.model.draft.isEmpty, "coming back after losing access clears that conversation's draft")
         await f.server.setMessages([message("t1", "assistant", "hello", minute: 1)], for: "alpha")
         func outcomes() -> [String] { f.events.filter { $0 == "sent" || $0 == "sendFailed" } }
         let pairing = BridgePairing(pairingID: "pairing", displayCode: "123456", expiresIn: 300, approved: true)

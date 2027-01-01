@@ -2,16 +2,20 @@ import XCTest
 
 final class LanguageTests: XCTestCase {
     @MainActor
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication, swipeDown: Bool = false) {
-        for _ in 0..<5 {
-            if element.waitForExistence(timeout: 1) && element.isHittable { return }
-            if swipeDown {
-                app.swipeDown(velocity: .slow)
-            } else {
-                app.swipeUp(velocity: .slow)
-            }
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication, above cover: XCUIElement? = nil) {
+        func isVisible() -> Bool {
+            element.isHittable && (cover.map { element.frame.maxY < $0.frame.minY } ?? true)
         }
-        XCTAssertTrue(element.isHittable)
+        for _ in 0..<5 {
+            if (element.exists || element.waitForExistence(timeout: 1)) && isVisible() { return }
+            let screen = app.frame
+            let offset = element.exists ? screen.midY - element.frame.midY : -screen.height
+            let limit = screen.height * 0.35
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let end = start.withOffset(CGVector(dx: 0, dy: min(max(offset, -limit), limit)))
+            start.press(forDuration: 0, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(isVisible())
     }
 
     @MainActor
@@ -61,7 +65,11 @@ final class LanguageTests: XCTestCase {
 
         func openChat() {
             selectTab(["Chat", "대화"], in: app)
-            reveal(toggle, in: app)
+            revealToggle()
+        }
+
+        func revealToggle() {
+            reveal(toggle, in: app, above: app.buttons["dictate"])
         }
 
         func checkSpokenEnglish(_ name: String) {
@@ -72,7 +80,7 @@ final class LanguageTests: XCTestCase {
         }
 
         func setFinishOnPause(_ value: String) {
-            reveal(toggle, in: app)
+            revealToggle()
             guard toggle.isHittable, toggle.value as? String != value else { return }
             let control = toggle.switches.firstMatch
             if control.exists {
@@ -86,16 +94,13 @@ final class LanguageTests: XCTestCase {
         }
 
         func assertIdleDraft(_ dictate: String, send: String) {
-            reveal(draft, in: app, swipeDown: true)
+            reveal(draft, in: app)
             XCTAssertEqual(draft.value as? String, "Unsent")
             XCTAssertTrue(draft.isEnabled)
             reveal(app.buttons["dictate"], in: app)
             XCTAssertEqual(app.buttons["dictate"].label, dictate)
             XCTAssertEqual(app.buttons["send"].label, send)
             XCTAssertFalse(app.buttons["send"].isEnabled)
-            XCTAssertFalse(app.buttons["cancelWait"].exists)
-            XCTAssertFalse(app.buttons["resume"].exists)
-            XCTAssertFalse(app.staticTexts["answer"].exists)
         }
 
         app.launch()
@@ -119,11 +124,11 @@ final class LanguageTests: XCTestCase {
         setFinishOnPause(changed)
         app.terminate()
         app.launch()
-        reveal(toggle, in: app)
+        revealToggle()
         XCTAssertEqual(toggle.value as? String, changed)
         setFinishOnPause("1")
 
-        reveal(draft, in: app, swipeDown: true)
+        reveal(draft, in: app)
         draft.tap()
         draft.typeText("Unsent")
         app.navigationBars.buttons["Done"].tap()

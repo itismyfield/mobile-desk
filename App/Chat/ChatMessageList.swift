@@ -68,6 +68,7 @@ struct ChatMessageList: View {
                 .onChange(of: model.scroll.requestToken) { _, _ in
                     performPendingScroll(using: proxy)
                 }
+                .id(model.currentConversationKey)
                 .onDisappear {
                     model.scroll.stopSettling()
                 }
@@ -204,8 +205,6 @@ struct ChatMessageList: View {
                 withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
                     proxy.scrollTo(resolvedID, anchor: .bottom)
                 }
-            } else {
-                proxy.scrollTo(resolvedID, anchor: .bottom)
             }
             model.scroll.settle {
                 for _ in 0..<3 {

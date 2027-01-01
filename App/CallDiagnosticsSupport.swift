@@ -12,6 +12,7 @@ import UIKit
 enum DiagnosticErrorCode: String, Sendable, Equatable, CaseIterable {
     case authRequired = "MD-AUTH-01"
     case authSignInFailed = "MD-AUTH-02"
+    case authReadFailed = "MD-AUTH-03"
     case microphoneDenied = "MD-MIC-01"
     case profileTooLong = "MD-CFG-01"
     case profileReadFailed = "MD-CFG-02"
@@ -50,6 +51,8 @@ enum DiagnosticErrorCode: String, Sendable, Equatable, CaseIterable {
             return .pcBridgeUnreachable
         case SkydiveAuthError.unauthorized, SkydiveAuthError.accountChanged, SkydiveAccountError.unauthorized:
             return .authRequired
+        case SkydiveAuthError.storage:
+            return .authReadFailed
         case is SkydiveAuthError, is SkydiveOAuthError:
             return .authSignInFailed
         case is SkydiveAccountError:
@@ -138,6 +141,14 @@ enum DiagnosticErrorCode: String, Sendable, Equatable, CaseIterable {
             ] : [
                 "Check your network connection and tap Sign in again.",
                 "If the browser window closed early, complete approval on the sign-in page."
+            ]
+        case .authReadFailed:
+            return ko ? [
+                "기기 잠금을 푼 뒤 통화 탭을 다시 여세요.",
+                "계속 읽지 못하면 아래에서 다시 로그인하세요."
+            ] : [
+                "Unlock this device, then open the Call tab again.",
+                "If it still can’t be read, sign in again below."
             ]
         case .microphoneDenied:
             return ko ? [

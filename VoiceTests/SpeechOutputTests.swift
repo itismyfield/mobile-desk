@@ -4,6 +4,16 @@ import XCTest
 
 @MainActor
 final class SpeechOutputTests: XCTestCase {
+    private static let systemVoiceReady = Task {
+        await producesSignal(AVSpeechUtterance(string: "Ready"), within: .seconds(420))
+    }
+
+    override func setUp() async throws {
+        guard await Self.systemVoiceReady.value else {
+            throw SpeechNotReady()
+        }
+    }
+
     func testEnglish() async throws {
         try await check("Your message is ready for review.", language: "en")
     }
@@ -21,10 +31,15 @@ final class SpeechOutputTests: XCTestCase {
                           "No system voice for \(language)")
         let utterance = try XCTUnwrap(SpeechVoice.chatUtterance(for: text))
         XCTAssertTrue(utterance.voice?.language.hasPrefix(language) == true)
+        let spoke = await Self.producesSignal(utterance, within: .seconds(10))
+        XCTAssertTrue(spoke, "No speech signal generated for \(language)")
+    }
+
+    private static func producesSignal(_ utterance: AVSpeechUtterance, within limit: Duration) async -> Bool {
         let synth = AVSpeechSynthesizer()
         let (signals, channel) = AsyncStream<Void>.makeStream()
         let timeout = Task {
-            try await Task.sleep(for: .seconds(60))
+            try await Task.sleep(for: limit)
             channel.finish()
         }
         defer {
@@ -50,7 +65,11 @@ final class SpeechOutputTests: XCTestCase {
             channel.yield()
             channel.finish()
         }
-        for await _ in signals { return }
-        XCTFail("No speech signal generated for \(language)")
+        for await _ in signals { return true }
+        return false
     }
+}
+
+private struct SpeechNotReady: LocalizedError {
+    let errorDescription: String? = "The system voice made no sound within 7 minutes of starting the tests."
 }
