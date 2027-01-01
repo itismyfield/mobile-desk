@@ -71,8 +71,13 @@ extension ControlStep {
     }
 }
 
+enum ScreenControlEvent: Sendable, Equatable {
+    case command(ScreenControlCommand)
+    case completed(ContinuousClock.Instant)
+}
+
 protocol ScreenControlModelClient: Sendable {
-    func turn(_ input: ScreenControlTurn) async throws -> [ScreenControlCommand]
+    func turn(_ input: ScreenControlTurn) async throws -> AsyncThrowingStream<ScreenControlEvent, any Error>
 }
 
 enum ScreenControlCommand: Sendable, Equatable, Decodable {
@@ -165,11 +170,40 @@ enum ScreenControlCommand: Sendable, Equatable, Decodable {
         }
     }
 
+    private static func decode(_ json: Data) -> [Self]? {
+        guard let commands = try? JSONDecoder().decode(Batch.self, from: json).commands, !commands.isEmpty else { return nil }
+        return commands
+    }
+
     static func parse(_ text: String) -> [Self] {
-        guard let batch = try? JSONDecoder().decode(Batch.self, from: Data(text.utf8)), !batch.commands.isEmpty else {
-            return [.malformed("The reply was not a non-empty {\"commands\":[...]} JSON object. Nothing was executed.")]
+        decode(Data(text.utf8))
+            ?? [.malformed("The reply was not a non-empty {\"commands\":[...]} JSON object. Nothing was executed.")]
+    }
+
+    struct Arrivals {
+        private var json = Data()
+        private var delivered = 0
+
+        private mutating func undelivered(_ commands: [ScreenControlCommand]) -> [ScreenControlCommand] {
+            defer { delivered = max(delivered, commands.count) }
+            return Array(commands.dropFirst(delivered))
         }
-        return batch.commands
+
+        mutating func append(_ delta: String) -> [ScreenControlCommand] {
+            let start = json.count
+            json.append(contentsOf: delta.utf8)
+            for end in (start..<json.count).reversed() where json[end] == UInt8(ascii: "}") {
+                if let commands = ScreenControlCommand.decode(json[...end] + Data("]}".utf8)) { return undelivered(commands) }
+            }
+            return []
+        }
+
+        mutating func finish(_ text: String) -> [ScreenControlCommand] {
+            if delivered > 0, ScreenControlCommand.decode(Data(text.utf8)) == nil {
+                return [.malformed("The reply ended in malformed JSON. Commands after the first \(delivered) were skipped.")]
+            }
+            return undelivered(ScreenControlCommand.parse(text))
+        }
     }
 }
 
@@ -228,7 +262,7 @@ actor OpenAIResponsesScreenControlClient: ScreenControlModelClient {
         return try await task.value
     }
 
-    func turn(_ input: ScreenControlTurn) async throws -> [ScreenControlCommand] {
+    func turn(_ input: ScreenControlTurn) async throws -> AsyncThrowingStream<ScreenControlEvent, any Error> {
         guard !input.frame.bytes.isEmpty else { throw ScreenControlError.invalidResponse }
         let image = "data:image/\(input.frame.format.rawValue);base64," + input.frame.bytes.base64EncodedString()
         var tokens = try keychain.load()
@@ -277,12 +311,13 @@ actor OpenAIResponsesScreenControlClient: ScreenControlModelClient {
             var request = URLRequest(url: URL(string: "https:" + "/" + "/api.openai.com/v1/responses")!)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
             request.httpBody = payload
             request.setValue("Bearer " + tokens.access, forHTTPHeaderField: "Authorization")
             let response = try await send(request)
             try Task.checkCancellation()
             switch response.status {
-            case 200: return try Self.completed(response)
+            case 200: return Self.events(response)
             case 401 where !renewed:
                 tokens = try await renew(tokens)
                 renewed = true
@@ -296,7 +331,47 @@ actor OpenAIResponsesScreenControlClient: ScreenControlModelClient {
         }
     }
 
-    private static func completed(_ reply: ScreenControlHTTPResponse) throws -> [ScreenControlCommand] {
+    private static func events(_ reply: ScreenControlHTTPResponse) -> AsyncThrowingStream<ScreenControlEvent, any Error> {
+        AsyncThrowingStream { continuation in
+            let reader = Task {
+                do {
+                    var arrivals = ScreenControlCommand.Arrivals()
+                    var line = Data()
+                    func read() throws -> Bool {
+                        defer { line.removeAll(keepingCapacity: true) }
+                        guard line.starts(with: "data:".utf8) else { return false }
+                        let event = try Self.event(Data(line.dropFirst(5)), retryAfter: reply.retryAfter)
+                        switch event {
+                        case .delta(let text): arrivals.append(text).forEach { continuation.yield(.command($0)) }
+                        case .completed(let text):
+                            arrivals.finish(text).forEach { continuation.yield(.command($0)) }
+                            continuation.yield(.completed(.now))
+                            return true
+                        case nil: break
+                        }
+                        return false
+                    }
+                    for try await byte in reply.body ?? AsyncThrowingStream(reply.data) {
+                        guard byte == 0x0A || byte == 0x0D else {
+                            line.append(byte)
+                            continue
+                        }
+                        if try read() { return continuation.finish() }
+                    }
+                    guard try read() else { throw ScreenControlError.invalidResponse }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in reader.cancel() }
+        }
+    }
+
+    private enum StreamEvent { case delta(String), completed(String) }
+
+    private static func event(_ data: Data, retryAfter: TimeInterval?) throws -> StreamEvent? {
+        struct Delta: Decodable { let delta: String }
         struct Event: Decodable {
             struct Failure: Decodable { let code: String? }
             struct Response: Decodable {
@@ -314,21 +389,20 @@ actor OpenAIResponsesScreenControlClient: ScreenControlModelClient {
             let error: Failure?
             let code: String?
         }
-        for line in reply.data.split(whereSeparator: { $0 == 0x0A || $0 == 0x0D }) where line.starts(with: "data:".utf8) {
-            let event = try ScreenControlError.decode(Event.self, from: Data(line.dropFirst(5)))
-            switch event.type {
-            case "response.completed":
-                guard let response = event.response, response.status == "completed" else { throw ScreenControlError.invalidResponse }
-                let parts = (response.output ?? []).filter { $0.type == "message" }.flatMap { $0.content ?? [] }
-                guard parts.count == 1, parts.first?.type == "output_text",
-                      let text = parts.first?.text else { throw ScreenControlError.invalidResponse }
-                return ScreenControlCommand.parse(text)
-            case "response.failed", "response.incomplete", "error":
-                let code = event.response?.error?.code ?? event.error?.code ?? event.code
-                throw ScreenControlError.usage(code: code, retryAfter: reply.retryAfter) ?? .invalidResponse
-            default: continue
-            }
+        let event = try ScreenControlError.decode(Event.self, from: data)
+        switch event.type {
+        case "response.output_text.delta":
+            return .delta(try ScreenControlError.decode(Delta.self, from: data).delta)
+        case "response.completed":
+            guard let response = event.response, response.status == "completed" else { throw ScreenControlError.invalidResponse }
+            let parts = (response.output ?? []).filter { $0.type == "message" }.flatMap { $0.content ?? [] }
+            guard parts.count == 1, parts.first?.type == "output_text",
+                  let text = parts.first?.text else { throw ScreenControlError.invalidResponse }
+            return .completed(text)
+        case "response.failed", "response.incomplete", "error":
+            let code = event.response?.error?.code ?? event.error?.code ?? event.code
+            throw ScreenControlError.usage(code: code, retryAfter: retryAfter) ?? .invalidResponse
+        default: return nil
         }
-        throw ScreenControlError.invalidResponse
     }
 }

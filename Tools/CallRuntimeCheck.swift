@@ -413,6 +413,8 @@ private final class ScreenControlVoice: DictationBackend {
     var release: CheckedContinuation<Void, Never>?
     var rejectsReasoning = false
     var efforts = [String?]()
+    var cuts = false
+    var messages = [String]()
 
     func start(configuration: DictationBackendConfiguration,
                onEvent: @escaping @MainActor (DictationEvent) -> Void,
@@ -443,6 +445,22 @@ private final class ScreenControlVoice: DictationBackend {
         let input = body["input"] as! [[String: Any]]
         let content = input[0]["content"] as! [[String: String]]
         let message = content[0]["text"]!
+        messages.append(message)
+        if cuts {
+            let (body, stream) = AsyncThrowingStream<UInt8, any Error>.makeStream()
+            let text = messages.count == 1 ? #"{\"commands\":[{\"type\":\"key\",\"name\":\"home\"},{\"type\":"#
+                : #"{\"commands\":[{\"type\":\"answer\",\"text\":\"Done\"}]}"#
+            for byte in #"data: {"type":"response.output_text.delta","delta":"\#(text)"}"#.utf8 { stream.yield(byte) }
+            for byte in "\n\n".utf8 { stream.yield(byte) }
+            if messages.count == 1 {
+                stream.finish(throwing: URLError(.networkConnectionLost))
+            } else {
+                let done = #"{"type":"message","content":[{"type":"output_text","text":"\#(text)"}]}"#
+                for byte in #"data: {"type":"response.completed","response":{"status":"completed","output":[\#(done)]}}"#.utf8 { stream.yield(byte) }
+                stream.finish()
+            }
+            return .init(status: 200, data: Data(), body: body)
+        }
         precondition(rejectsReasoning || message.contains("late approved") && !message.contains("unapproved note"))
         precondition(content[1]["image_url"] == "data:image/jpeg;base64,AQID")
         let effort = (body["reasoning"] as? [String: String])?["effort"]
@@ -483,6 +501,7 @@ private enum CallRuntimeCheck {
         try await taskStatesAndAnnouncements()
         try await chatGPTScreenControl()
         try await screenControlReasoning()
+        try await screenControlReconnectContext()
         try await revocationTimeout()
         try await preview()
         try await authAndMedia()
@@ -631,6 +650,65 @@ private enum CallRuntimeCheck {
         try await call()
         try await ask(3)
         try check(voice.efforts == ["low", nil, nil, "low", nil], "a new call asks for low reasoning effort again")
+        await runtime.stop()
+    }
+
+    private static func screenControlReconnectContext() async throws {
+        let devices = Devices()
+        let voice = ScreenControlVoice()
+        voice.cuts = true
+        let capture = Capture()
+        let credentials = ScreenControlCredentials(box: Keychain())
+        try credentials.save(.init(clientID: "fixture", subject: "mock", access: "mock",
+                                   refresh: "mock", expiresAt: .distantFuture))
+        let runtime = CallRuntime(authStore: devices.auth, transport: devices, keychain: devices.keychain,
+                                  screenShareCapture: capture.start, isLiveCallSupported: true,
+                                  tunnel: devices, controlDriver: devices, loadProfile: { CallProfile() },
+                                  loadMemories: { [] },
+                                  screenShareReconnectDelays: [.milliseconds(10)], dictationBackend: voice, bridgeAudioActivator: devices,
+                                  onBridgeSpeak: { voice.spoken.append($0) }, screenControlCredentials: credentials,
+                                  screenControlSend: { try await voice.respond($0) })
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.restoreAccount()
+        runtime.updateCallAISelection(.init(chatGPTMode: .screenControl))
+
+        func call() async throws {
+            voice.emit = nil
+            try await runtime.startCall()
+            capture.ready(ScreenVideoLayout(screenWidth: 1024, screenHeight: 768)!)
+            try await eventually("ScreenControl cut dictation") { voice.emit != nil }
+        }
+
+        try await call()
+        let firstID = runtime.connectionID!
+        let emit = voice.emit
+        voice.emit = nil
+        emit?(.final("go home"))
+        try await eventually("a cut response reconnects") {
+            runtime.connectionID != nil && runtime.connectionID != firstID && voice.emit != nil
+        }
+        try check(devices.actions == [.home] && voice.messages.count == 1, "a complete action runs before the cut and is not sent again")
+        #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+        let line = runtime.diagnostics.screenControlSteps.last ?? ""
+        try check(line.hasPrefix("T1 cap=") && line.contains("ms full=- ") && !line.contains("first=-") && line.hasSuffix(" home"),
+                  "a cut step logs the time to the first action")
+        #endif
+        voice.emit?(.final("continue"))
+        try await eventually("answer after the cut") { voice.spoken.last == "Done" }
+        try check(voice.messages[1].contains("User: go home") && voice.messages[1].contains("Actions already dispatched: home") &&
+                  voice.messages[1].contains("User now: continue"), "a reconnected call says which actions ran")
+        runtime.bridgeSpeechPlaybackDidFinish()
+        voice.messages = []
+        try await eventually("dictation after the answer") { voice.emit != nil }
+        voice.emit?(.final("go home"))
+        try await eventually("second cut") { devices.actions.count == 2 }
+        await runtime.stop()
+        try await call()
+        voice.emit?(.final("something else"))
+        try await eventually("answer in a new call") { voice.messages.count == 2 }
+        try check(!voice.messages[1].contains("go home") && !voice.messages[1].contains("already dispatched"),
+                  "a new call starts without the earlier context")
         await runtime.stop()
     }
 

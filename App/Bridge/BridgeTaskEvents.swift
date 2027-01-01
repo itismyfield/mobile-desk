@@ -231,32 +231,11 @@ extension BridgeClient {
             guard let http = response as? HTTPURLResponse else {
                 throw BridgeError.invalidResponse
             }
-            let stream = AsyncThrowingStream<UInt8, Error> { continuation in
-                for byte in data {
-                    continuation.yield(byte)
-                }
-                continuation.finish()
-            }
-            return (http.statusCode, stream)
+            return (http.statusCode, AsyncThrowingStream(data))
         }
-        let (bytes, response) = try await BridgeClient.streamSession.bytes(for: request)
+        let (stream, response) = try await BridgeClient.streamSession.byteStream(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw BridgeError.invalidResponse
-        }
-        let stream = AsyncThrowingStream<UInt8, Error> { continuation in
-            let task = Task {
-                do {
-                    for try await byte in bytes {
-                        continuation.yield(byte)
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in
-                task.cancel()
-            }
         }
         return (http.statusCode, stream)
     }

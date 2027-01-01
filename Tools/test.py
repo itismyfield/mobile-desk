@@ -391,7 +391,7 @@ def call_runtime_check():
           "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallInstructionAssembler.swift",
           "App/ControlConsentGuard.swift", "App/CallTransport.swift", "App/SkydiveHistory.swift",
           "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift",
-          "App/ScreenControlAuth.swift", "App/CallReconnectController.swift",
+          "App/Bridge/ByteStream.swift", "App/ScreenControlAuth.swift", "App/CallReconnectController.swift",
           "Tools/CallReconnectControllerCheck.swift",
           "-o", "build/call-reconnect-controller-check")
     check("build/call-reconnect-controller-check")

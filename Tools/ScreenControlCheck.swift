@@ -10,6 +10,26 @@ private func check(_ passed: Bool, line: UInt = #line) {
     checks.withLock { $0 += 1 }
 }
 
+private typealias Events = AsyncThrowingStream<ScreenControlEvent, any Error>
+
+private func arriving(_ commands: [ScreenControlCommand]) -> Events {
+    Events { stream in
+        for command in commands { stream.yield(.command(command)) }
+        stream.yield(.completed(.now))
+        stream.finish()
+    }
+}
+
+private extension OpenAIResponsesScreenControlClient {
+    func commands(_ input: ScreenControlTurn) async throws -> [ScreenControlCommand] {
+        var result: [ScreenControlCommand] = []
+        for try await event in try await turn(input) {
+            if case .command(let command) = event { result.append(command) }
+        }
+        return result
+    }
+}
+
 private final class Vault: ScreenControlKeychain {
     private let value = Mutex<ScreenControlTokens?>(.init(clientID: "issued", subject: "mock", access: "first",
                                                       refresh: "old+", expiresAt: Date().addingTimeInterval(3600)))
@@ -43,26 +63,26 @@ private actor SlowModel: ScreenControlModelClient {
         self.started = started
         self.release = release
     }
-    func turn(_ input: ScreenControlTurn) async throws -> [ScreenControlCommand] {
+    func turn(_ input: ScreenControlTurn) async throws -> Events {
         let wait = Task { for await _ in release { break } }
         started.yield()
         await wait.value
         check(Task.isCancelled)
-        return [.act(.key(.escape)), .answer("late")]
+        return arriving([.act(.key(.escape)), .answer("late")])
     }
 }
 
 private actor PausingModel: ScreenControlModelClient {
     var turns: [ScreenControlTurn] = []
     let paused = AsyncStream<Void>.makeStream()
-    func turn(_ input: ScreenControlTurn) async throws -> [ScreenControlCommand] {
+    func turn(_ input: ScreenControlTurn) async throws -> Events {
         turns.append(input)
-        if turns.count == 1 { return [.goal("send a photo"), .act(.home)] }
+        if turns.count == 1 { return arriving([.goal("send a photo"), .act(.home)]) }
         if input.prompt == "send yesterday's photo" || input.prompt == "no, the blue one" {
             paused.continuation.yield()
             try await Task.sleep(for: .seconds(30))
         }
-        return [.answer("done")]
+        return arriving([.answer("done")])
     }
 }
 
@@ -70,10 +90,10 @@ private actor ScriptedModel: ScreenControlModelClient {
     var turns: [ScreenControlTurn] = []
     var batches: [[ScreenControlCommand]]
     init(_ batches: [[ScreenControlCommand]]) { self.batches = batches }
-    func turn(_ input: ScreenControlTurn) throws -> [ScreenControlCommand] {
+    func turn(_ input: ScreenControlTurn) throws -> Events {
         turns.append(input)
         guard !batches.isEmpty else { throw ScreenControlError.invalidResponse }
-        return batches.count == 1 ? batches[0] : batches.removeFirst()
+        return arriving(batches.count == 1 ? batches[0] : batches.removeFirst())
     }
 }
 
@@ -97,15 +117,72 @@ private final class Recorder: Sendable {
     }
 }
 
+private final class Live: Sendable {
+    typealias Body = AsyncThrowingStream<UInt8, any Error>
+    private let state = Mutex<(requests: [URLRequest], bodies: [Body.Continuation], dropped: Int)>(([], [], 0))
+
+    var requests: [URLRequest] { state.withLock { $0.requests } }
+    var dropped: Int { state.withLock { $0.dropped } }
+
+    func message(_ index: Int) throws -> String {
+        let body = try JSONSerialization.jsonObject(with: requests[index].httpBody!) as! [String: Any]
+        let content = (body["input"] as! [[String: Any]])[0]["content"] as! [[String: String]]
+        return content[0]["text"]!
+    }
+
+    func send(_ request: URLRequest) -> ScreenControlHTTPResponse {
+        check(request.value(forHTTPHeaderField: "Accept") == "text/event-stream")
+        let (body, continuation) = Body.makeStream()
+        continuation.onTermination = { [self] reason in
+            if case .cancelled = reason { state.withLock { $0.dropped += 1 } }
+        }
+        state.withLock {
+            $0.requests.append(request)
+            $0.bodies.append(continuation)
+        }
+        return .init(status: 200, data: Data(), retryAfter: 7, body: body)
+    }
+
+    func raw(_ text: String) {
+        let body = state.withLock { $0.bodies.last! }
+        for byte in text.utf8 { body.yield(byte) }
+    }
+
+    func delta(_ text: String) throws {
+        let data = try JSONSerialization.data(withJSONObject: ["type": "response.output_text.delta", "delta": text])
+        raw("event: response.output_text.delta\ndata: " + String(decoding: data, as: UTF8.self) + "\n\n")
+    }
+
+    func complete(_ text: String) throws { raw(String(decoding: try ScreenControlCheck.completion(text).data, as: UTF8.self) + "\n\n") }
+
+    func end(_ error: (any Error)? = nil) { state.withLock { $0.bodies.last! }.finish(throwing: error) }
+
+    func client() -> OpenAIResponsesScreenControlClient {
+        .init(model: "fixture", keychain: Vault()) { self.send($0) }
+    }
+}
+
 @main
 struct ScreenControlCheck {
+    static func eventually(line: UInt = #line, _ ready: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await !ready() {
+            precondition(ContinuousClock.now < deadline, "ScreenControl wait timed out", line: line)
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
     static func expect(_ expected: ScreenControlError, _ operation: @Sendable () async throws -> Void) async throws {
         do { try await operation(); fatalError("missing rejection") }
         catch let error as ScreenControlError { check(error == expected) }
     }
 
     static func completed(_ commands: String) throws -> ScreenControlHTTPResponse {
-        let part = ["type": "output_text", "text": "{\"commands\":[\(commands)]}"]
+        try completion("{\"commands\":[\(commands)]}")
+    }
+
+    static func completion(_ text: String) throws -> ScreenControlHTTPResponse {
+        let part = ["type": "output_text", "text": text]
         let item: [String: Any] = ["type": "message", "content": [part]]
         let result: [String: Any] = ["status": "completed", "output": [item]]
         let data = try JSONSerialization.data(withJSONObject: ["type": "response.completed", "response": result])
@@ -185,7 +262,7 @@ struct ScreenControlCheck {
         for (reply, error) in cases {
             let script = Script([reply])
             let client = OpenAIResponsesScreenControlClient(model: "fixture", keychain: Vault()) { try await script.send($0) }
-            try await expect(error) { _ = try await client.turn(input) }
+            try await expect(error) { _ = try await client.commands(input) }
         }
         let text = "a\u{2028}b\u{2029}c\u{85}d"
         for newline in ["\n", "\r", "\r\n"] {
@@ -194,7 +271,7 @@ struct ScreenControlCheck {
             check(raw.contains("\u{2028}"))
             let script = Script([stream(raw.replacingOccurrences(of: "\n", with: newline) + newline + newline)])
             let client = OpenAIResponsesScreenControlClient(model: "fixture", keychain: Vault()) { try await script.send($0) }
-            let commands = try await client.turn(input)
+            let commands = try await client.commands(input)
             check(commands == [.answer(text)])
         }
     }
@@ -217,22 +294,22 @@ struct ScreenControlCheck {
         for param in ["reasoning", "reasoning.effort"] {
             let script = Script([done, rejected(param), done, done, done])
             let client = OpenAIResponsesScreenControlClient(model: "fixture", keychain: Vault()) { try await script.send($0) }
-            for _ in 0..<3 { check(try await client.turn(input) == [.answer("done")]) }
+            for _ in 0..<3 { check(try await client.commands(input) == [.answer("done")]) }
             check(try await efforts(script) == ["low", "low", nil, nil])
             await client.beginCall()
-            check(try await client.turn(input) == [.answer("done")])
+            check(try await client.commands(input) == [.answer("done")])
             check(try await efforts(script) == ["low", "low", nil, nil, "low"])
         }
 
         let twice = Script([rejected("reasoning.effort"), rejected("reasoning.effort")])
         let stuck = OpenAIResponsesScreenControlClient(model: "fixture", keychain: Vault()) { try await twice.send($0) }
-        try await expect(.http(400)) { _ = try await stuck.turn(input) }
+        try await expect(.http(400)) { _ = try await stuck.commands(input) }
         check(try await efforts(twice) == ["low", nil])
 
         for replies in [[rejected("reasoning.effort"), unauthorized, grant, done], [unauthorized, grant, rejected("reasoning.effort"), done]] {
             let script = Script(replies)
             let client = OpenAIResponsesScreenControlClient(model: "fixture", keychain: Vault()) { try await script.send($0) }
-            check(try await client.turn(input) == [.answer("done")])
+            check(try await client.commands(input) == [.answer("done")])
             check(try await efforts(script).last == .some(nil))
         }
 
@@ -243,8 +320,8 @@ struct ScreenControlCheck {
         for (reply, error) in others {
             let script = Script([reply, done])
             let client = OpenAIResponsesScreenControlClient(model: "fixture", keychain: Vault()) { try await script.send($0) }
-            try await expect(error) { _ = try await client.turn(input) }
-            check(try await client.turn(input) == [.answer("done")])
+            try await expect(error) { _ = try await client.commands(input) }
+            check(try await client.commands(input) == [.answer("done")])
             check(try await efforts(script) == ["low", "low"])
         }
     }
@@ -548,6 +625,332 @@ struct ScreenControlCheck {
         check(tokens.clientID == "issued" && tokens.subject == "mock")
     }
 
+    static let home = #"{"type":"key","name":"home"}"#
+    static let escape = #"{"type":"key","name":"escape"}"#
+
+    static func arrival() async throws {
+        let parts = [
+            #"{"type":"goal","text":"a } b ]} \" \\ 🙂"}"#, #"{"type":"type","text":"{\"commands\":[{}]}","field":"}"}"#,
+            home, #" { "type" : "wait", "milliseconds" : 5 } "#, #"{"type":"answer","text":"끝}]} 👩‍👩‍👧"}"#
+        ]
+        let text = "{\"commands\":[" + parts.joined(separator: ",") + "]}"
+        let expected = ScreenControlCommand.parse(text)
+        check(expected.count == parts.count)
+        let scalars = Array(text.unicodeScalars)
+        var ends: [Int] = []
+        var end = "{\"commands\":[".unicodeScalars.count
+        for part in parts {
+            let trailing = part.reversed().prefix { $0 == " " }.count
+            ends.append(end + part.unicodeScalars.count - trailing)
+            end += part.unicodeScalars.count + 1
+        }
+        func chunks(_ size: Int) -> [String] {
+            stride(from: 0, to: scalars.count, by: size).map { start in
+                var chunk = String.UnicodeScalarView()
+                chunk.append(contentsOf: scalars[start..<min(start + size, scalars.count)])
+                return String(chunk)
+            }
+        }
+        for size in 1...scalars.count {
+            var arrivals = ScreenControlCommand.Arrivals()
+            var received: [ScreenControlCommand] = []
+            var position = 0
+            for chunk in chunks(size) {
+                received += arrivals.append(chunk)
+                position += chunk.unicodeScalars.count
+                check(received == Array(expected.prefix(ends.filter { $0 <= position }.count)))
+            }
+            check(arrivals.finish(text).isEmpty)
+        }
+        for size in [1, 7, scalars.count] {
+            let live = Live()
+            let stream = try await live.client().turn(.init(instructions: "", prompt: "", frame: .init(
+                format: .png, bytes: Data([1]), layout: fullScreen)))
+            for chunk in chunks(size) { try live.delta(chunk) }
+            try live.complete(text)
+            var events: [ScreenControlEvent] = []
+            for try await event in stream { events.append(event) }
+            check(events.dropLast() == expected.map { .command($0) }[...])
+            guard case .completed = events.last else { fatalError("missing completion") }
+        }
+
+        var broken = ScreenControlCommand.Arrivals()
+        check(broken.append("{\"commands\":[" + home + #",{"type":"tap","x":"#) == [.act(.home)])
+        let rest = broken.finish("{\"commands\":[" + home + #",{"type":"tap","x":"#)
+        guard case .malformed(let reason) = rest.first else { fatalError("missing malformed") }
+        check(rest.count == 1 && reason.contains("after the first 1") && !reason.contains("Nothing was executed"))
+
+        let live = Live(), recorder = Recorder()
+        let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: recorder.hooks)
+        let turn = Task { try await loop.receive(.final("go")) }
+        try await eventually { live.requests.count == 1 }
+        try live.delta("{\"commands\":[" + home + "," + escape.dropLast())
+        try await eventually { recorder.entries.contains("home") }
+        try live.delta("}")
+        try await eventually { recorder.entries.contains(ControlStep.key(.escape).screenControlSummary) }
+        try live.delta("," + #"{"type":"wait","milliseconds":5"#)
+        live.end()
+        try await expect(.invalidResponse) { try await turn.value }
+        check(recorder.entries == ["frame", "home", ControlStep.key(.escape).screenControlSummary])
+
+        let opening = Live(), opened = Recorder()
+        let openLoop = ScreenControlCallLoop(model: opening.client(), instructions: "", hooks: opened.hooks)
+        let open = Task { try await openLoop.receive(.final("go")) }
+        try await eventually { opening.requests.count == 1 }
+        try opening.delta(#"{"commands":[{"type":"open_app","app_name":"Maps"},"# + home)
+        try await eventually { opening.requests.count == 2 && opening.dropped == 1 }
+        try opening.complete(#"{"commands":[{"type":"answer","text":"done"}]}"#)
+        try await open.value
+        check(!opened.entries.contains("home") && opened.entries.last == "say done")
+    }
+
+    static func cutResponses() async throws {
+        let failed = #"data: {"type":"response.failed","response":{"status":"failed","error":{"code":"server_error"}}}"#
+        let limited = #"data: {"type":"error","code":"subscription_sharing_usage_limit_exceeded"}"#
+        let cuts: [(@Sendable (Live) -> Void, ScreenControlError?)] = [
+            ({ $0.end() }, .invalidResponse), ({ $0.end(URLError(.networkConnectionLost)) }, nil),
+            ({ $0.raw(failed + "\n\n") }, .invalidResponse),
+            ({ $0.raw(limited + "\n\n") }, .rateLimited(retryAfter: 7, planLimit: true)),
+        ]
+        for (cut, expected) in cuts {
+            for reconnects in [false, true] {
+                let live = Live(), recorder = Recorder(), model = live.client()
+                var loop = ScreenControlCallLoop(model: model, instructions: "", hooks: recorder.hooks)
+                let turn = Task { [loop] in try await loop.receive(.final("send the photo")) }
+                try await eventually { live.requests.count == 1 }
+                try live.delta("{\"commands\":[" + home + "," + escape.dropLast())
+                try await eventually { recorder.entries.contains("home") }
+                cut(live)
+                do { try await turn.value; fatalError("missing failure") }
+                catch let error as ScreenControlError { check(error == expected) }
+                catch is URLError { check(expected == nil) }
+                check(live.requests.count == 1)
+                if reconnects {
+                    let context = await loop.close()
+                    loop = ScreenControlCallLoop(model: model, instructions: "", context: context, hooks: recorder.hooks)
+                }
+                let next = Task { [loop] in try await loop.receive(.final("continue")) }
+                try await eventually { live.requests.count == 2 }
+                let message = try live.message(1)
+                for part in ["User: send the photo", "User now: continue", "Actions already dispatched: home"] { check(message.contains(part)) }
+                check(!message.contains("escape"))
+                try live.complete(#"{"commands":[{"type":"answer","text":"done"}]}"#)
+                try await next.value
+                check(recorder.entries.filter { $0 == "home" }.count == 1 && recorder.entries.last == "say done")
+            }
+        }
+
+        let entered = AsyncStream<Void>.makeStream()
+        let live = Live(), base = Recorder().hooks
+        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, dispatch: { _ in
+            entered.continuation.yield()
+            try await Task.sleep(for: .seconds(30))
+            return true
+        }, speak: base.speak, goal: base.goal, hardStop: base.hardStop, teardown: base.teardown)
+        let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: hooks)
+        let turn = Task { try await loop.receive(.final("go")) }
+        try await eventually { live.requests.count == 1 }
+        try live.delta("{\"commands\":[" + home)
+        for await _ in entered.stream { break }
+        let context = await loop.close()
+        do { try await turn.value; fatalError("not cancelled") } catch is CancellationError {}
+        check(context.failure == "home may have partly run." && context.dialogue == [.init(request: "go", question: nil)])
+    }
+
+    static func stoppingDuringResponse() async throws {
+        let interruptions: [DictationEvent] = [.partial("그만해"), .final("멈춰"), .final("no, the blue one")]
+        for event in interruptions {
+            for answer in [false, true] {
+                let live = Live(), recorder = Recorder()
+                let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: recorder.hooks)
+                let turn = Task { try await loop.receive(.final("go")) }
+                try await eventually { live.requests.count == 1 }
+                try live.delta("{\"commands\":[" + home + (answer ? #",{"type":"answer","text":"late"}"# : ""))
+                try await eventually { recorder.entries.contains("home") }
+                let interruption = Task { try await loop.receive(event) }
+                try await eventually { recorder.entries.contains("stop") }
+                do { try await turn.value; fatalError("not cancelled") } catch is CancellationError {}
+                try await eventually { live.dropped == 1 }
+                let replaces = event == .final("no, the blue one")
+                if replaces {
+                    try await eventually { live.requests.count == 2 }
+                    check(try live.message(1).contains("Actions already dispatched: home"))
+                    try live.complete(#"{"commands":[{"type":"answer","text":"done"}]}"#)
+                }
+                try await interruption.value
+                check(live.requests.count == (replaces ? 2 : 1))
+                check(recorder.entries == ["frame", "home", "stop"] + (replaces ? ["frame", "say done"] : []))
+            }
+        }
+
+        let gate = AsyncStream<Void>.makeStream(), entered = AsyncStream<Void>.makeStream()
+        let live = Live(), recorder = Recorder(), base = recorder.hooks
+        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, dispatch: { step in
+            let result = try await base.dispatch(step)
+            entered.continuation.yield()
+            let wait = Task { for await _ in gate.stream { break } }
+            await wait.value
+            return result
+        }, speak: base.speak, goal: base.goal, hardStop: base.hardStop, teardown: base.teardown)
+        let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: hooks)
+        let turn = Task { try await loop.receive(.final("go")) }
+        try await eventually { live.requests.count == 1 }
+        try live.complete("{\"commands\":[" + home + "," + escape + "]}")
+        for await _ in entered.stream { break }
+        try await loop.receive(.final("stop"))
+        gate.continuation.finish()
+        do { try await turn.value; fatalError("not cancelled") } catch is CancellationError {}
+        check(recorder.entries == ["frame", "home", "stop"])
+    }
+
+    static func repeatedWhileArriving() async throws {
+        let wait = ControlStep.wait(milliseconds: 1)
+        func run(_ third: [ScreenControlCommand], before: [ScreenControlCommand], failing: ControlStep? = nil) async throws -> [String] {
+            let recorder = Recorder(failing: failing, frozen: true)
+            let model = ScriptedModel([before, before, third, [.answer("done")]])
+            try await ScreenControlCallLoop(model: model, instructions: "", hooks: recorder.hooks).receive(.final("go"))
+            return recorder.entries
+        }
+        let waiting = wait.screenControlSummary, notice = "say I'm not making progress. How should I proceed?"
+        let pair: [ScreenControlCommand] = [.act(.home), .act(wait)]
+        let twice = ["frame", "home", waiting, "frame", "home", waiting, "frame"]
+        check(try await run([.goal("new words")] + pair, before: pair) == twice + [notice])
+        check(try await run([.answer("trying"), .goal("g")] + pair, before: pair) == twice + [notice])
+        check(try await run([.goal("g"), .act(.home), .act(.home)], before: pair)
+            == twice + ["goal g", "home", "home", "frame", "say done"])
+        check(try await run([.act(.home)], before: pair) == twice + ["home", "frame", "say done"])
+        check(try await run(pair + [.act(.home)], before: pair) == twice + ["home", waiting, "home", "frame", "say done"])
+        check(try await run([.act(.home), .answer("finished")], before: pair) == twice + ["home", "say finished"])
+        check(try await run(pair, before: pair, failing: .home) == ["frame", "home", "frame", "home", "frame", notice])
+        check(try await run([.act(.home), .answer("b")], before: [.act(.home), .answer("a")], failing: .home)
+            == ["frame", "home", "frame", "home", "frame", "home", "frame", "say done"])
+
+        let live = Live(), recorder = Recorder(frozen: true)
+        let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: recorder.hooks)
+        let turn = Task { try await loop.receive(.final("go")) }
+        for count in 1...2 {
+            try await eventually { live.requests.count == count }
+            try live.complete("{\"commands\":[" + home + "," + escape + "]}")
+        }
+        try await eventually { live.requests.count == 3 }
+        try live.delta("{\"commands\":[" + home)
+        try await Task.sleep(for: .milliseconds(50))
+        check(recorder.entries.filter { $0 == "home" }.count == 2)
+        try live.delta("," + home)
+        try await eventually { recorder.entries.filter { $0 == "home" }.count == 4 }
+        try live.complete("{\"commands\":[" + home + "," + home + #",{"type":"answer","text":"done"}]}"#)
+        try await turn.value
+        check(recorder.entries.last == "say done" && recorder.entries.filter { $0 == "home" }.count == 4)
+    }
+
+    static func heldAnswers() async throws {
+        for type in ["answer", "fail"] {
+            let live = Live(), recorder = Recorder()
+            let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: recorder.hooks)
+            let turn = Task { try await loop.receive(.final("go")) }
+            try await eventually { live.requests.count == 1 }
+            let text = "{\"commands\":[" + home + ",{\"type\":\"\(type)\",\"text\":\"done\"}"
+            try live.delta(text)
+            try await eventually { recorder.entries.contains("home") }
+            try await Task.sleep(for: .milliseconds(20))
+            check(recorder.entries == ["frame", "home"])
+            try live.complete(text + #",{"type":"goal","text":"last"}]}"#)
+            try await turn.value
+            check(recorder.entries == ["frame", "home", "goal last"] + (type == "fail" ? ["fail done"] : []) + ["say done"])
+        }
+        let recorder = Recorder()
+        let model = ScriptedModel([[.act(.home), .answer("done"), .malformed("bad")]])
+        try await ScreenControlCallLoop(model: model, instructions: "", hooks: recorder.hooks).receive(.final("go"))
+        check(recorder.entries == ["frame", "home", "say done"])
+    }
+
+    static func stepLog() async throws {
+        check(ScreenControlStepLog(step: 1, captureMs: 120, firstMs: 900, fullMs: 2100, dispatchMs: 1500, summary: "goal,tap,tap").line
+            == "T1 cap=120ms first=900ms full=2100ms disp=1500ms goal,tap,tap")
+        check(ScreenControlStepLog(step: 2, captureMs: 1, firstMs: nil, fullMs: nil, dispatchMs: 0, summary: "ask").line
+            == "T2 cap=1ms first=- full=- disp=0ms ask")
+        let logs = Mutex<[ScreenControlStepLog]>([])
+        let live = Live(), recorder = Recorder(), base = recorder.hooks
+        let hooks = ScreenControlCallLoop.Hooks(capture: base.capture, dispatch: { step in
+            if step == .key(.escape) { try await Task.sleep(for: .milliseconds(400)) }
+            return try await base.dispatch(step)
+        }, speak: base.speak, goal: base.goal, hardStop: base.hardStop, teardown: base.teardown,
+           onTurn: { log in logs.withLock { $0.append(log) } })
+        let loop = ScreenControlCallLoop(model: live.client(), instructions: "", hooks: hooks)
+        let turn = Task { try await loop.receive(.final("go")) }
+        try await eventually { live.requests.count == 1 }
+        try live.delta("{\"commands\":[" + home)
+        try await eventually { recorder.entries.contains("home") }
+        try await Task.sleep(for: .milliseconds(60))
+        try live.complete("{\"commands\":[" + home + "," + escape + "]}")
+        try await eventually { live.requests.count == 2 }
+        let slow = logs.withLock { $0[0] }
+        check(slow.firstMs! + 50 <= slow.fullMs! && slow.dispatchMs >= 400 && slow.summary.hasPrefix("home,"))
+        check(slow.fullMs! < slow.firstMs! + slow.dispatchMs)
+        try live.delta(#"{"commands":[{"type":"open_app","app_name":"Maps"}"#)
+        try await eventually { live.requests.count == 3 }
+        try live.delta(#"{"commands":[{"type":"goal","text":"g"}"#)
+        try await eventually { recorder.entries.contains("goal g") }
+        live.end()
+        try await expect(.invalidResponse) { try await turn.value }
+        let rest = logs.withLock { $0.dropFirst() }
+        check(rest.count == 2 && rest.first!.firstMs != nil && rest.first!.fullMs == nil)
+        check(rest.last!.firstMs == nil && rest.last!.fullMs == nil && rest.last!.summary == "goal")
+    }
+
+    static func transport() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        let (ports, bound) = AsyncThrowingStream<UInt16, any Error>.makeStream()
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: bound.yield(listener.port!.rawValue)
+            case .waiting(let error), .failed(let error): bound.finish(throwing: error)
+            default: break
+            }
+        }
+        let (connections, accepted) = AsyncStream<NWConnection>.makeStream()
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in accepted.yield(connection) }
+        }
+        listener.start(queue: .global())
+        defer { listener.cancel() }
+        var port: UInt16 = 0
+        do { for try await value in ports { port = value; break } }
+        catch NWError.posix(.EPERM) { return print("Loopback socket denied, skipping the streaming transport check") }
+        var request = URLRequest(url: URL(string: "http:" + "/" + "/127.0.0.1:\(port)/")!)
+        func reply(_ text: String, to connection: NWConnection, closes: Bool = true) {
+            connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in if closes { connection.cancel() } })
+        }
+        var clients = connections.makeAsyncIterator()
+
+        let plainRequest = request
+        async let plain = ScreenControlCredentials.send(plainRequest)
+        reply("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndata", to: await clients.next()!)
+        let collected = try await plain
+        check(collected.status == 200 && collected.data == Data("data".utf8) && collected.body == nil)
+
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let streamRequest = request
+        async let limited = ScreenControlCredentials.send(streamRequest)
+        reply("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 9\r\nContent-Length: 4\r\n\r\nbusy", to: await clients.next()!)
+        let rejected = try await limited
+        check(rejected.status == 429 && rejected.retryAfter == 9 && rejected.data == Data("busy".utf8) && rejected.body == nil)
+
+        async let opened = ScreenControlCredentials.send(streamRequest)
+        let server = await clients.next()!
+        let event = "data: {\"type\":\"response.created\"}\n\n"
+        reply("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 4096\r\n\r\n" + event, to: server, closes: false)
+        let live = try await opened
+        var bytes = live.body!.makeAsyncIterator()
+        for expected in event.utf8 { check(try await bytes.next() == expected) }
+        reply("data", to: server)
+        do {
+            while try await bytes.next() != nil {}
+            fatalError("missing connection loss")
+        } catch is URLError { check(live.status == 200) }
+    }
+
     static func main() async throws {
         try await loopback()
         try await auth()
@@ -560,6 +963,13 @@ struct ScreenControlCheck {
         try await context()
         try await speakingDuringWork()
         try await interruption()
+        try await transport()
+        try await arrival()
+        try await cutResponses()
+        try await stoppingDuringResponse()
+        try await repeatedWhileArriving()
+        try await heldAnswers()
+        try await stepLog()
         let vault = Vault()
         let unauthorized = ScreenControlHTTPResponse(status: 401, data: Data())
         let grant = ScreenControlHTTPResponse(status: 200, data: Data(#"{"access_token":"second","refresh_token":"new","expires_in":600}"#.utf8))
@@ -569,7 +979,7 @@ struct ScreenControlCheck {
                              unauthorized, grant, unauthorized, .init(status: 200, data: Data())])
         let client = OpenAIResponsesScreenControlClient(model: "fixture", keychain: vault, send: { try await script.send($0) })
         let input = ScreenControlTurn(instructions: "personal", prompt: "find", frame: .init(format: .jpeg, bytes: Data([1,2,3]), layout: fullScreen))
-        let result = try await client.turn(input)
+        let result = try await client.commands(input)
         check(result == [.ask("confirm?")])
         let requests = await script.requests
         check(requests.count == 3 && requests[0].httpBody == requests[2].httpBody)
@@ -583,9 +993,9 @@ struct ScreenControlCheck {
         let message = (body["input"] as! [[String: Any]])[0]
         let content = message["content"] as! [[String: String]]
         check(content[0]["text"] == "find" && content[1]["image_url"] == "data:image/jpeg;base64,AQID")
-        try await expect(.rateLimited(retryAfter: 18000, planLimit: true)) { _ = try await client.turn(input) }
-        try await expect(.unauthorized) { _ = try await client.turn(input) }
-        try await expect(.invalidResponse) { _ = try await client.turn(input) }
+        try await expect(.rateLimited(retryAfter: 18000, planLimit: true)) { _ = try await client.commands(input) }
+        try await expect(.unauthorized) { _ = try await client.commands(input) }
+        try await expect(.invalidResponse) { _ = try await client.commands(input) }
         let other = ScreenControlCommand.parse("""
         {"commands":[{"type":"swipe","from_x":0,"from_y":0,"to_x":1,"to_y":1,"duration_ms":100},
         {"type":"type","field":"search","text":"x"},{"type":"key","name":"escape"},
@@ -596,7 +1006,7 @@ struct ScreenControlCheck {
         try await loop(vault, ask)
         let expired = Script([unauthorized, .init(status: 400, data: Data(#"{"error":"invalid_grant"}"#.utf8))])
         let disconnected = OpenAIResponsesScreenControlClient(model: "fixture", keychain: vault) { try await expired.send($0) }
-        try await expect(.unauthorized) { _ = try await disconnected.turn(input) }
+        try await expect(.unauthorized) { _ = try await disconnected.commands(input) }
         try await expect(.unauthorized) { _ = try vault.load() }
         print("ScreenControlCheck passed \(checks.withLock { $0 }) checks")
     }
