@@ -628,13 +628,7 @@ extension CallRuntime {
             guard activeBridgeCall === active else { return false }
             failedBridgeUtterance = nil
             failedBridgeUtteranceOriginID = nil
-            if receipt.stopped {
-                active.hasActiveTurn = false
-                active.awaitingAnswer = false
-                stopInkSpeech()
-                updateBridgeGoal(CallLocalization.text(ko: "중지됨", en: "Stopped", defaults: defaults))
-                return true
-            }
+            if receipt.stopped { return true }
             if let ackText = receipt.ackText?.trimmingCharacters(in: .whitespacesAndNewlines), !ackText.isEmpty {
                 let keys = turnDedupKeys(turnID: receipt.turnID, originID: receipt.originID)
                 if !keys.contains(where: { active.spokenSteerTurns.contains($0) }) {
@@ -656,7 +650,9 @@ extension CallRuntime {
                 en: "Could not send your request. Say it again or tap Retry.",
                 defaults: defaults
             )
-            surfaceBridgeErrorNotice(notice, speak: true)
+            surfaceBridgeErrorNotice(notice, speak: false)
+            announceBridgeResult(notice, active: active)
+            announceHeldResults(active)
             return false
         }
     }
@@ -687,6 +683,7 @@ extension CallRuntime {
             return true
         }
         guard let session = active.session else { return false }
+        defer { announceHeldResults(active) }
         for attempt in 0..<2 {
             do {
                 try await session.stopCurrentTurn(spoken: spoken)
@@ -707,7 +704,8 @@ extension CallRuntime {
             en: "Could not send the stop request. Please try again.",
             defaults: defaults
         )
-        surfaceBridgeErrorNotice(notice, speak: true)
+        surfaceBridgeErrorNotice(notice, speak: false)
+        announceBridgeResult(notice, active: active)
         return false
     }
 
@@ -806,7 +804,7 @@ extension CallRuntime {
                     announceBridgeResult(trimmed, active: active)
                 }
             }
-            if !unprompted { announceHeldResults(active) }
+            announceHeldResults(active)
         case .stopped(_, _, _, let reason, _):
             active.hasActiveTurn = false
             active.awaitingAnswer = false
@@ -818,6 +816,7 @@ extension CallRuntime {
             } else {
                 taskStatus.markStopped()
                 updateBridgeGoal(CallLocalization.text(ko: "중지됨", en: "Stopped", defaults: defaults))
+                announceHeldResults(active)
             }
         case .error(_, _, _, let message):
             active.hasActiveTurn = false
@@ -875,6 +874,7 @@ extension CallRuntime {
     }
 
     private func announceHeldResults(_ active: ActiveBridgeCallState) {
+        guard activeBridgeCall === active, !active.heardSpeechInCycle, !active.awaitingAnswer else { return }
         let held = active.heldResults
         active.heldResults.removeAll()
         held.forEach { announceBridgeResult($0, active: active) }
@@ -1027,13 +1027,14 @@ extension CallRuntime {
             }
             if !trimmed.isEmpty, shouldAcceptBridgeTranscript(trimmed, active: active) {
                 if let partial = active.partialStopInCycle, BridgeCallStopDetector.isStopUtterance(trimmed) {
-                    if trimmed.filter(\.isLetter) != partial.filter(\.isLetter) {
-                        let pending = active.pendingStopTask
-                        active.pendingStopTask = Task { @MainActor [weak self, weak active] in
-                            _ = await pending?.value
-                            guard let self, let active, self.activeBridgeCall === active else { return false }
-                            return await self.stopPCAgentCurrentTurn(spoken: trimmed)
-                        }
+                    let sameWords = trimmed.filter(\.isLetter) == partial.filter(\.isLetter)
+                    let pending = active.pendingStopTask
+                    active.pendingStopTask = Task { @MainActor [weak self, weak active] in
+                        let stopped = await pending?.value ?? false
+                        guard let self, let active, self.activeBridgeCall === active else { return false }
+                        guard sameWords else { return await self.stopPCAgentCurrentTurn(spoken: trimmed) }
+                        self.announceHeldResults(active)
+                        return stopped
                     }
                 } else {
                     if active.isSpeaking {

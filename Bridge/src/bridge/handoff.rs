@@ -145,7 +145,7 @@ struct Job {
     channel: Option<String>,
     message_id: Option<String>,
     task: String,
-    talk: Vec<String>,
+    talk: Option<Vec<String>>,
     sent_at: Instant,
     missing_since: Option<Instant>,
 }
@@ -216,11 +216,11 @@ struct Settled {
 }
 
 fn unsent(job: Job) -> Vec<String> {
-    let mut talk = job.talk;
-    if !talk.is_empty() {
-        talk.push(format!("전하지 못한 일: {}", job.task));
-    }
-    talk
+    let Some(mut lines) = job.talk else {
+        return Vec::new();
+    };
+    lines.push(format!("전하지 못한 일: {}", job.task));
+    lines
 }
 
 fn settle(
@@ -275,7 +275,7 @@ fn settle(
             }
             Progress::Running { .. } => {
                 job.missing_since = None;
-                job.talk.clear();
+                job.talk = None;
                 jobs.push(job);
             }
             Progress::Unreadable => jobs.push(job),
@@ -411,7 +411,7 @@ impl Desk {
             channel: self.channel.clone(),
             message_id: None,
             task,
-            talk,
+            talk: Some(talk),
             sent_at: Instant::now(),
             missing_since: None,
         };
@@ -539,7 +539,7 @@ mod tests {
             channel: None,
             message_id: None,
             task: task.to_owned(),
-            talk: vec!["사용자: 파란색으로".to_owned()],
+            talk: Some(vec!["사용자: 파란색으로".to_owned()]),
             sent_at: Instant::now(),
             missing_since: None,
         }
@@ -575,6 +575,20 @@ mod tests {
             still_working: Vec::new(),
         };
         assert_eq!(reports.fallback(), WORK_NOT_DONE);
+    }
+
+    #[test]
+    fn work_that_was_not_delivered_keeps_its_name_unless_the_agent_had_it() {
+        let mut second = job("둘째 일");
+        second.talk = Some(Vec::new());
+        assert_eq!(unsent(second), ["전하지 못한 일: 둘째 일"]);
+
+        let (mut jobs, mut told) = (vec![job("시작한 일")], HashSet::new());
+        let running = Progress::Running {
+            turn: "t1".to_owned(),
+        };
+        settle(&mut jobs, &mut told, vec![running], Instant::now());
+        assert!(unsent(jobs.remove(0)).is_empty());
     }
 
     #[test]
