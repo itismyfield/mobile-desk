@@ -29,11 +29,14 @@ struct ChatSearchBar: View {
                                 .accessibilityIdentifier("chatSearchCount")
                         }
                         Spacer(minLength: 0)
-                        Button("done") {
+                        Button {
                             close()
+                        } label: {
+                            Text("done")
+                                .font(.subheadline.weight(.medium))
+                                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                                .contentShape(Rectangle())
                         }
-                        .font(.subheadline.weight(.medium))
-                        .frame(minWidth: 44, minHeight: 44)
                         .accessibilityIdentifier("chatSearchDoneButton")
                     }
                 }
@@ -48,11 +51,14 @@ struct ChatSearchBar: View {
                             .lineLimit(1)
                             .accessibilityIdentifier("chatSearchCount")
                     }
-                    Button("done") {
+                    Button {
                         close()
+                    } label: {
+                        Text("done")
+                            .font(.subheadline.weight(.medium))
+                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
                     }
-                    .font(.subheadline.weight(.medium))
-                    .frame(minWidth: 44, minHeight: 44)
                     .accessibilityIdentifier("chatSearchDoneButton")
                 }
             }

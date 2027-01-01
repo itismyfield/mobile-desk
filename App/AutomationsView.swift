@@ -612,10 +612,11 @@ struct AutomationsView: View {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
-                    .frame(minWidth: 36, minHeight: 36)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .padding(.vertical, -4)
             .accessibilityLabel("autoDismissError")
             .accessibilityIdentifier("automationsDismissError")
         }

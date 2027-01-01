@@ -65,7 +65,7 @@ struct MementoView: View {
             .navigationTitle("mementoTitle")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("done") { dismiss() }.accessibilityIdentifier("mementoClose")
                 }
             }

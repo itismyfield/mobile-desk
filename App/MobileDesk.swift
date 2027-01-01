@@ -697,7 +697,8 @@ struct VoicePreview: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                         .accessibilityIdentifier("settingsBuildVersion")
                 }
-                .padding(22)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 22)
                 .frame(maxWidth: 600)
                 .frame(maxWidth: .infinity)
             }

@@ -833,15 +833,16 @@ struct DiagnosticIssueView: View {
             Button {
                 copyDiagnostics()
             } label: {
-                Label(
-                    copied
+                HStack(spacing: 6) {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .accessibilityHidden(true)
+                    Text(verbatim: copied
                         ? (isKorean ? "진단 기록을 복사했습니다" : "Diagnostics copied")
-                        : (isKorean ? "진단 기록 복사" : "Copy diagnostics"),
-                    systemImage: copied ? "checkmark" : "doc.on.doc"
-                )
+                        : (isKorean ? "진단 기록 복사" : "Copy diagnostics"))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 .font(.footnote.weight(.medium))
-                .lineLimit(nil)
-                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, -2)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
