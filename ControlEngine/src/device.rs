@@ -5,6 +5,7 @@ use crate::{
     proxy::ProxyTunnelInfo,
     route::CheckedStream,
     screen_text,
+    typing::{self, Stopped, Typist},
 };
 use idevice::{
     ReadWrite, RsdService,
@@ -45,8 +46,8 @@ const DVT: &str = "com.apple.instruments.dtservicehub";
 const GET_DISPLAY: &str = "com.apple.coredevice.feature.getdisplayinfo";
 const LAUNCH: &str = "com.apple.coredevice.feature.launchapplication";
 const FRONT_APP_LIMIT: Duration = Duration::from_millis(300);
-const FRONT_APP_OPEN_LIMIT: Duration = Duration::from_secs(1);
-const FRONT_APP_ATTEMPTS: u8 = 3;
+const SCREEN_OPEN_LIMIT: Duration = Duration::from_secs(1);
+const SCREEN_ATTEMPTS: u8 = 3;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -136,7 +137,7 @@ pub(crate) struct Session {
     touch: Option<PreparedTouch>,
     keyboard: Option<PreparedKeyboard>,
     screen_text: Option<screen_text::Session<Wire>>,
-    front_app_failures: u8,
+    screen_failures: u8,
     #[cfg(test)]
     test: Option<tests::TestDevice>,
 }
@@ -228,7 +229,7 @@ impl Session {
             touch: None,
             keyboard: None,
             screen_text: None,
-            front_app_failures: 0,
+            screen_failures: 0,
             #[cfg(test)]
             test: None,
         })
@@ -350,12 +351,28 @@ impl Session {
     }
 
     async fn front_app(&mut self) -> Option<i64> {
-        if self.front_app_failures >= FRONT_APP_ATTEMPTS {
+        self.ask_screen(FRONT_APP_LIMIT, async |session| session.front_app().await)
+            .await
+    }
+
+    async fn read_screen(&mut self) -> Option<screen_text::Screen> {
+        self.ask_screen(screen_text::READ_TIMEOUT, async |session| {
+            session.read().await
+        })
+        .await
+    }
+
+    async fn ask_screen<T>(
+        &mut self,
+        limit: Duration,
+        ask: impl AsyncFnOnce(&mut screen_text::Session<Wire>) -> Result<T>,
+    ) -> Option<T> {
+        if self.screen_failures >= SCREEN_ATTEMPTS {
             return None;
         }
         let limit = match self.screen_text {
-            Some(_) => FRONT_APP_LIMIT,
-            None => FRONT_APP_OPEN_LIMIT,
+            Some(_) => limit,
+            None => limit.max(SCREEN_OPEN_LIMIT),
         };
         let answer = timeout(limit, async {
             let mut session = match self.screen_text.take() {
@@ -365,18 +382,18 @@ impl Session {
                     screen_text::Session::open(wire).await?
                 }
             };
-            let pid = session.front_app().await?;
+            let answer = ask(&mut session).await?;
             self.screen_text = Some(session);
-            Result::Ok(pid)
+            Result::Ok(answer)
         })
         .await;
         match answer {
-            Ok(Ok(pid)) => {
-                self.front_app_failures = 0;
-                Some(pid)
+            Ok(Ok(answer)) => {
+                self.screen_failures = 0;
+                Some(answer)
             }
             _ => {
-                self.front_app_failures += 1;
+                self.screen_failures += 1;
                 None
             }
         }
@@ -597,6 +614,38 @@ impl Session {
         delivery: &mut Delivery,
         error_detail: &mut Option<String>,
     ) -> Result<()> {
+        let Step::TypeText { text, .. } = &run.step else {
+            return self.send(run, stop, limit, delivery, error_detail).await;
+        };
+        let deadline = self.deadline.min(limit);
+        let mut typist = StepTypist {
+            session: self,
+            run,
+            stop,
+            deadline,
+            delivery,
+            error_detail,
+        };
+        let stopped = typing::type_text(&mut typist, text).await;
+        match stopped {
+            Ok(()) => Ok(()),
+            Err(Stopped::BeforeSending(error) | Stopped::AfterSending(error)) => Err(error),
+            Err(Stopped::FocusLost) => Err(TextUnconfirmed),
+            Err(Stopped::Unconfirmed(_)) => {
+                *delivery = Delivery::Failed;
+                Err(TextUnconfirmed)
+            }
+        }
+    }
+
+    async fn send(
+        &mut self,
+        run: &Run,
+        stop: &Cancel,
+        limit: Deadline,
+        delivery: &mut Delivery,
+        error_detail: &mut Option<String>,
+    ) -> Result<()> {
         let deadline = if run.step.launch().is_some() {
             self.deadline.min(limit).cap(10_000)
         } else {
@@ -635,6 +684,99 @@ impl Session {
         }
         outcome
     }
+}
+
+struct StepTypist<'a> {
+    session: &'a mut Session,
+    run: &'a Run,
+    stop: &'a Cancel,
+    deadline: Deadline,
+    delivery: &'a mut Delivery,
+    error_detail: &'a mut Option<String>,
+}
+
+impl Typist for StepTypist<'_> {
+    type Element = screen_text::Element;
+    type Screen = screen_text::Screen;
+    type Error = crate::Status;
+
+    async fn read_screen(&mut self) -> Result<screen_text::Screen> {
+        self.deadline
+            .run(self.stop, async {
+                self.session.read_screen().await.ok_or(TextUnconfirmed)
+            })
+            .await
+    }
+
+    async fn connect_keyboard(&mut self) -> Result<bool> {
+        #[cfg(test)]
+        if let Some(test) = &self.session.test
+            && test.fake_channel().is_some()
+        {
+            return Ok(false);
+        }
+        if self.session.keyboard.is_some() {
+            return Ok(false);
+        }
+        let keyboard = self
+            .deadline
+            .run(self.stop, self.session.take_keyboard())
+            .await?;
+        self.session.keyboard = Some(keyboard);
+        Ok(true)
+    }
+
+    async fn tap(&mut self, screen: &screen_text::Screen, (x, y): (f64, f64)) -> Result<()> {
+        let display = self.deadline.run(self.stop, self.session.display()).await?;
+        if !fills_panel(screen, display.panel)? {
+            return Err(TextUnconfirmed);
+        }
+        let tap = Run {
+            step: Step::Tap {
+                id: Uuid::new_v4().to_string(),
+                x: x / screen.width,
+                y: y / screen.height,
+            },
+            resolved_bundle_id: None,
+            panel: self.run.panel,
+        };
+        self.session
+            .send(
+                &tap,
+                self.stop,
+                self.deadline,
+                &mut Delivery::NotSent,
+                self.error_detail,
+            )
+            .await
+    }
+
+    async fn paste(&mut self) -> Result<()> {
+        self.session
+            .send(
+                self.run,
+                self.stop,
+                self.deadline,
+                self.delivery,
+                self.error_detail,
+            )
+            .await
+    }
+
+    async fn wait_ms(&mut self, ms: u64) -> Result<()> {
+        self.deadline
+            .run(self.stop, async {
+                sleep(Duration::from_millis(ms)).await;
+                Ok(())
+            })
+            .await
+    }
+}
+
+fn fills_panel(screen: &screen_text::Screen, panel: Panel) -> Result<bool> {
+    let (width, height) = panel.displayed_size()?;
+    let panel_shape = f64::from(width) / f64::from(height);
+    Ok((screen.width / screen.height / panel_shape - 1.).abs() < 0.01)
 }
 
 fn check_panel_sides(device: Panel, app: Panel) -> Result<()> {
