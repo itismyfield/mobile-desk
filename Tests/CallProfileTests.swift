@@ -8,9 +8,10 @@ final class CallProfileTests: XCTestCase {
         app.launch()
         let labels = NSPredicate(format: "label IN %@", ["Skills", "스킬"])
         let tab = app.descendants(matching: .any).matching(labels).firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        XCTAssertTrue(tab.exists || tab.waitForExistence(timeout: 8))
         tab.tap()
-        XCTAssertTrue(app.buttons["profilePrompt"].waitForExistence(timeout: 5))
+        let prompt = app.buttons["profilePrompt"]
+        XCTAssertTrue(prompt.exists || prompt.waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -34,7 +35,7 @@ final class CallProfileTests: XCTestCase {
         func openPrompt() {
             openSkills(app)
             app.buttons["profilePrompt"].tap()
-            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            XCTAssertTrue(field.exists || field.waitForExistence(timeout: 5))
         }
         defer { app.terminate() }
         openPrompt()
@@ -49,8 +50,12 @@ final class CallProfileTests: XCTestCase {
         guard field.value as? String == prompt else { return XCTFail("Missing saved prompt") }
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: prompt.count + 4))
-        let cleared = field.value as? String ?? ""
-        guard cleared.isEmpty || cleared == original else { return XCTFail("Incomplete test prompt removal: \(cleared)") }
+        let cleared = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == '' OR value == %@", original ?? ""), object: field
+        )
+        guard XCTWaiter.wait(for: [cleared], timeout: 5) == .completed else {
+            return XCTFail("Incomplete test prompt removal: \(field.value as? String ?? "")")
+        }
         save(app)
         openPrompt()
         XCTAssertTrue(field.value as? String == original)
@@ -79,9 +84,9 @@ final class CallProfileTests: XCTestCase {
 
         func openFixture() -> Bool {
             openSkills(app)
-            guard row.waitForExistence(timeout: 5) else { return false }
+            guard row.exists || row.waitForExistence(timeout: 5) else { return false }
             row.tap()
-            return name.waitForExistence(timeout: 5) && name.value as? String == title
+            return (name.exists || name.waitForExistence(timeout: 5)) && name.value as? String == title
         }
 
         func removeFixture() {

@@ -201,10 +201,10 @@ struct CallView: View {
             #if os(iOS)
             #if DEBUG
             if CallAISelectorDemoMode.fromProcessArguments() == nil && CallTaskStatusController.demoState() == nil {
-                await runtime.requestNotificationPermissionIfNeeded()
+                Task { await runtime.requestNotificationPermissionIfNeeded() }
             }
             #else
-            await runtime.requestNotificationPermissionIfNeeded()
+            Task { await runtime.requestNotificationPermissionIfNeeded() }
             #endif
             #endif
             Task { await runtime.refreshPCBridgeStatusIfNeeded() }
@@ -220,15 +220,16 @@ struct CallView: View {
     }
 
     private var hidesAccountError: Bool {
-        !requiresChatGPTAccount && (errorCode == .authSignInFailed || errorMessage == "callAccountFailed")
+        !requiresChatGPTAccount && (errorCode == .authSignInFailed || errorCode == .authReadFailed
+            || errorMessage == "callAccountFailed")
     }
 
     private func restoreAccount() async {
         do { try await runtime.restoreAccount() }
         catch {
             guard requiresChatGPTAccount else { return }
-            errorMessage = "callAccountFailed"
-            errorCode = .authSignInFailed
+            errorMessage = "callAccountReadFailed"
+            errorCode = .authReadFailed
         }
     }
 
@@ -755,6 +756,7 @@ struct CallView: View {
         case CallRuntime.Failure.microphoneDenied: errorMessage = "microphoneBlocked"
         case CallRuntime.Failure.pcBridgeUnreachable: errorMessage = "callPCBridgeUnreachable"
         case CallRuntime.Failure.pcAgentNotSelected, CallRuntime.Failure.unsupportedBackend: errorMessage = "callPCAgentNotSelected"
+        case SkydiveAuthError.storage: errorMessage = "callAccountReadFailed"
         case is SkydiveAuthError, SkydiveAccountError.unauthorized: errorMessage = "callSignInRequired"
         case is CancellationError: break
         default: errorMessage = "callFailed"

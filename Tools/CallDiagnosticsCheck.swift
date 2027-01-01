@@ -48,6 +48,11 @@ enum CallDiagnosticsCheck {
         try check(DiagnosticErrorCode.forCallError(SkydiveAuthError.unauthorized) == .authRequired, "unauthorized -> MD-AUTH-01")
         try check(DiagnosticErrorCode.forCallError(SkydiveAuthError.accountChanged) == .authRequired, "accountChanged -> MD-AUTH-01")
         try check(DiagnosticErrorCode.forCallError(SkydiveAccountError.unauthorized) == .authRequired, "account unauthorized -> MD-AUTH-01")
+        try check(DiagnosticErrorCode.forCallError(SkydiveAuthError.storage) == .authReadFailed, "storage -> MD-AUTH-03")
+        for (language, network) in [("ko", "네트워크"), ("en", "network")] {
+            let steps = DiagnosticErrorCode.authReadFailed.troubleshootingSteps(locale: Locale(identifier: language))
+            try check(!steps.contains { $0.lowercased().contains(network) }, "a failed read does not blame the network in \(language)")
+        }
         try check(DiagnosticErrorCode.forCallError(SkydiveOAuthError.stateMismatch) == .authSignInFailed, "OAuth error -> MD-AUTH-02")
         try check(DiagnosticErrorCode.forCallError(CallRuntime.Failure.microphoneDenied) == .microphoneDenied, "mic denied -> MD-MIC-01")
         try check(DiagnosticErrorCode.forCallError(CallRuntime.Failure.unavailable) == .callUnavailable, "unavailable -> MD-NET-02")

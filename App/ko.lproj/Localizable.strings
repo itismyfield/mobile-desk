@@ -71,6 +71,7 @@
 "callSignIn" = "로그인";
 "callSignOut" = "로그아웃";
 "callAccountFailed" = "ChatGPT 로그인 상태를 바꾸지 못했습니다. 다시 시도하세요.";
+"callAccountReadFailed" = "저장된 ChatGPT 로그인 정보를 읽지 못했습니다.";
 "callMacPauseFailed" = "Mac 조작을 중지했는지 확인하지 못했습니다. 설정에서 VPN을 끄세요.";
 "callVPNHelp" = "화면 공유 통화에서 기기를 조작하려면 기기 등록과 Mobile Desk VPN이 필요합니다. 켜면 쓰던 다른 VPN이 꺼지고, 통화가 끝나도 다시 켜지지 않습니다.";
 "callA2DP" = "차량 미디어 (A2DP)";
