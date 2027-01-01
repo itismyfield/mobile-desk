@@ -448,6 +448,9 @@ private func makeRuntime(
 @MainActor
 enum CallAISelectorCheck {
     static func main() async throws {
+        #if MOBILE_DESK_DEVICE_CHECK
+        try await verifyDeviceCheckIgnoresDictation()
+        #else
         try verifyAvailableBackendsAndMicrocopy()
         try verifyP2EffortAndUnknownBackendPreservation()
         try verifyPersistenceRoundTrip()
@@ -470,6 +473,7 @@ enum CallAISelectorCheck {
         try await verifyP1MemoryLoadingProfileErrorAnd400NotUnreachable()
         try await verifyP1ControlCenterStartsPCAgentWhenAccountRestoreFails()
         try await verifyAuditCoordinatorInterruptLockAndControlParity()
+        #endif
         print("CallAISelectorCheck passed \(checks.withLock { $0 }) checks")
     }
 
@@ -796,6 +800,44 @@ enum CallAISelectorCheck {
         let deleted = await server.recordedPaths().contains { $0.0 == "DELETE" && $0.1 == "/api/mobile/v1/calls/call1234" }
         try expect(deleted, "stop() calls DELETE /api/mobile/v1/calls/{id}")
     }
+
+    #if MOBILE_DESK_DEVICE_CHECK
+    private static func verifyDeviceCheckIgnoresDictation() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = MockBridgeServer()
+        let (client, tempDir) = try await makePairedClient(server: server)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dictation = MockDictationBackend()
+        CallAISelectionStore.save(CallAISelection(backend: .pcAgent, pcAgentID: "alpha"), to: defaults)
+        let (runtime, _) = try await makeRuntime(
+            defaults: defaults,
+            signedIn: false,
+            bridgeStatus: .reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha Assistant")]),
+            bridgeProbe: CallRuntime.makeBridgeProbe(client: client),
+            bridgeCallSessionFactory: {
+                BridgeCallSession(client: client, reconnectDelay: .milliseconds(20), openStream: { req in
+                    try await server.openSSE(req)
+                })
+            },
+            dictationBackend: dictation
+        )
+
+        try await runtime.startCall()
+        dictation.emit(.partial("멈춰"))
+        dictation.emit(.final("29 말고 39로 바꿔줘"))
+        try await wait { dictation.startCount == 2 }
+        try await Task.sleep(for: .milliseconds(100))
+        let heard = await server.recordedPaths().filter { $0.0 == "POST" && ($0.1.hasSuffix("/turns") || $0.1.hasSuffix("/stop")) }
+        try expect(heard.isEmpty, "a device check sends nothing that dictation heard")
+
+        let sent = await runtime.sendPCAgentUtterance("47 곱하기 39")
+        let turns = await server.recordedPaths().filter { $0.0 == "POST" && $0.1.hasSuffix("/turns") }
+        try expect(sent && turns.count == 1, "a device check still sends typed text")
+        await runtime.stop()
+    }
+    #endif
 
     private static func verifyInterimProgressIsSpokenOnce(korean: Bool) async throws {
         let (defaults, suite) = try makeDefaults()

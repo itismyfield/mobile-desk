@@ -7,8 +7,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from subprocess import DEVNULL, PIPE, STDOUT, CalledProcessError, run
 
+import device_checks
+
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = {}
+DEVICE_CHECK_BUILDS = (((), ""), (("-D", "MOBILE_DESK_DEVICE_CHECK"), "-device"))
 BRIDGE_SOURCES = tuple(sorted(str(path.relative_to(ROOT)) for path in (ROOT / "App/Bridge").glob("*.swift")))
 CARD_SOURCES = ("App/AgentCardSurface.swift", "App/CardInbox.swift", "App/CrateDeviceIdentity.swift")
 CHAT_MODEL_SOURCES = tuple(f"App/Chat/{name}.swift" for name in (
@@ -410,10 +413,12 @@ def call_runtime_check():
           "-D", "CELLULAR_ANYWHERE_CHECK",
           *runtime_sources, "Tools/MockNetworkMonitor.swift", "Tools/CellularAnywhereCheck.swift", "-o", "build/cellular-anywhere-check")
     check("build/cellular-anywhere-check")
-    check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-          "-D", "CALL_AI_SELECTOR_CHECK",
-          *runtime_sources, "Tools/CallAISelectorCheck.swift", "-o", "build/call-ai-selector-check")
-    check("build/call-ai-selector-check")
+    for flags, suffix in DEVICE_CHECK_BUILDS:
+        binary = "build/call-ai-selector-check" + suffix
+        check("swiftc", *flags, "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+              "-D", "CALL_AI_SELECTOR_CHECK",
+              *runtime_sources, "Tools/CallAISelectorCheck.swift", "-o", binary)
+        check(binary)
 
 
 def control_enrollment_check():
@@ -477,11 +482,13 @@ def portable_swift_checks():
           *(f"ThirdParty/BotAvatarsKit/Sources/BotAvatarsKit/{name}.swift" for name in ("BotAvatarEngine", "BotAvatarTypes")),
           "Tools/BotAvatarMotionCheck.swift", "-o", "build/bot-avatar-motion-check")
     check("build/bot-avatar-motion-check")
-    check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
-          "-D", "SPEECH_VOICE_CHECK",
-          "App/SpeechLocale.swift", "App/SpeechVoice.swift", "App/CallVoiceSpeaker.swift", "Tools/SpeechVoiceCheck.swift",
-          "-o", "build/speech-voice-check")
-    check("build/speech-voice-check")
+    for flags, suffix in DEVICE_CHECK_BUILDS:
+        binary = "build/speech-voice-check" + suffix
+        check("swiftc", *flags, "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+              "-D", "SPEECH_VOICE_CHECK",
+              "App/SpeechLocale.swift", "App/SpeechVoice.swift", "App/CallVoiceSpeaker.swift", "Tools/SpeechVoiceCheck.swift",
+              "-o", binary)
+        check(binary)
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/DictationEvent.swift", "App/DictationBackend.swift", "Tools/DictationBackendCheck.swift",
           "-o", "build/dictation-backend-check")
@@ -666,9 +673,11 @@ def main():
     args = parser.parse_args()
     os.chdir(Path(__file__).resolve().parents[1])
     Path("build").mkdir(exist_ok=True)
+    device_checks.check()
     if args.quick:
         swift_check()
         return run_plan()
+    tool(sys.executable, "-B", "Tools/test_device_checks.py", output=None)
     tool(sys.executable, "-B", "Tools/test_device_packaging.py", output=None)
     tool(sys.executable, "-B", "Tools/check_release_contents.py", output=None)
     swift_check()

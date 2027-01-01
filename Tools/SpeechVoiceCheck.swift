@@ -189,6 +189,11 @@ enum SpeechVoiceCheck {
                 guard let speech = SpeechVoice(text: "테스트", language: voice.language, catalog: installed,
                                                preferredID: voice.identifier, speed: speed),
                       let utterance = speech.utterance() else { preconditionFailure("Missing utterance") }
+                #if MOBILE_DESK_DEVICE_CHECK
+                precondition(utterance.volume == 0)
+                #else
+                precondition(utterance.volume == 1)
+                #endif
                 precondition(rates.contains(utterance.rate))
                 precondition((0.5...2.0).contains(utterance.pitchMultiplier))
                 precondition(utterance.rate == AVSpeechUtteranceDefaultSpeechRate * speech.tuning.rateMultiplier)
