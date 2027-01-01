@@ -381,7 +381,7 @@ def call_runtime_check():
         binary = "build/call-runtime-check" + suffix
         check("swiftc", *flags, "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
               "-D", "CALL_RUNTIME_CHECK", *runtime_sources,
-              "Tools/CallRuntimeCheck.swift", "-o", binary)
+              "Tools/MockNetworkMonitor.swift", "Tools/CallRuntimeCheck.swift", "-o", binary)
         check(binary)
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/CallIdleMonitor.swift", "Tools/CallIdleMonitorCheck.swift",
@@ -407,7 +407,7 @@ def call_runtime_check():
     check("build/call-diagnostics-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CELLULAR_ANYWHERE_CHECK",
-          *runtime_sources, "Tools/CellularAnywhereCheck.swift", "-o", "build/cellular-anywhere-check")
+          *runtime_sources, "Tools/MockNetworkMonitor.swift", "Tools/CellularAnywhereCheck.swift", "-o", "build/cellular-anywhere-check")
     check("build/cellular-anywhere-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "-D", "CALL_AI_SELECTOR_CHECK",

@@ -55,6 +55,7 @@ private struct Peer: SkydivePeerConnection {
     }
     func setMicrophoneIsolated(_ isolated: Bool) async { await devices.isolate(isolated) }
     func microphoneLevel() async -> Double? { await devices.microphoneLevel }
+    func receivedPacketCount() async -> Int? { await devices.receivedPacketCount() }
     func close() async { await devices.closed() }
 }
 
@@ -241,6 +242,12 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
     var replies: [Data] = []
     var failDataChannelSend = false
     var microphoneLevel: Double?
+    var packetsFlow = true
+    private var receivedPackets = 0
+    func receivedPacketCount() -> Int {
+        if packetsFlow { receivedPackets += 1 }
+        return receivedPackets
+    }
     var isolation: [Bool] = []
     func isolate(_ isolated: Bool) { isolation.append(isolated) }
     var actions: [ControlStep] = []
@@ -285,6 +292,9 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
         isMicrophoneActive: (@MainActor () -> Bool)? = nil,
         screenShareReconnectDelays: [Duration] = [.seconds(1), .seconds(3)],
         callReconnectWindow: Duration? = nil,
+        callSilenceLimit: Duration = CallReconnectController.defaultSilenceLimit,
+        callWatchWindow: Duration = CallReconnectController.defaultWatchWindow,
+        networkMonitor: MockNetworkMonitor? = nil,
         bridgeSession: @escaping @Sendable () -> any BridgeCallSessionProtocol = { BridgeCallSession() },
         onSpeak: (@MainActor (String) -> Void)? = nil,
         taskEventStream: (@Sendable (UInt64?) async -> AsyncStream<BridgeTaskFinishedEvent>)? = nil,
@@ -339,8 +349,11 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
             idleSleep: idleSleep,
             idleNow: idleNow,
             isMicrophoneActive: isMicrophoneActive,
+            networkMonitor: networkMonitor,
             screenShareReconnectDelays: screenShareReconnectDelays,
             callReconnectWindow: callReconnectWindow,
+            callSilenceLimit: callSilenceLimit,
+            callWatchWindow: callWatchWindow,
             bridgeCallSessionFactory: bridgeSession,
             bridgeAudioActivator: self,
             onBridgeSpeak: onSpeak,
@@ -508,6 +521,9 @@ private enum CallRuntimeCheck {
         try await control()
         try await catalog()
         try await screenControl()
+        try await networkChangeWhileWaiting()
+        try await networkChangeDuringCall()
+        try await networkChangeKeepsCallState()
         try await upgrade()
         try await commands()
         try await nonBlockingMemento()
@@ -1383,6 +1399,178 @@ private enum CallRuntimeCheck {
         await pcStreamRuntime.stop()
         try check(!pcStreamRuntime.isReconnecting && !pcStreamRuntime.isAutoReconnectActive,
                   "stopping pc agent call clears stream reconnecting state")
+    }
+
+    private static func callOnNetwork(
+        delays: [Duration] = [.seconds(5), .seconds(5)], capture: Capture? = nil
+    ) async throws -> (Devices, CallRuntime, MockNetworkMonitor) {
+        let devices = Devices()
+        let monitor = MockNetworkMonitor(initial: .wifi)
+        let runtime = devices.runtime(
+            screenShareReconnectDelays: delays, callSilenceLimit: .milliseconds(300),
+            callWatchWindow: .seconds(1), networkMonitor: monitor
+        )
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.signIn()
+        if let capture {
+            await runtime.startScreenShare(capture: capture.start)
+            capture.ready(ScreenVideoLayout(screenWidth: 400, screenHeight: 800)!)
+        } else {
+            try await runtime.startCall()
+        }
+        try await eventually("call on observed network") { isLive(runtime) && monitor.isObserved }
+        return (devices, runtime, monitor)
+    }
+
+    private static func isLive(_ runtime: CallRuntime) -> Bool {
+        if case .live = runtime.state { return !runtime.connecting }
+        return false
+    }
+
+    private static func networkChangeWhileWaiting() async throws {
+        let (devices, runtime, monitor) = try await callOnNetwork()
+        await devices.peers[0].disconnect()
+        try check(runtime.isReconnecting, "waiting for the next retry")
+        let returned = ContinuousClock.now
+        monitor.set(.offline)
+        monitor.set(.wifi)
+        try await eventually("returned network retries at once") { isLive(runtime) && devices.peers.count == 2 }
+        try check(ContinuousClock.now - returned < .seconds(1), "returned network skips the remaining wait")
+        await runtime.stop()
+
+        let (lateDevices, late, lateMonitor) = try await callOnNetwork()
+        lateDevices.postErrors = [URLError(.notConnectedToInternet)]
+        lateDevices.onPost = {
+            lateMonitor.set(.cellularOnly)
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        await lateDevices.peers[0].disconnect()
+        lateMonitor.set(.wifi)
+        try await eventually("change during a failing attempt retries at once") {
+            isLive(late) && lateDevices.peers.count == 3
+        }
+        await late.stop()
+
+        let (falseDevices, falseOffline, falseMonitor) = try await callOnNetwork(
+            delays: [.milliseconds(200), .milliseconds(200)]
+        )
+        falseDevices.postErrors = [URLError(.notConnectedToInternet)]
+        await falseDevices.peers[0].disconnect()
+        falseMonitor.set(.offline)
+        try await eventually("scheduled retries run while iOS reports no network") {
+            isLive(falseOffline) && falseDevices.peers.count == 3
+        }
+        await falseOffline.stop()
+
+        let (stoppedDevices, stopped, stoppedMonitor) = try await callOnNetwork()
+        await stoppedDevices.peers[0].disconnect()
+        await stopped.stop()
+        stoppedMonitor.set(.cellularOnly)
+        let (lockedDevices, locked, lockedMonitor) = try await callOnNetwork()
+        await lockedDevices.peers[0].disconnect()
+        await locked.screenLocked()
+        lockedMonitor.set(.cellularOnly)
+        try await Task.sleep(for: .milliseconds(200))
+        try check(stopped.state == .ended(.ownerStop) && stoppedDevices.peers.count == 1 &&
+                  locked.state == .ended(.ownerStop) && lockedDevices.peers.count == 1,
+                  "network change after stop or lock does not restart the call")
+    }
+
+    private static func networkChangeDuringCall() async throws {
+        for next in [NetworkPathKind.cellularOnly, .wifi] {
+            let (devices, runtime, monitor) = try await callOnNetwork()
+            devices.packetsFlow = false
+            monitor.set(next)
+            try await eventually("replaced network reconnects without a WebRTC loss") {
+                isLive(runtime) && devices.peers.count == 2
+            }
+            await runtime.stop()
+        }
+
+        let (fadingDevices, fading, fadingMonitor) = try await callOnNetwork()
+        fadingMonitor.set(.cellularOnly)
+        try await Task.sleep(for: .milliseconds(500))
+        try check(fadingDevices.peers.count == 1, "old network still carries the call")
+        fadingDevices.packetsFlow = false
+        try await eventually("old network dying after the report reconnects") {
+            isLive(fading) && fadingDevices.peers.count == 2
+        }
+        await fading.stop()
+
+        let (healthyDevices, healthy, healthyMonitor) = try await callOnNetwork()
+        let healthyID = healthy.connectionID
+        for next in [NetworkPathKind.wifi, .other, .wifi, .cellularOnly] {
+            healthyMonitor.set(next)
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        try await Task.sleep(for: .milliseconds(1300))
+        try check(isLive(healthy) && healthy.connectionID == healthyID && healthyDevices.peers.count == 1,
+                  "network updates leave a working call alone")
+        healthyDevices.packetsFlow = false
+        healthyMonitor.set(.offline)
+        try await Task.sleep(for: .milliseconds(800))
+        try check(isLive(healthy) && healthy.connectionID == healthyID, "no network report does not end the call")
+        healthyMonitor.set(.cellularOnly)
+        healthyMonitor.set(.offline)
+        try await Task.sleep(for: .milliseconds(800))
+        try check(isLive(healthy) && healthy.connectionID == healthyID, "losing the network stops the silence check")
+        healthyDevices.packetsFlow = true
+        healthyMonitor.set(.wifi)
+        try await Task.sleep(for: .milliseconds(1300))
+        try check(isLive(healthy) && healthy.connectionID == healthyID && healthyDevices.peers.count == 1,
+                  "call that survives a short outage keeps its connection")
+        await healthy.stop()
+
+        let (burstDevices, burst, burstMonitor) = try await callOnNetwork()
+        burstDevices.packetsFlow = false
+        for next in [NetworkPathKind.cellularOnly, .wifi, .other, .wifi, .cellularOnly] { burstMonitor.set(next) }
+        try await eventually("burst of updates reconnects") { isLive(burst) && burstDevices.peers.count == 2 }
+        try await Task.sleep(for: .milliseconds(800))
+        try check(isLive(burst) && burstDevices.peers.count == 2, "burst of updates causes one attempt")
+        await burst.stop()
+
+        let (staleDevices, stale, staleMonitor) = try await callOnNetwork()
+        staleDevices.packetsFlow = false
+        staleDevices.onPost = {
+            staleMonitor.set(.cellularOnly)
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        await staleDevices.peers[0].disconnect()
+        staleMonitor.set(.wifi)
+        try await eventually("connection made on a replaced network is checked") {
+            isLive(stale) && staleDevices.peers.count == 3
+        }
+        await stale.stop()
+    }
+
+    private static func networkChangeKeepsCallState() async throws {
+        let capture = Capture()
+        let (devices, runtime, monitor) = try await callOnNetwork(capture: capture)
+        try await eventually("shared call can control") { runtime.canControl && runtime.isScreenSharing }
+        await devices.peers[0].receive(Data(#"{"type":"memory.update","update":{"update_id":"m-n1","base_revision":0}}"#.utf8))
+        let command = Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"cmd-net-1","command":{"type":"computer.press","name":"home"}}]}"#.utf8)
+        await devices.peers[0].receive(command)
+        try await eventually("command before the network change") { devices.actions.count == 1 }
+        devices.packetsFlow = false
+        monitor.set(.cellularOnly)
+        try await eventually("shared call reconnects after the network change") {
+            isLive(runtime) && devices.peers.count == 2 && runtime.canControl
+        }
+        try check(runtime.isScreenSharing && capture.stops == 0, "network change keeps screen sharing on")
+        guard let post = devices.posts.last,
+              let session = (try JSONSerialization.jsonObject(with: post) as? [String: Any])?["session"] as? [String: Any],
+              let context = session["context"] as? String,
+              let snapshot = session["state_snapshot"] as? [String: Any] else {
+            throw Failure(scenario: "network change payload", line: #line)
+        }
+        try check(context.contains("continue the conversation naturally without greeting again.") &&
+                  snapshot["revision"] as? Int == 1, "network change keeps the conversation without a second greeting")
+        let replies = devices.replies.count
+        await devices.peers[1].receive(command)
+        try await eventually("repeated command is answered") { devices.replies.count > replies }
+        try check(devices.actions.count == 1, "network change does not run a command twice")
+        await runtime.stop()
     }
 
     private static func taskStatesAndAnnouncements() async throws {

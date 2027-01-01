@@ -354,6 +354,21 @@ actor WebRTCPeerAdapter: SkydivePeerConnection {
         }
     }
 
+    func receivedPacketCount() async -> Int? {
+        guard phase == .active, let peer else { return nil }
+        return await withCheckedContinuation { continuation in
+            peer.statistics { report in
+                continuation.resume(returning: report.statistics.values
+                    .filter { $0.type == "candidate-pair" }
+                    .flatMap { pair in
+                        ["packetsReceived", "responsesReceived", "requestsReceived"]
+                            .compactMap { (pair.values[$0] as? NSNumber)?.intValue }
+                    }
+                    .reduce(0, +))
+            }
+        }
+    }
+
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
     func iceCandidateCount() -> Int { offerIceCandidates }
 
@@ -409,6 +424,7 @@ actor WebRTCPeerAdapter: SkydivePeerConnection {
     func applyRemoteAnswer(_ sdp: String) async throws { throw WebRTCPeerError.frameworkUnavailable }
     func sendDataChannelMessage(_ data: Data) async throws { throw WebRTCPeerError.frameworkUnavailable }
     func microphoneLevel() async -> Double? { nil }
+    func receivedPacketCount() async -> Int? { nil }
     func close() async {}
     #endif
 }

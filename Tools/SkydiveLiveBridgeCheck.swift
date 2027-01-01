@@ -141,6 +141,7 @@ private struct Peer: SkydivePeerConnection {
 
     func setMicrophoneIsolated(_ isolated: Bool) async {}
     func microphoneLevel() async -> Double? { nil }
+    func receivedPacketCount() async -> Int? { nil }
 
     @MainActor func close() async {
         devices.trace.append("close-\(id)")

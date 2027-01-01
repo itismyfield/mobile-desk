@@ -139,12 +139,41 @@ extension CallRuntime {
     func ensureNetworkObservation() {
         guard networkPathTask == nil, let monitor = networkMonitor else { return }
         networkPathTask = Task { [weak self] in
+            var isBaseline = true
             for await path in monitor.updates() {
                 guard !Task.isCancelled, let self else { break }
                 self.cellularMachine?.updatePath(path)
                 self.syncCellularPhase()
+                if !isBaseline { self.callNetworkChanged(path) }
+                isBaseline = false
             }
         }
+    }
+
+    private func callNetworkChanged(_ path: NetworkPathKind) {
+        guard path.hasInternet else {
+            reconnect.stopWatching()
+            return
+        }
+        if case .live = state {
+            watchCallAfterNetworkChange()
+        } else {
+            reconnect.networkChanged()
+        }
+    }
+
+    private func watchCallAfterNetworkChange() {
+        guard case .live(let live) = state, live.request.route == .skydive,
+              let id = connectionID, let skydive = transport as? SkydiveTransport else { return }
+        reconnect.watchAfterNetworkChange(
+            connectionID: id,
+            received: { await skydive.receivedPacketCount(connectionID: id) },
+            onSilent: { [weak self] in
+                guard let self else { return }
+                await self.connectionFailed(connectionID: id)
+                self.reconnect.networkChanged()
+            }
+        )
     }
 
     func syncCellularPhase() {
@@ -655,8 +684,9 @@ extension CallRuntime {
             attempt: { [weak self] in
                 guard let self else { return false }
                 try await self.startCall(audioMode: audioMode, resume: true)
-                if case .live = self.state { return true }
-                return false
+                guard case .live = self.state else { return false }
+                if self.reconnect.networkChangePending { self.watchCallAfterNetworkChange() }
+                return true
             },
             onAttemptTimedOut: { [weak self] in
                 guard let self else { return }

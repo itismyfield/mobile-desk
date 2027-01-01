@@ -39,6 +39,11 @@ struct CallReconnectControllerCheck {
         try await terminalSignInStopsWithoutTimeout()
         try await transientRefreshContinuesRetrying()
         try await streamReconnectingAndAnnouncements()
+        try await networkChangeBeforeFirstWait()
+        try await networkChangeKeepsScheduledAttempts()
+        try await networkChangeKeepsDeadline()
+        try await networkChangeDuringLastAttempt()
+        try await silenceAfterNetworkChange()
         print("call-reconnect-controller-check passed")
     }
 
@@ -226,6 +231,100 @@ struct CallReconnectControllerCheck {
         )
         try await eventually("transient refresh failure retries and recovers") { !controller.isWaiting }
         try check(attempts == 2 && !controller.timedOut, "refreshFailed retried cleanly")
+    }
+
+    private static func networkChangeBeforeFirstWait() async throws {
+        let controller = CallReconnectController(delays: [.seconds(5)])
+        var attempts = 0
+        controller.networkChanged()
+        controller.scheduleIfNeeded(canContinue: { true }, attempt: { attempts += 1; return true }, onGiveUp: {})
+        try await Task.sleep(for: .milliseconds(100))
+        try check(attempts == 0 && controller.isWaiting, "change before the schedule does not skip its wait")
+        controller.cancel()
+        controller.scheduleIfNeeded(canContinue: { true }, attempt: { attempts += 1; return true }, onGiveUp: {})
+        for _ in 0..<5 { controller.networkChanged() }
+        try await eventually("change before the first wait starts an attempt") { !controller.isWaiting }
+        try check(attempts == 1, "several changes cause one attempt")
+    }
+
+    private static func networkChangeKeepsScheduledAttempts() async throws {
+        let delays = [Duration](repeating: .milliseconds(150), count: 6)
+        let controller = CallReconnectController(delays: delays)
+        let startedAt = ContinuousClock.now
+        var attempts = 0
+        var gaveUp = false
+        controller.scheduleIfNeeded(
+            canContinue: { true },
+            attempt: {
+                attempts += 1
+                throw URLError(.notConnectedToInternet)
+            },
+            onGiveUp: { gaveUp = true }
+        )
+        for extra in 1...3 {
+            controller.networkChanged()
+            try await eventually("extra attempt \(extra)", timeout: .milliseconds(100)) { attempts == extra }
+        }
+        try await eventually("gives up after every scheduled attempt") { gaveUp }
+        try check(attempts == 9 && ContinuousClock.now - startedAt >= .milliseconds(900),
+                  "extra attempts do not use up scheduled ones")
+    }
+
+    private static func networkChangeKeepsDeadline() async throws {
+        let controller = CallReconnectController(delays: [.seconds(5)], window: .milliseconds(300))
+        let startedAt = ContinuousClock.now
+        var attempts = 0
+        var gaveUp = false
+        controller.scheduleIfNeeded(
+            canContinue: { true },
+            attempt: {
+                attempts += 1
+                throw URLError(.notConnectedToInternet)
+            },
+            onGiveUp: { gaveUp = true }
+        )
+        while !gaveUp, ContinuousClock.now - startedAt < .seconds(2) {
+            controller.networkChanged()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try check(gaveUp && attempts > 1 && ContinuousClock.now - startedAt < .seconds(1),
+                  "network changes do not extend the reconnect window")
+    }
+
+    private static func networkChangeDuringLastAttempt() async throws {
+        let controller = CallReconnectController(delays: [.milliseconds(10)])
+        var attempts = 0
+        var gaveUp = false
+        controller.scheduleIfNeeded(
+            canContinue: { true },
+            attempt: {
+                attempts += 1
+                guard attempts == 1 else { return true }
+                controller.networkChanged()
+                throw URLError(.notConnectedToInternet)
+            },
+            onGiveUp: { gaveUp = true }
+        )
+        try await eventually("change during the last attempt gets one more") { !controller.isWaiting }
+        try check(attempts == 2 && !gaveUp, "last attempt is followed by the changed network")
+    }
+
+    private static func silenceAfterNetworkChange() async throws {
+        let controller = CallReconnectController(silenceLimit: .milliseconds(300), watchWindow: .seconds(1))
+        var silent = [Int]()
+        final class Packets { var count: Int? = 100 }
+        let packets = Packets()
+        controller.watchAfterNetworkChange(connectionID: 1, received: { packets.count }, onSilent: { silent.append(1) })
+        try await Task.sleep(for: .milliseconds(100))
+        packets.count = 40
+        try await eventually("a falling total counts as silence") { silent == [1] }
+        controller.watchAfterNetworkChange(connectionID: 1, received: { packets.count }, onSilent: { silent.append(2) })
+        controller.watchAfterNetworkChange(connectionID: 2, received: { packets.count }, onSilent: { silent.append(3) })
+        try await eventually("a new connection replaces the old check") { silent == [1, 3] }
+        packets.count = nil
+        controller.watchAfterNetworkChange(connectionID: 2, received: { packets.count }, onSilent: { silent.append(4) })
+        try await Task.sleep(for: .milliseconds(800))
+        try check(silent == [1, 3], "a closed connection is not silent")
     }
 
     private static func streamReconnectingAndAnnouncements() async throws {
