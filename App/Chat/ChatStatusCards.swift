@@ -102,7 +102,7 @@ struct ChatNoticeBanner: View {
     let key: LocalizedStringKey
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 2) {
             Text(key)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -113,13 +113,13 @@ struct ChatNoticeBanner: View {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text("chatDismissNotice"))
         }
-        .padding(.leading, 12)
-        .padding(.trailing, 4)
+        .padding(.horizontal, 12)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
         .accessibilityIdentifier("status")
     }

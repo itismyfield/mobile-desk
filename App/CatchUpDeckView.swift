@@ -637,7 +637,7 @@ struct CatchUpDeckOverlay: View {
                     .opacity(hintOpacity(direction: .right, active: activeDirection))
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 18)
             .frame(width: cardWidth, alignment: .leading)
             .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: activeDirection)
             .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: hintPulseActive)
@@ -706,7 +706,7 @@ struct CatchUpDeckOverlay: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 18)
             .frame(width: cardWidth, height: 44)
             .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: activeDirection)
             .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: hintPulseActive)

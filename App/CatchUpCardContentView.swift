@@ -81,7 +81,9 @@ struct CatchUpCardContentView: View {
                 if isTopCard {
                     Divider()
                     composer
-                        .padding(12)
+                        .padding(.vertical, 12)
+                        .padding(.leading, 18)
+                        .padding(.trailing, 10)
                         .onAppear(perform: restoreDraft)
                         .onChange(of: card.id) { restoreDraft() }
                         .onChange(of: card.failedDraftText) { restoreDraft() }
@@ -97,7 +99,9 @@ struct CatchUpCardContentView: View {
             if isTopCard && (!typeSize.isAccessibilitySize || recording) {
                 Divider()
                 composer
-                    .padding(12)
+                    .padding(.vertical, 12)
+                    .padding(.leading, 18)
+                    .padding(.trailing, 10)
                     .onAppear(perform: restoreDraft)
                     .onChange(of: card.id) { restoreDraft() }
                     .onChange(of: card.failedDraftText) { restoreDraft() }
