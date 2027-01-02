@@ -1381,17 +1381,23 @@ async fn run_wait_for_text<D: ControlDriver>(
     let mut poll_index: usize = 0;
     let mut polls: u32 = 0;
     let mut last_snapshot: Option<ScreenSnapshot> = None;
-    let mut last_error: Option<String> = None;
+    let mut last_read_ms: u64 = 0;
 
     loop {
         let remaining_before = limit_ms.saturating_sub(elapsed_ms);
-        let (read_res, poll_real_ms, timed_out) =
-            read_screen_with_timeout(driver, false, remaining_before.max(1)).await;
+        let (read_res, poll_real_ms, timed_out) = read_screen_with_timeout(
+            driver,
+            false,
+            remaining_before.max(last_read_ms.saturating_mul(2)),
+        )
+        .await;
         polls += 1;
 
+        let last_error;
         match read_res {
             Ok(snapshot) => {
                 elapsed_ms = elapsed_ms.saturating_add(poll_real_ms);
+                last_read_ms = poll_real_ms;
                 last_error = None;
                 let matched = snapshot.contains_text(text, exact);
                 if matched == expect_present {
@@ -1405,9 +1411,7 @@ async fn run_wait_for_text<D: ControlDriver>(
                 } else {
                     elapsed_ms = elapsed_ms.saturating_add(poll_real_ms);
                 }
-                if !timed_out || remaining_before > 0 || last_snapshot.is_none() {
-                    last_error = Some(err);
-                }
+                last_error = Some(err);
             }
         }
 
@@ -1585,19 +1589,25 @@ async fn run_wait_for_stable<D: ControlDriver>(
     let mut polls: u32 = 0;
     let mut consecutive: u32 = 0;
     let mut last_snapshot: Option<ScreenSnapshot> = None;
+    let mut last_read_ms: u64 = 0;
     let mut last_read_at_ms: u64 = 0;
-    let mut last_error: Option<String> = None;
 
     loop {
         let read_at_ms = elapsed_ms;
         let remaining_before = limit_ms.saturating_sub(elapsed_ms);
-        let (read_res, poll_real_ms, timed_out) =
-            read_screen_with_timeout(driver, false, remaining_before.max(1)).await;
+        let (read_res, poll_real_ms, timed_out) = read_screen_with_timeout(
+            driver,
+            false,
+            remaining_before.max(last_read_ms.saturating_mul(2)),
+        )
+        .await;
         polls += 1;
 
+        let last_error;
         match read_res {
             Ok(snapshot) => {
                 elapsed_ms = elapsed_ms.saturating_add(poll_real_ms);
+                last_read_ms = poll_real_ms;
                 last_error = None;
                 if consecutive > 0
                     && last_snapshot.as_ref().is_some_and(|last| {
@@ -1623,9 +1633,7 @@ async fn run_wait_for_stable<D: ControlDriver>(
                     elapsed_ms = elapsed_ms.saturating_add(poll_real_ms);
                 }
                 consecutive = 0;
-                if !timed_out || remaining_before > 0 || last_snapshot.is_none() {
-                    last_error = Some(err);
-                }
+                last_error = Some(err);
             }
         }
 
