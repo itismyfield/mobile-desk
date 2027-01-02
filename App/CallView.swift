@@ -478,6 +478,7 @@ struct CallView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "phone.down.fill").accessibilityHidden(true)
                                 Text("callStop")
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -535,6 +536,7 @@ struct CallView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "phone.fill").accessibilityHidden(true)
                                 Text(LocalizedStringKey(runtime.callAISelection.usesScreenControl ? "callScreenControlStart" : "callStart"))
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             .frame(maxWidth: .infinity)
                         }

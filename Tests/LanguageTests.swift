@@ -2,23 +2,6 @@ import XCTest
 
 final class LanguageTests: XCTestCase {
     @MainActor
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication, above cover: XCUIElement? = nil) {
-        func isVisible() -> Bool {
-            element.isHittable && (cover.map { element.frame.maxY < $0.frame.minY } ?? true)
-        }
-        for _ in 0..<5 {
-            if (element.exists || element.waitForExistence(timeout: 1)) && isVisible() { return }
-            let screen = app.frame
-            let offset = element.exists ? screen.midY - element.frame.midY : -screen.height
-            let limit = screen.height * 0.35
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            let end = start.withOffset(CGVector(dx: 0, dy: min(max(offset, -limit), limit)))
-            start.press(forDuration: 0, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.1)
-        }
-        XCTAssertTrue(isVisible())
-    }
-
-    @MainActor
     private func selectTab(_ labels: [String], in app: XCUIApplication) {
         let names = NSPredicate(format: "label IN %@", labels)
         let tab = app.descendants(matching: .any).matching(names).firstMatch
@@ -53,6 +36,37 @@ final class LanguageTests: XCTestCase {
         app.buttons["English"].tap()
         XCTAssertEqual(app.buttons["preview"].label, "Play sample")
         app.buttons["System"].tap()
+    }
+
+    @MainActor
+    func testSelectedLanguageStandsOut() throws {
+        for look in Look.all where look.language == "en" {
+            let app = XCUIApplication()
+            app.launchArguments = look.launchArguments
+            app.launch()
+            defer { app.terminate() }
+            XCTAssertTrue(openTab(["Settings"], in: app), look.name)
+
+            func fill(of button: XCUIElement) throws -> Double {
+                reveal(button, in: app)
+                let pixels = try pixels(of: button.screenshot())
+                return luminance(background(of: counts(of: pixels, in: pixels.all)))
+            }
+
+            let track = try fill(of: app.buttons["System"])
+            let english = app.buttons["English"]
+            let selected = try fill(of: english)
+            XCTAssertTrue(english.isSelected, look.name)
+            let screenshot = app.screenshot()
+            attach(screenshot, named: "language \(look.name)")
+            let screen = try pixels(of: screenshot)
+            let margin = Area(x: 0..<8, y: 0..<screen.height)
+            let behind = luminance(background(of: counts(of: screen, in: margin)))
+
+            XCTAssertGreaterThan(selected, track, look.name)
+            XCTAssertGreaterThan(ratio(selected, track), look.dark ? 3 : 1.1, look.name)
+            if look.dark { XCTAssertGreaterThan(ratio(selected, behind), 3, look.name) }
+        }
     }
 
     #if targetEnvironment(simulator)
