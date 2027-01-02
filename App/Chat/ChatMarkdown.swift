@@ -1,42 +1,23 @@
 import SwiftUI
 
 struct MarkdownMessageText: View {
-    private enum Block: Identifiable {
-        case heading(id: Int, level: Int, text: String)
-        case bullet(id: Int, text: String)
-        case numbered(id: Int, marker: String, text: String)
-        case code(id: Int, code: String)
-        case paragraph(id: Int, text: String)
-
-        var id: Int {
-            switch self {
-            case .heading(let id, _, _),
-                 .bullet(let id, _),
-                 .numbered(let id, _, _),
-                 .code(let id, _),
-                 .paragraph(let id, _):
-                return id
-            }
-        }
-    }
-
     let source: String
     var font = Font.body
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(Self.parseBlocks(source)) { block in
+            ForEach(MarkdownParser.parseBlocks(source)) { block in
                 switch block {
                 case .heading(_, let level, let text):
-                    inlineMarkdown(text)
-                        .font(level <= 1 ? .title3.weight(.semibold) : (level == 2 ? .headline : .subheadline.weight(.semibold)))
+                    inlineMarkdown(text, font: headingFont(level: level))
+                        .font(headingFont(level: level))
                         .padding(.top, 4)
                 case .bullet(_, let text):
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(verbatim: "•")
                             .font(font)
                             .foregroundStyle(.secondaryText)
-                        inlineMarkdown(text)
+                        inlineMarkdown(text, font: font)
                             .font(font)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -45,7 +26,7 @@ struct MarkdownMessageText: View {
                         Text(verbatim: marker)
                             .font(font.monospacedDigit())
                             .foregroundStyle(.secondaryText)
-                        inlineMarkdown(text)
+                        inlineMarkdown(text, font: font)
                             .font(font)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -58,8 +39,10 @@ struct MarkdownMessageText: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                case .table(_, let table):
+                    MarkdownTableView(table: table, font: font)
                 case .paragraph(_, let text):
-                    inlineMarkdown(text)
+                    inlineMarkdown(text, font: font)
                         .font(font)
                 }
             }
@@ -67,7 +50,11 @@ struct MarkdownMessageText: View {
         .lineSpacing(CardFont.leading)
     }
 
-    private func inlineMarkdown(_ text: String) -> Text {
+    private func headingFont(level: Int) -> Font {
+        level <= 1 ? .title3.weight(.semibold) : (level == 2 ? .headline : .subheadline.weight(.semibold))
+    }
+
+    static func inlineMarkdown(_ text: String, font: Font) -> Text {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace
         )
@@ -81,78 +68,220 @@ struct MarkdownMessageText: View {
         return Text(verbatim: text)
     }
 
-    private static func parseBlocks(_ raw: String) -> [Block] {
-        let lines = raw.components(separatedBy: .newlines)
-        var blocks: [Block] = []
-        var paragraphBuffer: [String] = []
-        var codeBuffer: [String] = []
-        var inCodeFence = false
-        var nextID = 0
+    private func inlineMarkdown(_ text: String, font: Font) -> Text {
+        Self.inlineMarkdown(text, font: font)
+    }
+}
 
-        func flushParagraph() {
-            guard !paragraphBuffer.isEmpty else { return }
-            let joined = paragraphBuffer.joined(separator: "\n")
-            blocks.append(.paragraph(id: nextID, text: joined))
-            nextID += 1
-            paragraphBuffer.removeAll()
+private struct MarkdownTableView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let table: MarkdownTable
+    let font: Font
+    @State private var containerWidth: CGFloat = 0
+
+    private var maxCellWidth: CGFloat {
+        let available = containerWidth > 0 ? containerWidth - 28 : 240
+        if dynamicTypeSize.isAccessibilitySize {
+            return max(available, 180)
         }
+        return min(max(available * 0.72, 160), 300)
+    }
 
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                if inCodeFence {
-                    blocks.append(.code(id: nextID, code: codeBuffer.joined(separator: "\n")))
-                    nextID += 1
-                    codeBuffer.removeAll()
-                    inCodeFence = false
-                } else {
-                    flushParagraph()
-                    inCodeFence = true
+    var body: some View {
+        if !table.headers.isEmpty {
+            ScrollView(.horizontal) {
+                MarkdownTableLayout(
+                    columnCount: table.headers.count,
+                    rowCount: 1 + table.rows.count,
+                    maxCellWidth: maxCellWidth,
+                    minTableWidth: containerWidth
+                ) {
+                    Color(uiColor: .quaternarySystemFill)
+                        .accessibilityHidden(true)
+                    ForEach(table.headers.indices, id: \.self) { column in
+                        cellView(
+                            table.headers[column],
+                            alignment: table.alignments.indices.contains(column) ? table.alignments[column] : .leading,
+                            cellFont: font.weight(.semibold),
+                            isHeader: true,
+                            headerTitle: nil
+                        )
+                    }
+                    ForEach(table.rows.indices, id: \.self) { row in
+                        Rectangle()
+                            .fill(row == 0 ? Color(uiColor: .separator) : Color(uiColor: .separator).opacity(0.6))
+                            .accessibilityHidden(true)
+                        ForEach(table.headers.indices, id: \.self) { column in
+                            let text = table.rows[row].indices.contains(column) ? table.rows[row][column] : ""
+                            cellView(
+                                text,
+                                alignment: table.alignments.indices.contains(column) ? table.alignments[column] : .leading,
+                                cellFont: font,
+                                isHeader: false,
+                                headerTitle: table.headers[column]
+                            )
+                        }
+                    }
                 }
-                continue
             }
-            if inCodeFence {
-                codeBuffer.append(line)
-                continue
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color(uiColor: .separator).opacity(0.45), lineWidth: 0.5)
+            )
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("markdownTable")
+        }
+    }
+
+    private func cellView(
+        _ text: String,
+        alignment: MarkdownTableAlignment,
+        cellFont: Font,
+        isHeader: Bool,
+        headerTitle: String?
+    ) -> some View {
+        let cellAlignment = swiftUIAlignment(alignment)
+        let textAlignment = swiftUITextAlignment(alignment)
+        let displayText = text.isEmpty ? " " : text
+        let label = accessibilityLabel(for: text, headerTitle: headerTitle)
+        return MarkdownMessageText.inlineMarkdown(displayText, font: cellFont)
+            .font(cellFont.monospacedDigit())
+            .foregroundStyle(.primary)
+            .multilineTextAlignment(textAlignment)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: cellAlignment)
+            .accessibilityLabel(Text(verbatim: label))
+            .accessibilityHidden(label.isEmpty)
+            .accessibilityAddTraits(isHeader ? .isHeader : [])
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+    }
+
+    private func accessibilityLabel(for text: String, headerTitle: String?) -> String {
+        let value = MarkdownParser.plainInlineText(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let headerTitle else { return value }
+        let header = MarkdownParser.plainInlineText(headerTitle).trimmingCharacters(in: .whitespacesAndNewlines)
+        if header.isEmpty { return value }
+        if value.isEmpty { return header }
+        return "\(header), \(value)"
+    }
+
+    private func swiftUIAlignment(_ alignment: MarkdownTableAlignment) -> Alignment {
+        switch alignment {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+
+    private func swiftUITextAlignment(_ alignment: MarkdownTableAlignment) -> TextAlignment {
+        switch alignment {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+}
+
+private struct MarkdownTableLayout: Layout {
+    let columnCount: Int
+    let rowCount: Int
+    let maxCellWidth: CGFloat
+    let minTableWidth: CGFloat
+
+    private let headerDividerHeight: CGFloat = 1
+    private let rowDividerHeight: CGFloat = 0.5
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let metrics = measure(subviews: subviews)
+        return CGSize(width: metrics.totalWidth, height: metrics.totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let metrics = measure(subviews: subviews)
+        guard columnCount > 0, rowCount > 0, !subviews.isEmpty else { return }
+
+        subviews[0].place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: metrics.totalWidth, height: metrics.rowHeights[0])
+        )
+
+        var y = bounds.minY
+        var index = 1
+        for row in 0..<rowCount {
+            if row > 0, index < subviews.count {
+                let dividerHeight = row == 1 ? headerDividerHeight : rowDividerHeight
+                subviews[index].place(
+                    at: CGPoint(x: bounds.minX, y: y),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: metrics.totalWidth, height: dividerHeight)
+                )
+                y += dividerHeight
+                index += 1
             }
-            if trimmed.isEmpty {
-                flushParagraph()
-                continue
+            var x = bounds.minX
+            for column in 0..<columnCount {
+                guard index < subviews.count else { break }
+                let width = metrics.columnWidths[column]
+                subviews[index].place(
+                    at: CGPoint(x: x, y: y),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: width, height: nil)
+                )
+                x += width
+                index += 1
             }
-            if trimmed.hasPrefix("### ") {
-                flushParagraph()
-                blocks.append(.heading(id: nextID, level: 3, text: String(trimmed.dropFirst(4))))
-                nextID += 1
-            } else if trimmed.hasPrefix("## ") {
-                flushParagraph()
-                blocks.append(.heading(id: nextID, level: 2, text: String(trimmed.dropFirst(3))))
-                nextID += 1
-            } else if trimmed.hasPrefix("# ") {
-                flushParagraph()
-                blocks.append(.heading(id: nextID, level: 1, text: String(trimmed.dropFirst(2))))
-                nextID += 1
-            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
-                flushParagraph()
-                blocks.append(.bullet(id: nextID, text: String(trimmed.dropFirst(2))))
-                nextID += 1
-            } else if let dotRange = trimmed.range(of: ". "),
-                      dotRange.lowerBound > trimmed.startIndex,
-                      trimmed[trimmed.startIndex..<dotRange.lowerBound].allSatisfy(\.isNumber) {
-                flushParagraph()
-                let marker = String(trimmed[trimmed.startIndex...dotRange.lowerBound])
-                let rest = String(trimmed[dotRange.upperBound...])
-                blocks.append(.numbered(id: nextID, marker: marker, text: rest))
-                nextID += 1
-            } else {
-                paragraphBuffer.append(line)
+            y += metrics.rowHeights[row]
+        }
+    }
+
+    private func measure(subviews: Subviews) -> (columnWidths: [CGFloat], rowHeights: [CGFloat], totalWidth: CGFloat, totalHeight: CGFloat) {
+        guard columnCount > 0, rowCount > 0, !subviews.isEmpty else {
+            return ([], [], 0, 0)
+        }
+        var columnWidths = Array(repeating: CGFloat(0), count: columnCount)
+        var index = 1
+        for row in 0..<rowCount {
+            if row > 0 { index += 1 }
+            for column in 0..<columnCount {
+                guard index < subviews.count else { break }
+                let ideal = subviews[index].sizeThatFits(ProposedViewSize(width: nil, height: nil))
+                columnWidths[column] = max(columnWidths[column], ceil(min(ideal.width, maxCellWidth)))
+                index += 1
             }
         }
 
-        if inCodeFence, !codeBuffer.isEmpty {
-            blocks.append(.code(id: nextID, code: codeBuffer.joined(separator: "\n")))
-            nextID += 1
+        let naturalWidth = columnWidths.reduce(0, +)
+        if minTableWidth > naturalWidth {
+            let extra = (minTableWidth - naturalWidth) / CGFloat(columnCount)
+            for column in 0..<columnCount {
+                columnWidths[column] += extra
+            }
         }
-        flushParagraph()
-        return blocks
+        let totalWidth = columnWidths.reduce(0, +)
+
+        var rowHeights = Array(repeating: CGFloat(0), count: rowCount)
+        index = 1
+        for row in 0..<rowCount {
+            if row > 0 { index += 1 }
+            for column in 0..<columnCount {
+                guard index < subviews.count else { break }
+                let fitted = subviews[index].sizeThatFits(ProposedViewSize(width: columnWidths[column], height: nil))
+                rowHeights[row] = max(rowHeights[row], ceil(fitted.height))
+                index += 1
+            }
+        }
+
+        var totalHeight = rowHeights.reduce(0, +)
+        if rowCount > 1 {
+            totalHeight += headerDividerHeight + CGFloat(rowCount - 2) * rowDividerHeight
+        }
+        return (columnWidths, rowHeights, totalWidth, totalHeight)
     }
 }

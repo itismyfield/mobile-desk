@@ -26,6 +26,51 @@ enum ChatDemoMode {
         isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-origins")
     }
 
+    static var showsMarkdownTables: Bool {
+        isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-markdown-tables")
+    }
+
+    static func makeMarkdownTableTurns(from start: Date, channelID: String?) -> [BridgeMessage] {
+        let turns: [(String, String)] = [
+            (
+                "Show the check matrix.",
+                """
+                | Item | Status | Time | Notes |
+                | :--- | :---: | ---: | :--- |
+                | Parser | **Done** | 12ms | Handles pipes, alignment, and escaped `|` characters cleanly. |
+                | Layout | Ready | 48ms | Scrolls horizontally when wide and wraps long descriptions. |
+
+                All checks finished.
+                """
+            ),
+            (
+                "Also show the count summary as a table.",
+                """
+                Here is the count summary:
+
+                | Name | Count |
+                | --- | ---: |
+                | **Apples** | 3 |
+                | Bananas | 12 |
+                """
+            )
+        ]
+        return turns.enumerated().flatMap { index, turn in
+            let at = start.addingTimeInterval(Double(index) * 60).ISO8601Format()
+            let id = "demo-table-\(index)"
+            return [
+                BridgeMessage(
+                    id: "\(id):user", turnID: id, role: "user", text: turn.0, createdAt: at,
+                    channelID: channelID, model: nil
+                ),
+                BridgeMessage(
+                    id: "\(id):assistant", turnID: id, role: "assistant", text: turn.1, createdAt: at,
+                    channelID: channelID, model: nil
+                )
+            ]
+        }
+    }
+
     static func makeOriginTurns(from start: Date, channelID: String?) -> [BridgeMessage] {
         let report = BridgeMessageAttachment(
             id: "demo-origin-file", filename: "overnight-report.txt", mimeType: "text/plain",
@@ -163,6 +208,9 @@ enum ChatDemoMode {
                 }
                 if showsOrigins {
                     thread += makeOriginTurns(from: todayBase.addingTimeInterval(2400), channelID: channels.first?.id)
+                }
+                if showsMarkdownTables {
+                    thread += makeMarkdownTableTurns(from: todayBase.addingTimeInterval(3600), channelID: channels.first?.id)
                 }
                 messagesByAgent[convKey] = thread
                 if let last = thread.last {

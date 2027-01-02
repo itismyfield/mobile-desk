@@ -161,6 +161,7 @@ private struct ProfileEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Binding private var profile: CallProfile
     @State private var draft: CallProfile
+    @State private var confirmingDiscard = false
     @State private var confirmingDelete = false
     @State private var exporting = false
     @State private var error: LocalizedStringKey?
@@ -184,15 +185,27 @@ private struct ProfileEditor: View {
                 .scrollDismissesKeyboard(.interactively)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(draft == profile ? "done" : "cancel", role: .cancel) { dismiss() }
-                            .tint(.primary)
-                            .accessibilityIdentifier("profileCancel")
+                        Button(draft == profile ? "done" : "cancel", role: .cancel) {
+                            if case .prompt = edit, draft != profile {
+                                confirmingDiscard = true
+                            } else {
+                                dismiss()
+                            }
+                        }
+                        .tint(.primary)
+                        .accessibilityIdentifier("profileCancel")
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("profileSave") { save(draft) }
                             .tint(.primary)
                             .accessibilityIdentifier("profileSave")
                     }
+                }
+                .alert("autoDiscardTitle", isPresented: $confirmingDiscard) {
+                    Button("autoDiscardConfirm", role: .destructive) { dismiss() }
+                    Button("autoKeepEditing", role: .cancel) {}
+                } message: {
+                    Text("autoDiscardMessage")
                 }
                 .alert("profileSaveFailed", isPresented: Binding(
                     get: { error != nil }, set: { if !$0 { error = nil } }
