@@ -1702,9 +1702,24 @@ async fn prepare_action_channel<D: ControlDriver>(
     }
 }
 
+fn safari_url_keys(action: &BatchAction) -> Option<Vec<HidKeySpec>> {
+    let BatchAction::Type { text } = action else {
+        return None;
+    };
+    if !(text.starts_with("http://") || text.starts_with("https://"))
+        || !text.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return None;
+    }
+    text.chars()
+        .map(|ch| lookup_hid_key(ch.encode_utf8(&mut [0; 4])))
+        .collect()
+}
+
 struct DriverTypist<'a, D> {
     driver: &'a mut D,
     text: &'a str,
+    keys: Option<Vec<HidKeySpec>>,
     keyboard_connected: bool,
 }
 
@@ -1723,7 +1738,12 @@ impl<D: ControlDriver> Typist for DriverTypist<'_, D> {
     }
 
     async fn connect_keyboard(&mut self) -> Result<bool, BatchError> {
-        prepare_action_channel(self.driver, ActionChannel::Paste).await?;
+        let channel = if self.keys.is_some() {
+            ActionChannel::Keyboard
+        } else {
+            ActionChannel::Paste
+        };
+        prepare_action_channel(self.driver, channel).await?;
         Ok(!self.keyboard_connected)
     }
 
@@ -1737,7 +1757,14 @@ impl<D: ControlDriver> Typist for DriverTypist<'_, D> {
     }
 
     async fn paste(&mut self) -> Result<(), BatchError> {
-        dispatch_prepared(self.driver, PreparedAction::Paste { text: self.text }).await
+        if let Some(keys) = &self.keys {
+            for &spec in keys {
+                dispatch_prepared(self.driver, PreparedAction::Key { spec }).await?;
+            }
+            Ok(())
+        } else {
+            dispatch_prepared(self.driver, PreparedAction::Paste { text: self.text }).await
+        }
     }
 
     async fn wait_ms(&mut self, ms: u64) -> Result<(), BatchError> {
@@ -1748,12 +1775,14 @@ impl<D: ControlDriver> Typist for DriverTypist<'_, D> {
 async fn type_text<D: ControlDriver>(
     driver: &mut D,
     text: &str,
+    keys: Option<Vec<HidKeySpec>>,
     keyboard_connected: bool,
     executed: usize,
 ) -> Result<(), BatchError> {
     let mut typist = DriverTypist {
         driver,
         text,
+        keys,
         keyboard_connected,
     };
     typing::type_text(&mut typist, text)
@@ -1795,6 +1824,7 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
     let mut tap_text_cache: Option<ScreenSnapshot> = None;
     let mut last_input: Option<LastInput> = None;
     let mut keyboard_connected = false;
+    let mut safari_open = false;
 
     for (index, action) in spec.actions.iter().enumerate() {
         let started = Instant::now();
@@ -1860,7 +1890,12 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
         }
 
         if let BatchAction::Type { text } | BatchAction::Paste { text } = action {
-            type_text(driver, text, keyboard_connected, executed).await?;
+            let keys = if safari_open {
+                safari_url_keys(action)
+            } else {
+                None
+            };
+            type_text(driver, text, keys, keyboard_connected, executed).await?;
             keyboard_connected = true;
             last_input = Some(LastInput {
                 before: None,
@@ -1903,6 +1938,9 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
                 dispatch_prepared(driver, prepared)
                     .await
                     .map_err(after_send)?;
+                if switches_app {
+                    safari_open = matches!(action, BatchAction::Open { bundle_id, .. } if bundle_id == "com.apple.mobilesafari");
+                }
                 last_input = Some(LastInput {
                     before,
                     unreadable,

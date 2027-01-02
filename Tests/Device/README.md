@@ -60,6 +60,8 @@ A pattern is a Python regular expression that can match part of a label. Use `^`
 
 The actions in `batch` are `open`, `tap_text`, `type`, `wait_for_text`, `wait_for_text_gone` and `wait_for_stable`, written as `control-ctl` takes them. `open` takes `"app"` with one of the names above instead of a bundle ID, and `tap_text` needs `"exact": true`. The other steps use a fixed copy of `control-ctl`, so only `batch` checks changes to it.
 
+To enter a web address without a paste prompt, open Safari and use `type` in the same batch. Addresses starting with `http://` or `https://` that contain only printable ASCII characters and no spaces use keyboard events. Check the full address and wait for the on-screen Go key to return before tapping it.
+
 After the last step, or when a step fails, the runner ends the call and goes to the Home Screen.
 
 ## Example
