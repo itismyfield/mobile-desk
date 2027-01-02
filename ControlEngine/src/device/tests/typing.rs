@@ -1,6 +1,7 @@
 use super::super::hid_peer::Seen;
 use super::*;
-use crate::screen_text::tests::{IMAGE, Shown, TEXT_FIELD, phone_showing};
+use crate::screen_text::tests::{IMAGE, KEY, Shown, TEXT_FIELD, phone_showing};
+use crate::typing::{KEYBOARD_COMEBACK_POLL_MS, KeyboardWaitOutcome};
 use std::sync::{Mutex, MutexGuard};
 
 const COMMAND: u8 = 0xe3;
@@ -16,6 +17,9 @@ struct Page {
     taps_give_focus: bool,
     drops_paste: bool,
     draws_its_own_text: bool,
+    on_screen_keyboard: bool,
+    keyboard_comeback_delay: Option<Duration>,
+    keyboard_returns_at: Option<Instant>,
     keyboards: usize,
     taps: usize,
     pastes: usize,
@@ -30,6 +34,9 @@ impl Page {
         match seen {
             Seen::KeyboardConnected => {
                 self.keyboards += 1;
+                if self.on_screen_keyboard {
+                    self.on_screen_keyboard = false;
+                }
                 if self.keyboard_takes_focus {
                     self.focus = None;
                 }
@@ -49,6 +56,9 @@ impl Page {
             Seen::Keys(held) => {
                 if held == [V, COMMAND] && !self.held.contains(&V) {
                     self.pastes += 1;
+                    if let Some(delay) = self.keyboard_comeback_delay {
+                        self.keyboard_returns_at = Some(Instant::now() + delay);
+                    }
                     if let Some(index) = self.focus.filter(|_| !self.drops_paste) {
                         self.fields[index].1.push_str(&self.pasteboard);
                     }
@@ -74,7 +84,21 @@ impl Page {
             focused: self.focus == Some(index),
             y: Self::top(index),
         };
-        self.fields.iter().enumerate().map(field).collect()
+        let mut elements: Vec<Shown> = self.fields.iter().enumerate().map(field).collect();
+        let show_keyboard = self.on_screen_keyboard
+            || self
+                .keyboard_returns_at
+                .is_some_and(|at| Instant::now() >= at);
+        if show_keyboard {
+            elements.push(Shown {
+                kind: KEY,
+                label: "ㅂ".into(),
+                value: String::new(),
+                focused: false,
+                y: 350,
+            });
+        }
+        elements
     }
 }
 
@@ -109,6 +133,9 @@ impl Typing {
             taps_give_focus: true,
             drops_paste: false,
             draws_its_own_text: false,
+            on_screen_keyboard: false,
+            keyboard_comeback_delay: None,
+            keyboard_returns_at: None,
             keyboards: 0,
             taps: 0,
             pastes: 0,
@@ -262,5 +289,25 @@ fn stopping_while_the_text_is_checked_sends_nothing_more() {
         sleep(Duration::from_secs(3)).await;
         assert!(typing.peer.take().await.is_empty());
         assert_eq!(sent, (0, 1));
+    });
+}
+
+#[test]
+fn waits_for_the_on_screen_keyboard_to_return_and_records_timings() {
+    with_paused_clock(|| async {
+        let mut typing = Typing::into(["검색", "메모"]);
+        {
+            let mut page = typing.page();
+            page.on_screen_keyboard = true;
+            page.keyboard_comeback_delay = Some(Duration::from_millis(600));
+        }
+        assert_eq!(typing.types("안녕").await, WENT_IN);
+        let timings = typing.session.last_typing_timings.unwrap();
+        assert!(timings.attach_ms >= HID_READY_WAIT.as_millis() as u64);
+        assert!(timings.type_ms >= 36);
+        assert!(timings.confirm_ms >= 150);
+        assert_eq!(timings.keyboard_wait_ms, 2 * KEYBOARD_COMEBACK_POLL_MS);
+        assert_eq!(timings.keyboard_wait, KeyboardWaitOutcome::Returned);
+        assert!(!timings.needs_fresh_read);
     });
 }

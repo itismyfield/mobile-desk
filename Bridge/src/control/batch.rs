@@ -2,7 +2,9 @@ use crate::control::clock::only_time_passed;
 use crate::control::coords::{CoordsError, DisplayMetrics};
 use mobile_desk_control::ddi::DdiError;
 use mobile_desk_control::input::{Point, SETTINGS_BUNDLE, SETTINGS_SCREENS, settings_url};
-use mobile_desk_control::typing::{self, Stopped, Typist};
+use mobile_desk_control::typing::{
+    self, KeyboardWaitOutcome, Stopped, Typed, TypingTimings, Typist,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::future::Future;
@@ -210,6 +212,13 @@ pub struct WaitTimeoutInfo {
     pub screen_error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TypingTimingEntry {
+    pub index: usize,
+    #[serde(flatten)]
+    pub timings: TypingTimings,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BatchOutcome {
     pub executed: usize,
@@ -218,6 +227,8 @@ pub struct BatchOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_error: Option<String>,
     pub settled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub typing_timings: Vec<TypingTimingEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -393,6 +404,7 @@ pub enum BatchError {
     TextUnconfirmed {
         screen: ScreenSnapshot,
         executed: usize,
+        timings: TypingTimings,
     },
 }
 
@@ -511,13 +523,23 @@ impl BatchError {
                 false,
                 json!({ "error": "tap_text_not_found", "text": text, "screen": screen }),
             ),
-            Self::TextUnconfirmed { screen, executed } => (
+            Self::TextUnconfirmed {
+                screen,
+                executed,
+                timings,
+            } => (
                 *executed,
                 true,
                 json!({
                     "error": "text_unconfirmed",
                     "message": self.to_string(),
                     "screen": screen,
+                    "timings": {
+                        "typing": [TypingTimingEntry {
+                            index: *executed,
+                            timings: *timings,
+                        }],
+                    },
                 }),
             ),
             _ => (0, false, json!({ "error": self.to_string() })),
@@ -1742,14 +1764,15 @@ async fn type_text<D: ControlDriver>(
     driver: &mut D,
     text: &str,
     keyboard_connected: bool,
+    expect_keyboard_from_tap: bool,
     executed: usize,
-) -> Result<(), BatchError> {
+) -> Result<Typed<ScreenSnapshot>, BatchError> {
     let mut typist = DriverTypist {
         driver,
         text,
         keyboard_connected,
     };
-    typing::type_text(&mut typist, text)
+    typing::type_text(&mut typist, text, expect_keyboard_from_tap)
         .await
         .map_err(|stopped| match stopped {
             Stopped::BeforeSending(err) => err.at_action(executed, false),
@@ -1759,7 +1782,11 @@ async fn type_text<D: ControlDriver>(
             )
             .at_action(executed, false),
             Stopped::AfterSending(err) => err.at_action(executed, true),
-            Stopped::Unconfirmed(screen) => BatchError::TextUnconfirmed { screen, executed },
+            Stopped::Unconfirmed { screen, timings } => BatchError::TextUnconfirmed {
+                screen,
+                executed,
+                timings,
+            },
         })
 }
 
@@ -1788,6 +1815,9 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
     let mut tap_text_cache: Option<ScreenSnapshot> = None;
     let mut last_input: Option<LastInput> = None;
     let mut keyboard_connected = false;
+    let mut after_tap = false;
+    let mut unsettled_after_type = false;
+    let mut typing_timings: Vec<TypingTimingEntry> = Vec::new();
 
     for (index, action) in spec.actions.iter().enumerate() {
         let started = Instant::now();
@@ -1807,22 +1837,49 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
                 .filter(|_| *same_screen == Some(true))
                 .map(|cached| resolve_tap_text(cached, driver.display(), text, *exact));
             let mut before = None;
+            let tapped_screen: Option<ScreenSnapshot>;
             let candidate = match cached {
-                Some(Ok(candidate)) => candidate,
+                Some(Ok(candidate)) => {
+                    tapped_screen = tap_text_cache.clone();
+                    candidate
+                }
                 Some(Err(err)) if !matches!(err, BatchError::TapTextNotFound { .. }) => {
                     return Err(before_send(err));
                 }
                 _ => {
-                    let fresh = match last_input.take() {
-                        Some(input) => settle(driver, &input).await.map(|(screen, _)| screen),
-                        None => driver.read_screen(false).await,
+                    let from_waited = waited_screen.take().map(|screen| {
+                        let resolved = resolve_tap_text(&screen, driver.display(), text, *exact);
+                        (screen, resolved)
+                    });
+                    match from_waited {
+                        Some((screen, Ok(candidate))) => {
+                            before = Some(screen.clone());
+                            tap_text_cache = Some(screen.clone());
+                            tapped_screen = Some(screen);
+                            candidate
+                        }
+                        Some((_, Err(err)))
+                            if !matches!(err, BatchError::TapTextNotFound { .. }) =>
+                        {
+                            return Err(before_send(err));
+                        }
+                        _ => {
+                            let fresh = match last_input.take() {
+                                Some(input) => {
+                                    settle(driver, &input).await.map(|(screen, _)| screen)
+                                }
+                                None => driver.read_screen(false).await,
+                            }
+                            .map_err(before_send)?;
+                            let candidate =
+                                resolve_tap_text(&fresh, driver.display(), text, *exact)
+                                    .map_err(before_send)?;
+                            before = Some(fresh.clone());
+                            tap_text_cache = Some(fresh.clone());
+                            tapped_screen = Some(fresh);
+                            candidate
+                        }
                     }
-                    .map_err(before_send)?;
-                    let candidate = resolve_tap_text(&fresh, driver.display(), text, *exact)
-                        .map_err(before_send)?;
-                    before = Some(fresh.clone());
-                    tap_text_cache = Some(fresh);
-                    candidate
                 }
             };
 
@@ -1840,6 +1897,12 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
                 hold_ms: TAP_HOLD_MS,
             };
             dispatch_prepared(driver, tap).await.map_err(after_send)?;
+            let hardware_keyboard_active = !keyboard_connected
+                && tapped_screen.as_ref().is_some_and(|screen| {
+                    typing::focused(screen).is_some() && !typing::has_on_screen_keyboard(screen)
+                });
+            after_tap = !hardware_keyboard_active;
+            unsettled_after_type = false;
             last_input = Some(LastInput {
                 before,
                 started,
@@ -1852,16 +1915,17 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
         }
 
         if let BatchAction::Type { text } | BatchAction::Paste { text } = action {
-            type_text(driver, text, keyboard_connected, executed).await?;
+            let typed = type_text(driver, text, keyboard_connected, after_tap, executed).await?;
             keyboard_connected = true;
-            last_input = Some(LastInput {
-                before: None,
-                started,
-                switches_app: false,
-                waited_ms: 0,
+            after_tap = false;
+            unsettled_after_type = typed.timings.keyboard_wait == KeyboardWaitOutcome::TimedOut;
+            typing_timings.push(TypingTimingEntry {
+                index: executed,
+                timings: typed.timings,
             });
-            waited_screen = None;
             tap_text_cache = None;
+            last_input = None;
+            waited_screen = (!typed.needs_fresh_read).then_some(typed.screen).flatten();
             executed += 1;
             continue;
         }
@@ -1889,6 +1953,12 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
                 dispatch_prepared(driver, prepared)
                     .await
                     .map_err(after_send)?;
+                after_tap = matches!(
+                    action,
+                    BatchAction::Tap { .. }
+                        | BatchAction::DoubleTap { .. }
+                        | BatchAction::LongPress { .. }
+                );
                 last_input = Some(LastInput {
                     before,
                     started,
@@ -1896,6 +1966,7 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
                     waited_ms: 0,
                 });
             }
+            unsettled_after_type = false;
             waited_screen = None;
             tap_text_cache = None;
             executed += 1;
@@ -1946,6 +2017,8 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
                 .map_err(before_send)?,
                 _ => unreachable!("non-wait action returned None from prepare_action"),
             };
+            after_tap = false;
+            unsettled_after_type = false;
             tap_text_cache = None;
             last_input = None;
             waited_screen = Some(snap);
@@ -1958,6 +2031,7 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
         screen: None,
         screen_error: None,
         settled: true,
+        typing_timings,
     };
     if !spec.return_screen || !driver.has_screen_reader() {
         return Ok(outcome);
@@ -1965,7 +2039,12 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
     let read = match (waited_screen, last_input) {
         (Some(screen), _) => Ok((screen, true)),
         (None, Some(input)) => settle(driver, &input).await,
-        (None, None) => driver.read_screen(false).await.map(|screen| (screen, true)),
+        (None, None) => driver.read_screen(false).await.map(|screen| {
+            let settled = !unsettled_after_type
+                || typing::has_on_screen_keyboard(&screen)
+                || !typing::shows_a_field(&screen);
+            (screen, settled)
+        }),
     };
     match read {
         Ok((screen, settled)) => {

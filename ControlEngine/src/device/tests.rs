@@ -427,6 +427,8 @@ impl Session {
             keyboard: None,
             screen_text: None,
             screen_failures: 0,
+            after_tap: false,
+            last_typing_timings: None,
             test: Some(test),
         }
     }

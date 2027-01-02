@@ -2296,7 +2296,10 @@ async fn hold_batch_sends_every_action_as_one_ordered_command() {
     });
     let (ok, body) = hold.run(&["batch", &batch.to_string()]).await;
     assert!(ok, "{body}");
-    assert_eq!(body, json!({"ok": true, "executed": 11}));
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["executed"], 11);
+    assert_eq!(body["timings"]["typing"].as_array().unwrap().len(), 2);
+    assert!(!body["timings"].to_string().contains("안녕"));
     assert_eq!(
         hold.commands(),
         [

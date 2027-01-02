@@ -611,3 +611,26 @@ async fn a_label_is_looked_up_on_the_screen_the_last_action_opened() {
     assert_eq!(phone.state().tapped(), [right_place]);
     assert!(phone.state().ops.contains(&Op::RefreshDisplay));
 }
+
+#[tokio::test]
+async fn batch_response_includes_typing_timings_without_text_or_labels() {
+    let resident = Resident::start(LONG);
+    let tap_body = resident.batch("tap-only", tap(100.0)).await.unwrap();
+    assert!(tap_body.get("timings").is_none(), "{tap_body}");
+
+    let secret = "비공개-입력-값";
+    let body = resident
+        .batch("type-one", json!([{ "op": "type", "text": secret }]))
+        .await
+        .unwrap();
+    let typing = body["timings"]["typing"].as_array().unwrap();
+    assert_eq!(typing.len(), 1);
+    assert!(typing[0]["attach_ms"].is_u64());
+    assert!(typing[0]["type_ms"].is_u64());
+    assert!(typing[0]["confirm_ms"].is_u64());
+    assert!(typing[0]["keyboard_wait_ms"].is_u64());
+    let raw = body["timings"].to_string();
+    assert!(!raw.contains(secret), "{raw}");
+    assert!(!raw.contains("메모"), "{raw}");
+    assert!(!raw.contains("검색"), "{raw}");
+}
