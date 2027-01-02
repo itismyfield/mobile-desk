@@ -209,6 +209,181 @@ final class ChatTests: XCTestCase {
     }
 
     @MainActor
+    func testOfflineSendShowsNoticeNearComposerWithoutScrolling() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-AppleLanguages", "(en)",
+            "-AppleLocale", "en_US",
+            "-chat-demo",
+            "-chat-demo-offline-send"
+        ]
+        app.launch()
+
+        let selectAgent = app.buttons["selectAgent"]
+        XCTAssertTrue(selectAgent.waitForExistence(timeout: 8))
+        let scrollView = app.scrollViews["chatScroll"].firstMatch
+        XCTAssertTrue(scrollView.waitForExistence(timeout: 5))
+
+        let composer = app.descendants(matching: .any)["draft"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        composer.typeText("Offline draft check")
+
+        let sendButton = app.buttons["send"]
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(sendButton.isEnabled)
+        sendButton.tap()
+
+        let notice = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "Couldn’t send your message")
+        ).firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 5), "offline send failure notice must appear")
+        XCTAssertGreaterThanOrEqual(
+            notice.frame.minY,
+            scrollView.frame.minY,
+            "failure notice must be visible on screen without scrolling to the top (notice: \(notice.frame), scrollView: \(scrollView.frame))"
+        )
+        XCTAssertLessThanOrEqual(
+            notice.frame.maxY,
+            composer.frame.minY + 4,
+            "failure notice must sit above the composer (notice: \(notice.frame), composer: \(composer.frame))"
+        )
+        XCTAssertLessThan(
+            composer.frame.minY - notice.frame.maxY,
+            120,
+            "failure notice must be near the composer (notice: \(notice.frame), composer: \(composer.frame))"
+        )
+        XCTAssertEqual(composer.value as? String, "Offline draft check", "draft must stay in composer after failed send")
+    }
+
+    @MainActor
+    func testTappingMessageInputNearBottomKeepsLatestReplyAboveKeyboard() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR", "-chat-demo", "-chat-demo-origins"]
+        app.launch()
+
+        let selectAgent = app.buttons["selectAgent"]
+        XCTAssertTrue(selectAgent.waitForExistence(timeout: 8))
+        let scrollView = app.scrollViews["chatScroll"].firstMatch
+        XCTAssertTrue(scrollView.waitForExistence(timeout: 5))
+
+        let latestMessage = scrollView.staticTexts["끝나면 바로 알려 드리겠습니다."]
+        XCTAssertTrue(latestMessage.waitForExistence(timeout: 5))
+        XCTAssertTrue(latestMessage.frame.intersects(scrollView.frame), "latest message should start visible")
+        XCTAssertFalse(app.buttons["scrollToBottom"].exists, "chat should start at bottom")
+
+        let composer = app.descendants(matching: .any)["draft"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        let composerMinYBefore = composer.frame.minY
+
+        composer.tap()
+
+        let keyboardOpenedDeadline = Date().addingTimeInterval(5)
+        while Date() < keyboardOpenedDeadline && composer.frame.minY >= composerMinYBefore - 100 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        XCTAssertLessThan(
+            composer.frame.minY,
+            composerMinYBefore - 100,
+            "software keyboard must lift the composer (before: \(composerMinYBefore), after: \(composer.frame.minY))"
+        )
+
+        let navBarMaxY = app.navigationBars.firstMatch.frame.maxY
+        let visibleDeadline = Date().addingTimeInterval(3)
+        var visibleAboveComposer = false
+        while Date() < visibleDeadline {
+            if latestMessage.exists
+                && latestMessage.frame.minY >= navBarMaxY
+                && latestMessage.frame.maxY <= composer.frame.minY + 4 {
+                visibleAboveComposer = true
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        XCTAssertTrue(
+            visibleAboveComposer,
+            "latest reply must stay visible above the keyboard and composer (latest: \(latestMessage.frame), composer: \(composer.frame), navBarMaxY: \(navBarMaxY))"
+        )
+        XCTAssertFalse(
+            app.buttons["scrollToBottom"].exists,
+            "scrollToBottom should not appear when keyboard opens at bottom"
+        )
+
+        let doneButton = app.buttons["완료"]
+        if doneButton.exists {
+            doneButton.tap()
+        }
+        let scrollDownButton = app.buttons["scrollToBottom"]
+        for _ in 0..<8 where !scrollDownButton.exists {
+            let start = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            let end = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        XCTAssertTrue(scrollDownButton.waitForExistence(timeout: 5), "scrolling up should show scrollToBottom")
+
+        composer.tap()
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertTrue(
+            scrollDownButton.exists,
+            "tapping composer while scrolled up must keep the user's reading position instead of jumping to bottom"
+        )
+    }
+
+    @MainActor
+    func testUnreachableBridgeAddressShowsClearUnclippedError() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let addressField = app.descendants(matching: .any)["bridgeAddress"].firstMatch
+        XCTAssertTrue(addressField.waitForExistence(timeout: 8))
+        addressField.tap()
+        addressField.typeText("https://nope.invalid:8446")
+
+        let beginButton = app.buttons["beginPairing"]
+        XCTAssertTrue(beginButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(beginButton.isEnabled)
+        beginButton.tap()
+
+        let status = app.staticTexts["status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 12), "unreachable bridge address must show an error notice")
+        XCTAssertTrue(
+            status.label.localizedCaseInsensitiveContains("could not reach"),
+            "error must clearly state the server could not be reached, got: \(status.label)"
+        )
+        XCTAssertFalse(
+            status.label.localizedCaseInsensitiveContains("check pairing"),
+            "error must not show the generic pairing status-check message, got: \(status.label)"
+        )
+
+        let composer = app.descendants(matching: .any)["draft"].firstMatch
+        let scrollView = app.scrollViews["connectionScroll"].firstMatch
+        XCTAssertTrue(composer.exists && scrollView.exists)
+        XCTAssertGreaterThanOrEqual(
+            status.frame.minY,
+            scrollView.frame.minY,
+            "error text must not be clipped at the top (status: \(status.frame), scrollView: \(scrollView.frame))"
+        )
+        XCTAssertLessThanOrEqual(
+            status.frame.maxY,
+            composer.frame.minY,
+            "error text must not be covered by the composer input field (status: \(status.frame), composer: \(composer.frame))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            status.frame.height,
+            28,
+            "multi-line error text must not be clipped to a single line (status: \(status.frame))"
+        )
+        XCTAssertTrue(status.isHittable, "error text must be unobstructed and visible")
+        let window = app.windows.firstMatch
+        XCTAssertGreaterThanOrEqual(
+            composer.frame.minY,
+            window.frame.maxY - 180,
+            "requesting a pairing code should dismiss the address keyboard (composer: \(composer.frame), window: \(window.frame))"
+        )
+    }
+
+    @MainActor
     func testMarkdownTablesRenderStructuredWithoutRawSyntax() {
         let app = XCUIApplication()
         app.launchArguments = [

@@ -1,0 +1,15 @@
+targetTemplates:
+  GoalAlert:
+    preBuildScripts:
+      - name: Generate silent Live Activity sound
+        outputFiles:
+          - "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Silence.wav"
+        script: |
+          /usr/bin/python3 - <<'PY'
+          import os
+          import wave
+
+          with wave.open(os.environ["SCRIPT_OUTPUT_FILE_0"], "wb") as sound:
+              sound.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+              sound.writeframes(bytes(1600))
+          PY
