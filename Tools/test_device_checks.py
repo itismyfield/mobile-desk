@@ -19,6 +19,15 @@ class DeviceCheckTests(unittest.TestCase):
             {"start": "t"}, {"stop": "t", "max": 9}, {"hang_up": True}, {"clear_calculator": True},
             numbers={"a": [1, 2], "b": [3, 3]}, repeat=5), [])
 
+    def test_sample_is_isolated(self):
+        sample = {"sample": "automations"}
+        undo = {"tap": "^견본 작업 삭제$", "then": "되돌리기"}
+        field = {"type": "test-{a}", "into": "지시 내용"}
+        self.assertEqual(self.problems(sample, field, undo, numbers={"a": [1, 9]}), [])
+        for steps in [(undo,), (field,), (sample, {"tap": "^삭제$"}), (sample, {"open": "app"}, undo),
+                      (sample, {"share": True}), (sample, {**undo, "then": "삭제"}), (sample, {"type": "x"})]:
+            self.assertTrue(self.problems(*steps, numbers={"a": [1, 9]}))
+
     def test_each_mistake_is_reported_once(self):
         for step, said in (
             ({"press": "x"}, "unknown step or field 'press'"),
