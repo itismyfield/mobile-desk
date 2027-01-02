@@ -4,7 +4,7 @@ import UIKit
 import XCTest
 @testable import MobileDesk
 
-private final class AudioSessionLog: @unchecked Sendable {
+final class AudioSessionLog: @unchecked Sendable {
     enum Event: Equatable {
         case category(AVAudioSession.Category, mixes: Bool), input, output, on
         case off(notifies: Bool)
@@ -112,14 +112,14 @@ private final class Dictation: DictationBackend {
     }
 }
 
-private enum CallKind: CaseIterable {
+enum CallKind: CaseIterable {
     case chatGPT, chatGPTSharingScreen, screenControl, macAgent
 }
 
 @MainActor
-private final class Call {
+final class Call {
     private let kind: CallKind
-    private let runtime: CallRuntime
+    let runtime: CallRuntime
     private let audio = SystemCallAudio()
     private var id: Int?
 
@@ -185,7 +185,7 @@ private final class Call {
 }
 
 @MainActor
-private func eventually(_ message: String, _ condition: () -> Bool) async throws {
+func eventually(_ message: String, _ condition: () -> Bool) async throws {
     let end = ContinuousClock.now + .seconds(10)
     while !condition() {
         guard ContinuousClock.now < end else {

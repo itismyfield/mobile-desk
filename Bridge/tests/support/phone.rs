@@ -58,6 +58,7 @@ pub struct PhoneState {
     pub reports_focus: bool,
 
     pub lost: bool,
+    pub silent: bool,
     pub wanted_by_app: bool,
     pub connect_errors: VecDeque<BatchError>,
     pub prepare_errors: VecDeque<Option<BatchError>>,
@@ -96,6 +97,7 @@ impl PhoneState {
             formats: false,
             reports_focus: true,
             lost: false,
+            silent: false,
             wanted_by_app: false,
             connect_errors: VecDeque::new(),
             prepare_errors: VecDeque::new(),
@@ -314,6 +316,9 @@ impl ControlDriver for FakePhone {
     }
 
     async fn refresh_display(&mut self) -> Result<(), BatchError> {
+        if self.state().silent {
+            std::future::pending::<()>().await;
+        }
         let mut state = self.state.lock().unwrap();
         if state.lost {
             return Err(gone());
@@ -424,6 +429,9 @@ impl Device for FakePhone {
     async fn end_command(&mut self) {}
 
     async fn close(&mut self) {
+        if self.state().silent {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
         let mut state = self.state();
         state.keyboard = false;
         state.goodbyes += usize::from(!state.lost);
@@ -443,6 +451,7 @@ impl DeviceLine for FakeLine {
             }
             state.connections += 1;
             state.lost = false;
+            state.silent = false;
         }
         Ok(FakePhone::on(&self.0))
     }

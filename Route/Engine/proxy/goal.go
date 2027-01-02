@@ -2,8 +2,10 @@ package proxy
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http/httputil"
@@ -600,6 +602,10 @@ func isValidBundleID(id string) bool {
 	return true
 }
 
+func activityHash(token string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
+}
+
 func (r *Relay) SetActivityPushTokens(tokens ActivityPushTokens) error {
 	env := strings.TrimSpace(strings.ToLower(tokens.Environment))
 	if env != "" && env != "sandbox" && env != "production" {
@@ -619,6 +625,9 @@ func (r *Relay) SetActivityPushTokens(tokens ActivityPushTokens) error {
 		actID = actID[:128]
 	}
 	r.mu.Lock()
+	if r.endedActivity != "" && actTok != "" && activityHash(actTok) == r.endedActivity {
+		actTok, actID = r.activityTokens.ActivityToken, r.activityTokens.ActivityID
+	}
 	r.activityTokens = ActivityPushTokens{
 		Environment:      env,
 		BundleID:         bundleID,
@@ -633,7 +642,7 @@ func (r *Relay) SetActivityPushTokens(tokens ActivityPushTokens) error {
 
 func (r *Relay) handleHTTPActivityTokens(conn net.Conn, br *bufio.Reader) {
 	defer func() { _ = conn.Close() }()
-	var token string
+	var token, ended string
 	for i := 0; i < 64; i++ {
 		hdr, err := readBoundedLine(br, handshakeReadLimit)
 		if err != nil {
@@ -646,7 +655,9 @@ func (r *Relay) handleHTTPActivityTokens(conn net.Conn, br *bufio.Reader) {
 		if !ok {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(name), "Authorization") {
+		if strings.EqualFold(strings.TrimSpace(name), "X-Ended-Activity") {
+			ended = strings.TrimSpace(value)
+		} else if strings.EqualFold(strings.TrimSpace(name), "Authorization") {
 			v := strings.TrimSpace(value)
 			if rest, ok := strings.CutPrefix(v, "Bearer "); ok {
 				token = strings.TrimSpace(rest)
@@ -670,6 +681,11 @@ func (r *Relay) handleHTTPActivityTokens(conn net.Conn, br *bufio.Reader) {
 	paused := r.controlPaused
 	callActive := r.callActive
 	attached := r.attached
+	if ended != "" && r.activityTokens.ActivityToken != "" && activityHash(r.activityTokens.ActivityToken) == ended {
+		r.endedActivity = ended
+		r.activityTokens.ActivityToken = ""
+		r.activityTokens.ActivityID = ""
+	}
 	tokens := r.activityTokens
 	r.mu.Unlock()
 

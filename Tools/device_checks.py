@@ -5,7 +5,7 @@ from pathlib import Path
 FOLDER = Path(__file__).resolve().parents[1] / "Tests/Device"
 APPS = {"app", "calculator", "safari"}
 PATTERNS = {"tap", "see", "gone"}
-FLAGS = {"share", "hang_up", "clear_calculator"}
+FLAGS = {"share", "hang_up", "clear_calculator", "restart"}
 STEPS = {"open", "say", "start", "stop", "batch"} | PATTERNS | FLAGS
 LIMITS = {"within", "max"}
 FIELDS = LIMITS | {"timeout_shows"}
@@ -120,7 +120,7 @@ def action_problems(action, numbers):
     if not isinstance(op, str) or op not in ACTIONS:
         return [f"op {op!r} is not allowed, use one of {', '.join(sorted(ACTIONS))}"]
     found = [f"unknown field {name!r} for {op}" for name in sorted(set(action) - ACTIONS[op] - {"op"})]
-    if op == "open" and action.get("app") not in sorted(APPS):
+    if op == "open" and action.get("app") not in APPS:
         found.append(f"app {action.get('app')!r} is not allowed, use one of {', '.join(sorted(APPS))}")
     if "text" in ACTIONS[op]:
         text = action.get("text")

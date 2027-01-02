@@ -38,7 +38,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::process::Command;
 use tokio::sync::Mutex;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout};
 use uuid::Uuid;
 
 const DEVICE_INFO_SERVICE: &str = "com.apple.coredevice.deviceinfo";
@@ -52,6 +52,11 @@ const LAUNCH_APPLICATION: &str = "com.apple.coredevice.feature.launchapplication
 const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PROXY_ATTACH_TIMEOUT: Duration = Duration::from_secs(12);
 const IMAGE_LIMIT_NS: u64 = 60_000_000_000;
+const READER_PROCESS: &str = "/axauditd";
+const SIGKILL: u32 = 9;
+const READER_SILENCE_LIMIT: Duration = Duration::from_secs(2);
+const READER_STOP_LIMIT: Duration = Duration::from_secs(1);
+const FRONT_APP_LIMIT: Duration = Duration::from_secs(1);
 const XCODE_IMAGE: &str = "/Library/Developer/DeveloperDiskImages/iOS_DDI/Restore";
 
 pub const INNER_UNAVAILABLE_GUIDANCE: &str =
@@ -305,6 +310,8 @@ pub struct LiveDeviceSession {
     screen_text: Arc<Mutex<Option<screen_text::Session<Wire>>>>,
     #[cfg(test)]
     hid_peer: Option<hid_peer::HidPeer>,
+    #[cfg(test)]
+    reader_peer: Option<reader_tests::ReaderPeer>,
 }
 
 impl LiveDeviceSession {
@@ -332,6 +339,10 @@ impl LiveDeviceSession {
     }
 
     async fn query_current_display(&mut self) -> Result<DisplayMetrics, BatchError> {
+        #[cfg(test)]
+        if self.reader_peer.is_some() {
+            return Ok(self.display.clone());
+        }
         let transport = self
             .transport
             .as_mut()
@@ -388,6 +399,8 @@ impl LiveDeviceSession {
             screen_text: Arc::default(),
             #[cfg(test)]
             hid_peer: None,
+            #[cfg(test)]
+            reader_peer: None,
         })
     }
 
@@ -436,7 +449,7 @@ impl LiveDeviceSession {
         if addr.trim().is_empty() {
             return Err(BatchError::Driver("proxy address required".into()));
         }
-        let stream = tokio::time::timeout(PROXY_CONNECT_TIMEOUT, TcpStream::connect(addr))
+        let stream = timeout(PROXY_CONNECT_TIMEOUT, TcpStream::connect(addr))
             .await
             .map_err(|_| BatchError::Driver("proxy TCP connect timed out".into()))?
             .map_err(|err| BatchError::Driver(format!("proxy TCP connect failed: {err}")))?;
@@ -464,7 +477,7 @@ impl LiveDeviceSession {
         S: AsyncRead + AsyncWrite + Unpin + Send + Sync + fmt::Debug + 'static,
     {
         let (info, packet_stream) =
-            tokio::time::timeout(PROXY_ATTACH_TIMEOUT, attach_proxy_stream(stream, token))
+            timeout(PROXY_ATTACH_TIMEOUT, attach_proxy_stream(stream, token))
                 .await
                 .map_err(|_| BatchError::Driver("proxy attach handshake timed out".into()))?
                 .map_err(attach_failed)?;
@@ -508,6 +521,10 @@ impl LiveDeviceSession {
         #[cfg(test)]
         if let (UNIVERSAL_HID_SERVICE, Some(peer)) = (name, &self.hid_peer) {
             return Ok(Box::new(peer.dial()));
+        }
+        #[cfg(test)]
+        if let (screen_text::SERVICE | APP_SERVICE, Some(peer)) = (name, &self.reader_peer) {
+            return Ok(Box::new(peer.dial(name)));
         }
         let transport = self
             .transport
@@ -677,46 +694,77 @@ impl LiveDeviceSession {
         }
     }
 
-    async fn read_screen_text_once(&mut self) -> Result<Screen, BatchError> {
+    async fn open_reader(&mut self) -> Result<screen_text::Session<Wire>, BatchError> {
+        let wire = self.connect_service(screen_text::SERVICE).await?;
+        screen_text::Session::open(wire).await.map_err(read_failed)
+    }
+
+    async fn stop_reader(&mut self) -> Result<(), BatchError> {
+        let failed = |err| BatchError::Driver(format!("screen reader restart failed: {err}"));
+        let wire = self.connect_service(APP_SERVICE).await?;
+        let mut apps = AppServiceClient::from_stream(wire).await.map_err(failed)?;
+        for process in apps.list_processes().await.map_err(failed)? {
+            if process
+                .executable_url
+                .is_some_and(|url| url.relative.ends_with(READER_PROCESS))
+            {
+                apps.send_signal(process.pid, SIGKILL)
+                    .await
+                    .map_err(failed)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn restart_reader(&mut self) -> Result<(), BatchError> {
+        let stopped = timeout(READER_STOP_LIMIT, self.stop_reader())
+            .await
+            .unwrap_or_else(|_| Err(read_failed(Status::Expired)));
+        match stopped {
+            Err(_) if self.reconnect_target.is_some() => self.reconnect_session().await,
+            stopped => stopped,
+        }
+    }
+
+    async fn front_app(&mut self) -> Result<i64, BatchError> {
+        let mut slot = self.screen_text.clone().lock_owned().await;
+        if let Some(mut session) = slot.take()
+            && let Ok(app) = session.front_app().await
+        {
+            *slot = Some(session);
+            return Ok(app);
+        }
+        let mut session = self.open_reader().await?;
+        let app = session.front_app().await.map_err(read_failed)?;
+        *slot = Some(session);
+        Ok(app)
+    }
+
+    async fn read_screen_text_once(&mut self, silence: Duration) -> Result<Screen, BatchError> {
         let mut slot = self.screen_text.clone().lock_owned().await;
         let mut session = match slot.take() {
             Some(session) => session,
-            None => {
-                let wire = self.connect_service(screen_text::SERVICE).await?;
-                screen_text::Session::open(wire)
-                    .await
-                    .map_err(read_failed)?
-            }
+            None => timeout(silence, self.open_reader())
+                .await
+                .unwrap_or_else(|_| Err(read_failed(Status::Expired)))?,
         };
         tokio::spawn(async move {
-            match session.read().await {
-                Ok(screen) => {
-                    *slot = Some(session);
-                    Ok(screen)
-                }
-                Err(err) => {
-                    let _ = session.close().await;
-                    Err(read_failed(err))
-                }
-            }
+            let screen = session.read(silence).await.map_err(read_failed)?;
+            *slot = Some(session);
+            Ok(screen)
         })
         .await
         .map_err(|err| BatchError::Driver(format!("screen read stopped: {err}")))?
     }
 
     async fn read_screen_text(&mut self) -> Result<ScreenSnapshot, BatchError> {
-        let held = self.screen_text.lock().await.is_some();
-        let mut read = self.read_screen_text_once().await;
-        if held && read.is_err() {
-            read = self.read_screen_text_once().await;
-        }
-        let screen = match read {
+        let screen = match self.read_screen_text_once(READER_SILENCE_LIMIT).await {
             Ok(screen) => screen,
-            Err(err) if self.reconnect_target.is_some() && err != read_failed(Status::Expired) => {
-                self.reconnect_session().await?;
-                self.read_screen_text_once().await?
+            Err(_) => {
+                self.restart_reader().await?;
+                self.read_screen_text_once(screen_text::READ_TIMEOUT)
+                    .await?
             }
-            Err(err) => return Err(err),
         };
         if turned(&screen, &self.display)? {
             self.refresh_display().await?;
@@ -933,6 +981,16 @@ impl ControlDriver for LiveDeviceSession {
         true
     }
 
+    async fn read_front_app(&mut self) -> Result<Option<ScreenSnapshot>, BatchError> {
+        let app = timeout(FRONT_APP_LIMIT, self.front_app())
+            .await
+            .map_err(|_| read_failed(Status::Expired))?;
+        Ok(app.ok().map(|app| ScreenSnapshot {
+            app: Some(app),
+            ..Default::default()
+        }))
+    }
+
     async fn read_screen(
         &mut self,
         include_screenshot: bool,
@@ -955,3 +1013,5 @@ mod hid_peer;
 mod image_tests;
 #[cfg(test)]
 mod input_tests;
+#[cfg(test)]
+mod reader_tests;

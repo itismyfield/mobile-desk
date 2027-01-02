@@ -46,6 +46,7 @@ A step is an object with exactly one of these:
 | `stop` | name | Stops the timer that `start` began and records the seconds. |
 | `clear_calculator` | `true` | Opens Calculator and clears it, so an old result cannot pass the check. |
 | `batch` | list of actions | Runs the actions in one `control-ctl batch`, built from the commit being checked. Fails if the batch fails. |
+| `restart` | `true` | Quits Mobile Desk and opens it again. The iPad does not restart. |
 
 These fields can be added to a step:
 
