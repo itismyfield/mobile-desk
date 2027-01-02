@@ -234,6 +234,7 @@
 "bridgeNoMessages" = "표시할 대화가 없습니다.";
 "bridgePairToChat" = "Mac 브리지를 연결하면 에이전트와 대화할 수 있습니다.";
 "bridgeInvalidAddress" = "HTTPS Mac 브리지 주소를 입력하세요.";
+"bridgeServerUnreachable" = "Mac 브리지 서버에 연결할 수 없습니다. 주소와 브리지 실행 상태를 확인하세요.";
 "bridgeRateLimited" = "요청이 너무 많습니다. 1분 뒤 다시 시도하세요.";
 "bridgeSendFailed" = "보내지 못했습니다. 초안은 그대로 남아 있으니 연결을 확인한 뒤 다시 보내세요.";
 "bridgeSendInvalid" = "메시지를 처리하지 못했습니다. 내용이나 Mac 브리지 설정을 확인하세요.";
@@ -726,8 +727,9 @@
 "catchUpDictationStart" = "받아쓰기 시작";
 "catchUpSend" = "보내기";
 "catchUpSelectionDone" = "선택 완료";
-"tailscaleStateChecking" = "확인 중…";
-"tailscaleMacsChecking" = "이 Tailscale 네트워크에서 Mac을 확인하는 중…";
+"catchUpSwipeLeftHint" = "왼쪽으로 밀어도 됩니다";
+"catchUpSwipeUpHint" = "위로 밀어도 됩니다";
+"catchUpSwipeRightHint" = "오른쪽으로 밀어도 됩니다";
 "taildropOpenFileAccessibility" = "%@ 열기";
 "taildropShareFileAccessibility" = "%@ 공유";
 "taildropAvailableFooter" = "받은 파일은 파일 앱의 Mobile Desk › Taildrop 폴더에 저장됩니다. 여기서 눌러 열거나 공유할 수 있습니다.";
@@ -764,3 +766,6 @@
 "chatModelChangedDeferred" = "모델을 저장했습니다. 다음 답변부터 적용됩니다.";
 "chatModelUnchanged" = "이미 같은 모델을 쓰고 있습니다.";
 "chatModelChangeFailed" = "모델을 바꾸지 못했습니다. 다시 시도하세요.";
+"callScreenSharePanelStillOpen" = "공유 창이 아직 열려 있습니다. 창 바깥을 누르면 닫히고 통화가 이어집니다.";
+"tailscaleStateChecking" = "확인 중…";
+"tailscaleMacsChecking" = "이 Tailscale 네트워크에서 Mac을 확인하는 중…";

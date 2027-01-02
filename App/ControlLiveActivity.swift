@@ -256,6 +256,20 @@ final class ControlLiveActivityCoalescer {
 import ActivityKit
 import AppIntents
 
+extension ControlLiveActivitySnapshot {
+    func alertConfiguration(after previous: Self) -> AlertConfiguration? {
+        let needsAnswer = urgency == .needsAnswer
+        guard goalText != previous.goalText || (needsAnswer && previous.urgency != .needsAnswer) else {
+            return nil
+        }
+        return AlertConfiguration(
+            title: needsAnswer ? "callTaskNeedsAnswer" : "goalDefault",
+            body: "\(goalText)",
+            sound: .named("Silence.wav")
+        )
+    }
+}
+
 struct ControlActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable, Sendable {
         let active: Bool
@@ -399,13 +413,15 @@ final class ControlLiveActivityManager {
             )
             let createdID = created.id
             activityID = createdID
+            var previous = snapshot
             let updater = ControlLiveActivityCoalescer { next in
                 let nextContent = ActivityContent(
                     state: ControlActivityAttributes.ContentState(snapshot: next),
                     staleDate: nil
                 )
                 for item in Activity<ControlActivityAttributes>.activities where item.id == createdID {
-                    await item.update(nextContent)
+                    await item.update(nextContent, alertConfiguration: next.alertConfiguration(after: previous))
+                    previous = next
                 }
             }
             updater.seed(snapshot)

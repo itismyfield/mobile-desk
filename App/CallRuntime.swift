@@ -13,6 +13,22 @@ enum CallMemoryLoadState: Sendable, Equatable {
     case failed
 }
 
+enum CallApplicationState: String, Sendable, Equatable {
+    case active, inactive, background
+}
+
+struct ScreenSharePanelDismissTimings: Sendable, Equatable {
+    let initialDelay: Duration
+    let retryDelay: Duration
+    let deadline: Duration
+
+    static let standard = Self(
+        initialDelay: .milliseconds(500),
+        retryDelay: .seconds(1),
+        deadline: .seconds(3)
+    )
+}
+
 @MainActor
 @Observable
 final class CallRuntime: SkydiveCommandHost {
@@ -125,11 +141,21 @@ final class CallRuntime: SkydiveCommandHost {
     var isScreenSharing = false
     var screenShareError: ScreenShareError?
     var screenShareDetail: String?
+    var screenSharePanelNotice: String?
     var screenShareID: UUID?
     var screenShareSession: (any ScreenShareSession)?
     var screenDial: Task<Void, Never>?
     var lastScreenFrameSentAt: ContinuousClock.Instant?
     var screenShareWaiter: (id: UUID, continuation: CheckedContinuation<ScreenShareStartResult, Never>)?
+    @ObservationIgnored var screenSharePrewarmTask: Task<Void, Never>?
+    @ObservationIgnored var screenSharePrewarmCleanupTask: Task<Void, Never>?
+    @ObservationIgnored var screenSharePrewarmCleanupID: UUID?
+    @ObservationIgnored var screenShareOwnedPrewarm = false
+    @ObservationIgnored var screenShareDismissEligible = false
+    @ObservationIgnored var screenSharePanelDismissStarted = false
+    @ObservationIgnored var screenShareForegroundReturnedAfterChoice = false
+    @ObservationIgnored var screenShareControlStopped = false
+    @ObservationIgnored var screenSharePanelDismissTask: Task<Void, Never>?
     #if os(iOS)
     var screenShareBGTask: UIBackgroundTaskIdentifier = .invalid
     var cellularBGTask: UIBackgroundTaskIdentifier = .invalid
@@ -150,7 +176,6 @@ final class CallRuntime: SkydiveCommandHost {
     private(set) var macControlPauseFailed = false
     private(set) var callAISelection: CallAISelection
     private(set) var pcBridgeStatus: CallPCBridgeStatus
-    private(set) var openCallAISelectorNonce = 0
     private(set) var activeAudioMode: CallAudioRouteMode?
     private(set) var stopping = false
     private(set) var endedForInactivity = false
@@ -163,8 +188,11 @@ final class CallRuntime: SkydiveCommandHost {
     var sessionStartedConnectionID: Int?
     private var consecutiveRemoteErrors = 0
     var restoredAccount = false
-    private let controlDriver: (any ControlActionDriver)?
+    let controlDriver: (any ControlActionDriver)?
     var liveDriver: LiveControlDriver?
+    let ownBundleID: String?
+    let customApplicationState: (@MainActor () -> CallApplicationState)?
+    let screenSharePanelDismissTimings: ScreenSharePanelDismissTimings
     private let authStore: SkydiveAuthStore
     private let keychain: (any SkydiveKeychainBox)?
     private let oauth: SkydiveOAuthClient
@@ -422,8 +450,14 @@ final class CallRuntime: SkydiveCommandHost {
         taskEventStream: (@Sendable (UInt64?) async -> AsyncStream<BridgeTaskFinishedEvent>)? = nil,
         onAckTaskEvent: (@Sendable (String) async -> Void)? = nil,
         onUnspokenTaskNotification: (@MainActor (BridgeTaskFinishedEvent) -> Void)? = nil,
-        taskAnnouncementPollInterval: Duration = .milliseconds(350)
+        taskAnnouncementPollInterval: Duration = .milliseconds(350),
+        ownBundleID: String? = Bundle.main.bundleIdentifier,
+        applicationState: (@MainActor () -> CallApplicationState)? = nil,
+        screenSharePanelDismissTimings: ScreenSharePanelDismissTimings = .standard
     ) {
+        self.ownBundleID = ownBundleID
+        self.customApplicationState = applicationState
+        self.screenSharePanelDismissTimings = screenSharePanelDismissTimings
         self.taskEventBridgeClient = taskEventBridgeClient
         self.taskEventStream = taskEventStream
         self.onAckTaskEvent = onAckTaskEvent
@@ -574,10 +608,6 @@ final class CallRuntime: SkydiveCommandHost {
         if registerIntents {
             registerIntentHandlers()
         }
-    }
-
-    func incrementCallAISelectorNonce() {
-        openCallAISelectorNonce += 1
     }
 
     func setCallAISelection(_ next: CallAISelection) {
@@ -1259,6 +1289,13 @@ final class CallRuntime: SkydiveCommandHost {
 
     func enteredForeground() {
         coordinator.enteredForeground()
+        screenShareForegroundReturnedAfterChoice = true
+        cancelScreenSharePanelDismiss(clearNotice: true)
+        #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+        if screenShareID != nil {
+            testHarness.recordSharePanel("fg=1 state=\(currentApplicationState().rawValue)")
+        }
+        #endif
         lastBackgroundInkNotification = nil
         #if os(iOS)
         if let question = ownerConsent { notifications.remove(question.id) }
@@ -1294,6 +1331,11 @@ final class CallRuntime: SkydiveCommandHost {
 
     func enteredBackground() async {
         coordinator.enteredBackground()
+        #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+        if screenShareID != nil {
+            testHarness.recordSharePanel("fg=0 state=\(currentApplicationState().rawValue)")
+        }
+        #endif
         #if os(iOS)
         if let question = ownerConsent { notify(question) }
         #endif
@@ -1343,6 +1385,8 @@ final class CallRuntime: SkydiveCommandHost {
     }
 
     func stopControl() async {
+        screenShareControlStopped = true
+        cancelScreenSharePanelDismiss(clearNotice: true)
         if activeBridgeCall != nil {
             let pcAgent = isPCAgentCallActive
             await stopPCAgentCurrentTurn()
@@ -1467,6 +1511,10 @@ final class CallRuntime: SkydiveCommandHost {
         }
         #endif
         do {
+            await waitForScreenSharePrewarm()
+            guard coordinator.canControl, ownerConsent == nil, !Task.isCancelled else {
+                return .rejected(.cancelled)
+            }
             adoptPrewarmedControlLinkIfReady()
             let id = try await coordinator.prepareRoute()
             route = id

@@ -65,6 +65,7 @@ final class CallTestDiagnostics {
     var suiteTrace: [String] = []
     var geoLog: [String] = []
     var voiceLog: [String] = []
+    var sharePanelLog: [String] = []
     var bargeInCount = 0
     var suiteActiveIndex: Int?
     var suiteStepLastActivity: ContinuousClock.Instant?
@@ -114,6 +115,7 @@ final class CallTestDiagnostics {
         suiteTrace = []
         geoLog = []
         voiceLog = []
+        sharePanelLog = []
         bargeInCount = 0
         suiteActiveIndex = nil
         suiteStepLastActivity = nil
@@ -227,12 +229,18 @@ final class CallTestDiagnostics {
         UserDefaults.standard.set(voiceLog, forKey: "mobile_desk_voice_log")
     }
 
+    func recordSharePanel(_ line: String) {
+        sharePanelLog.append("\(Self.timestampMsNow()) \(line)")
+        UserDefaults.standard.set(sharePanelLog, forKey: "mobile_desk_share_panel_log")
+    }
+
     func saveSuiteLog() {
         let lines = suiteRecords.map(\.line)
         UserDefaults.standard.set(lines, forKey: "mobile_desk_suite_log")
         UserDefaults.standard.set(suiteTrace, forKey: "mobile_desk_suite_trace")
         UserDefaults.standard.set(geoLog, forKey: "mobile_desk_geo_log")
         UserDefaults.standard.set(voiceLog, forKey: "mobile_desk_voice_log")
+        UserDefaults.standard.set(sharePanelLog, forKey: "mobile_desk_share_panel_log")
     }
 
     func recordEventType(_ data: Data) {
