@@ -1,0 +1,30 @@
+{
+  "steps": [
+    {"open": "app"},
+    {"tap": "^통화$"},
+    {"tap": "^(ChatGPT|PC 에이전트)( · .+)?$"},
+    {"see": "^통화할 AI 고르기$"},
+    {"tap": "긴 작업·에이전트 도구 연동"},
+    {"see": "^Mac에 연결되지 않습니다$", "within": 30},
+    {"see": "^ChatGPT로 전환$"},
+    {"tap": "^PC 에이전트 선택 유지$"},
+    {"gone": "^통화할 AI 고르기$"},
+    {"tap": "^통화 시작$"},
+    {"see": "^MD-NET-03$", "within": 30},
+    {"see": "^PC 에이전트( · .+)?$"},
+    {"gone": "^통화 중$"},
+    {"restart": true},
+    {"tap": "^통화$"},
+    {"see": "^PC 에이전트( · .+)?$"},
+    {"see": "^Mac에 연결되지 않습니다$", "within": 30},
+    {"tap": "^ChatGPT로 전환$"},
+    {"see": "^ChatGPT · 화면 조작$"},
+    {"share": true},
+    {"see": "^화면 조작 가능$", "within": 40},
+    {"hang_up": true},
+    {"restart": true},
+    {"tap": "^통화$"},
+    {"see": "^ChatGPT · 화면 조작$"},
+    {"see": "^화면 공유하고 통화 시작$"}
+  ]
+}

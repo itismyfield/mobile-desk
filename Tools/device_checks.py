@@ -5,7 +5,7 @@ from pathlib import Path
 FOLDER = Path(__file__).resolve().parents[1] / "Tests/Device"
 APPS = {"app", "calculator", "safari"}
 PATTERNS = {"tap", "see", "gone"}
-FLAGS = {"share", "hang_up", "clear_calculator"}
+FLAGS = {"share", "hang_up", "clear_calculator", "restart"}
 STEPS = {"open", "say", "start", "stop", "sample", "type"} | PATTERNS | FLAGS
 LIMITS = {"within", "max", "into"}
 SAMPLES = {"memory": ({"tap", "type", "see", "gone", "share", "say", "hang_up", "start", "stop"}, "^견본 기억 삭제$")}

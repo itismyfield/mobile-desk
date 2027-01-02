@@ -41,21 +41,26 @@ private extension SharedHandoffInbox {
         await publish(catchUp: catchUp, client: client, locale: locale)
     }
 
+    func stopWidgetRefresh() {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshTaskID)
+        let hadSnapshot = store.loadSnapshot() != nil
+        clear()
+        if hadSnapshot { WidgetCenter.shared.reloadAllTimelines() }
+    }
+
     func publish(catchUp: CatchUpStore, client: BridgeClient, locale: Locale) async {
         guard catchUp.demoMode == nil else { return }
         let bridge = await client.cachedSnapshot()
-        if let grantVersion = bridge.grantVersion {
-            guard catchUp.lastSyncedAt != nil || !catchUp.engine.cards.isEmpty,
-                  let syncedAt = store.syncDate(latest: catchUp.lastSyncedAt, grantVersion: grantVersion) else { return }
-            let snapshot = Self.makeSnapshot(
-                engine: catchUp.engine, bridge: bridge, grantVersion: grantVersion, locale: locale, syncedAt: syncedAt
-            )
-            guard (try? store.saveSnapshot(snapshot)) == true else { return }
-        } else {
-            let hadSnapshot = store.loadSnapshot() != nil
-            clear()
-            guard hadSnapshot else { return }
+        guard let grantVersion = bridge.grantVersion else {
+            stopWidgetRefresh()
+            return
         }
+        guard catchUp.lastSyncedAt != nil || !catchUp.engine.cards.isEmpty,
+              let syncedAt = store.syncDate(latest: catchUp.lastSyncedAt, grantVersion: grantVersion) else { return }
+        let snapshot = Self.makeSnapshot(
+            engine: catchUp.engine, bridge: bridge, grantVersion: grantVersion, locale: locale, syncedAt: syncedAt
+        )
+        guard (try? store.saveSnapshot(snapshot)) == true else { return }
         WidgetCenter.shared.reloadAllTimelines()
     }
 
@@ -146,8 +151,7 @@ private struct SharedDataSync: ViewModifier {
             .onChange(of: catchUpStore.engine.unseenCount) { publish() }
             .task {
                 for await _ in NotificationCenter.default.notifications(named: .bridgeGrantCleared).map({ _ in () }) {
-                    inbox.clear()
-                    WidgetCenter.shared.reloadAllTimelines()
+                    inbox.stopWidgetRefresh()
                 }
             }
             .onChange(of: inbox.presentedFailure == nil) { _, dismissed in

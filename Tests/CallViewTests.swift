@@ -28,6 +28,7 @@ final class CallViewTests: XCTestCase {
 
             func openCall() {
                 open(korean ? "통화" : "Call", showing: status)
+                NotificationPrompt.dismissAfterOpeningCall()
                 XCTAssertEqual(status.label, korean ? "WebRTC 미연결 · 오프라인 미리보기" : "WebRTC not linked · Offline preview")
                 XCTAssertTrue(start.exists || start.waitForExistence(timeout: 5))
                 XCTAssertEqual(start.label, korean ? "통화 시작" : "Start call")
@@ -44,12 +45,11 @@ final class CallViewTests: XCTestCase {
                 XCTAssertFalse(app.buttons["callSignOutButton"].exists)
                 XCTAssertFalse(app.buttons["callStopButton"].exists)
 
-                let notifications = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
                 func row(_ identifier: String) -> String {
                     let element = app.descendants(matching: .any)[identifier].firstMatch
                     let deadline = Date().addingTimeInterval(30)
                     while !element.exists && Date() < deadline {
-                        if notifications.exists { notifications.buttons.firstMatch.tap() } else { app.swipeUp() }
+                        app.swipeUp()
                     }
                     XCTAssertTrue(element.exists, identifier)
                     return element.label + " " + (element.value as? String ?? "")
@@ -81,8 +81,7 @@ final class CallViewTests: XCTestCase {
             app.launch()
             defer { app.terminate() }
             XCTAssertTrue(openTab(["Call", "통화"], in: app), look.name)
-            let permission = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
-            if permission.waitForExistence(timeout: 2) { permission.buttons.firstMatch.tap() }
+            NotificationPrompt.dismissAfterOpeningCall()
 
             let start = app.buttons["callStartButton"]
             let tabBar = app.tabBars.firstMatch

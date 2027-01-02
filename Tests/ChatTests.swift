@@ -86,6 +86,53 @@ final class ChatTests: XCTestCase {
     }
 
     @MainActor
+    private func pickAgent(_ id: String, in app: XCUIApplication) {
+        app.buttons["selectAgent"].tap()
+        let button = app.buttons["agent.\(id)"].firstMatch
+        func isUncovered() -> Bool {
+            button.exists && button.isHittable && button.frame.maxY < app.frame.height * 0.8
+        }
+        if !button.waitForExistence(timeout: 2) || !isUncovered() {
+            let list = app.tables.firstMatch.exists ? app.tables.firstMatch : app.collectionViews.firstMatch
+            for _ in 0..<4 where !isUncovered() {
+                list.swipeUp()
+            }
+            for _ in 0..<4 where !isUncovered() {
+                list.swipeDown()
+            }
+        }
+        XCTAssertTrue(isUncovered(), "agent.\(id) must be reachable in picker")
+        button.tap()
+        XCTAssertTrue(button.waitForNonExistence(timeout: 5), "choosing agent.\(id) must close the picker")
+    }
+
+    @MainActor
+    func testLargestTextOpensEachChatAtItsEnd() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR", "-chat-demo",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ]
+        app.launch()
+        XCTAssertTrue(app.buttons["selectAgent"].waitForExistence(timeout: 8))
+
+        func assertAtEnd(_ last: XCUIElement, _ step: String) {
+            XCTAssertTrue(last.waitForExistence(timeout: 5), step)
+            Thread.sleep(forTimeInterval: 1)
+            XCTAssertTrue(last.isHittable, step)
+            XCTAssertFalse(app.buttons["scrollToBottom"].exists, step)
+        }
+
+        let alpha = app.scrollViews.buttons["고른 일부터 시작"].firstMatch
+        let beta = app.scrollViews.buttons["읽어 주기"].firstMatch
+        assertAtEnd(alpha, "opening Chat")
+        pickAgent("beta", in: app)
+        assertAtEnd(beta, "switching to a short conversation")
+        pickAgent("alpha", in: app)
+        assertAtEnd(alpha, "switching back to a long conversation")
+    }
+
+    @MainActor
     func testChatOpensWithLatestMessageVisibleWithoutScrolling() {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR", "-chat-demo"]
@@ -108,33 +155,13 @@ final class ChatTests: XCTestCase {
             return element.exists && element.frame.intersects(scrollView.frame)
         }
 
-        func pickAgent(id: String) {
-            selectAgent.tap()
-            let button = app.buttons["agent.\(id)"].firstMatch
-            func isUncovered() -> Bool {
-                button.exists && button.isHittable && button.frame.maxY < app.frame.height * 0.8
-            }
-            if !button.waitForExistence(timeout: 2) || !isUncovered() {
-                let list = app.tables.firstMatch.exists ? app.tables.firstMatch : app.collectionViews.firstMatch
-                for _ in 0..<4 where !isUncovered() {
-                    list.swipeUp()
-                }
-                for _ in 0..<4 where !isUncovered() {
-                    list.swipeDown()
-                }
-            }
-            XCTAssertTrue(isUncovered(), "agent.\(id) must be reachable in picker")
-            button.tap()
-            XCTAssertTrue(button.waitForNonExistence(timeout: 5), "choosing agent.\(id) must close the picker")
-        }
-
         let latestAlphaText = scrollView.staticTexts["먼저 할 일을 골라 주시면 이어서 진행하겠습니다."]
         XCTAssertTrue(
             waitUntilVisible(latestAlphaText, timeout: 2.0),
             "latest message must be visible within 2 seconds of opening Chat without scrolling"
         )
 
-        pickAgent(id: "beta")
+        pickAgent("beta", in: app)
 
         let latestBetaText = scrollView.staticTexts["어제 요청한 회의록 요약을 문서 폴더에 정리해 두었습니다."]
         XCTAssertTrue(
@@ -146,7 +173,7 @@ final class ChatTests: XCTestCase {
             "switching agents must open the conversation at its end"
         )
 
-        pickAgent(id: "alpha")
+        pickAgent("alpha", in: app)
         XCTAssertTrue(
             waitUntilVisible(latestAlphaText, timeout: 2.0),
             "switching back to a long conversation must show the latest message without scrolling"
@@ -180,6 +207,8 @@ final class ChatTests: XCTestCase {
             app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
         }
 
+        let header = app.navigationBars.firstMatch
+        let composer = app.descendants(matching: .any)["draft"].firstMatch
         XCTAssertTrue(text("배포가 끝나면 알려 줘.").waitForExistence(timeout: 5), "a turn without an origin stays a bubble")
 
         for (label, hidden, answer) in [
@@ -189,10 +218,13 @@ final class ChatTests: XCTestCase {
             ("자동 작업 · 아침 점검", "밤사이 쌓인 로그를", "실패한 작업은 없습니다.")
         ] {
             let row = line(label)
-            for _ in 0..<6 where !(row.exists && row.isHittable) {
-                app.scrollViews.firstMatch.swipeDown(velocity: .slow)
+            func isUncovered() -> Bool {
+                row.exists && row.isHittable && row.frame.minY > header.frame.maxY && row.frame.maxY < composer.frame.minY
             }
-            XCTAssertTrue(row.isHittable, label)
+            for _ in 0..<6 where !isUncovered() {
+                app.drag(to: row, whenMissing: 1)
+            }
+            XCTAssertTrue(isUncovered(), label)
             XCTAssertEqual(row.value as? String, "접힘", label)
             XCTAssertTrue(text(answer).exists, answer)
             XCTAssertFalse(text(hidden).exists, hidden)
@@ -210,6 +242,16 @@ final class ChatTests: XCTestCase {
 
     @MainActor
     func testOfflineSendShowsNoticeNearComposerWithoutScrolling() {
+        checkOfflineSend()
+    }
+
+    @MainActor
+    func testOfflineSendKeepsDraftVisibleAtLargestTextSize() {
+        checkOfflineSend(largestText: true)
+    }
+
+    @MainActor
+    private func checkOfflineSend(largestText: Bool = false) {
         let app = XCUIApplication()
         app.launchArguments = [
             "-AppleLanguages", "(en)",
@@ -217,7 +259,7 @@ final class ChatTests: XCTestCase {
             "-chat-demo",
             "-chat-demo-offline-send"
         ]
-        app.launch()
+        launch(app, largestText: largestText)
 
         let selectAgent = app.buttons["selectAgent"]
         XCTAssertTrue(selectAgent.waitForExistence(timeout: 8))
@@ -240,7 +282,7 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(notice.waitForExistence(timeout: 5), "offline send failure notice must appear")
         XCTAssertGreaterThanOrEqual(
             notice.frame.minY,
-            scrollView.frame.minY,
+            max(scrollView.frame.minY, app.navigationBars.firstMatch.frame.maxY),
             "failure notice must be visible on screen without scrolling to the top (notice: \(notice.frame), scrollView: \(scrollView.frame))"
         )
         XCTAssertLessThanOrEqual(
@@ -253,14 +295,36 @@ final class ChatTests: XCTestCase {
             120,
             "failure notice must be near the composer (notice: \(notice.frame), composer: \(composer.frame))"
         )
+        attach(XCUIScreen.main.screenshot(), named: "Offline send failure")
+        let tabs = app.tabBars.firstMatch
+        let bottom = tabs.exists && tabs.frame.minY > app.frame.midY ? tabs.frame.minY : app.frame.maxY
+        XCTAssertLessThanOrEqual(max(composer.frame.maxY, sendButton.frame.maxY), bottom, "the draft and send button must stay above the tab bar")
         XCTAssertEqual(composer.value as? String, "Offline draft check", "draft must stay in composer after failed send")
     }
 
     @MainActor
-    func testTappingMessageInputNearBottomKeepsLatestReplyAboveKeyboard() throws {
+    private func launch(_ app: XCUIApplication, largestText: Bool) {
+        if largestText {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        }
+        app.launch()
+    }
+
+    @MainActor
+    func testTappingMessageInputNearBottomKeepsLatestReplyAboveKeyboard() {
+        checkKeyboardAtBottom()
+    }
+
+    @MainActor
+    func testLatestReplyAboveKeyboardAtLargestTextSize() {
+        checkKeyboardAtBottom(largestText: true)
+    }
+
+    @MainActor
+    private func checkKeyboardAtBottom(largestText: Bool = false) {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR", "-chat-demo", "-chat-demo-origins"]
-        app.launch()
+        launch(app, largestText: largestText)
 
         let selectAgent = app.buttons["selectAgent"]
         XCTAssertTrue(selectAgent.waitForExistence(timeout: 8))
@@ -300,6 +364,7 @@ final class ChatTests: XCTestCase {
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
+        attach(XCUIScreen.main.screenshot(), named: "Latest reply above keyboard")
         XCTAssertTrue(
             visibleAboveComposer,
             "latest reply must stay visible above the keyboard and composer (latest: \(latestMessage.frame), composer: \(composer.frame), navBarMaxY: \(navBarMaxY))"
@@ -331,12 +396,29 @@ final class ChatTests: XCTestCase {
 
     @MainActor
     func testUnreachableBridgeAddressShowsClearUnclippedError() {
+        checkUnreachableBridge()
+    }
+
+    @MainActor
+    func testUnreachableBridgeAtLargestTextSize() {
+        checkUnreachableBridge(largestText: true)
+    }
+
+    @MainActor
+    private func checkUnreachableBridge(largestText: Bool = false) {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launch()
+        launch(app, largestText: largestText)
 
         let addressField = app.descendants(matching: .any)["bridgeAddress"].firstMatch
         XCTAssertTrue(addressField.waitForExistence(timeout: 8))
+        let scrollView = app.scrollViews["connectionScroll"].firstMatch
+        let composer = app.descendants(matching: .any)["draft"].firstMatch
+        XCTAssertTrue(composer.exists && scrollView.exists)
+        let restingComposerY = composer.frame.minY
+        if addressField.frame.maxY > restingComposerY || !addressField.isHittable {
+            scrollView.swipeUp(velocity: .slow)
+        }
         addressField.tap()
         addressField.typeText("https://nope.invalid:8446")
 
@@ -356,12 +438,10 @@ final class ChatTests: XCTestCase {
             "error must not show the generic pairing status-check message, got: \(status.label)"
         )
 
-        let composer = app.descendants(matching: .any)["draft"].firstMatch
-        let scrollView = app.scrollViews["connectionScroll"].firstMatch
-        XCTAssertTrue(composer.exists && scrollView.exists)
+        attach(XCUIScreen.main.screenshot(), named: "Bridge address error")
         XCTAssertGreaterThanOrEqual(
             status.frame.minY,
-            scrollView.frame.minY,
+            max(scrollView.frame.minY, app.navigationBars.firstMatch.frame.maxY),
             "error text must not be clipped at the top (status: \(status.frame), scrollView: \(scrollView.frame))"
         )
         XCTAssertLessThanOrEqual(
@@ -375,11 +455,11 @@ final class ChatTests: XCTestCase {
             "multi-line error text must not be clipped to a single line (status: \(status.frame))"
         )
         XCTAssertTrue(status.isHittable, "error text must be unobstructed and visible")
-        let window = app.windows.firstMatch
-        XCTAssertGreaterThanOrEqual(
+        XCTAssertEqual(
             composer.frame.minY,
-            window.frame.maxY - 180,
-            "requesting a pairing code should dismiss the address keyboard (composer: \(composer.frame), window: \(window.frame))"
+            restingComposerY,
+            accuracy: 1,
+            "requesting a pairing code should dismiss the address keyboard"
         )
     }
 

@@ -56,12 +56,7 @@ extension XCTestCase {
         }
         for _ in 0..<5 {
             if (element.exists || element.waitForExistence(timeout: 1)) && isVisible() { return }
-            let screen = app.frame
-            let offset = element.exists ? screen.midY - element.frame.midY : -screen.height
-            let limit = screen.height * 0.35
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            let end = start.withOffset(CGVector(dx: 0, dy: min(max(offset, -limit), limit)))
-            start.press(forDuration: 0, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.1)
+            app.drag(to: element, whenMissing: -1)
         }
         XCTAssertTrue(isVisible())
     }

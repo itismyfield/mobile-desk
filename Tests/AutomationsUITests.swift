@@ -57,7 +57,7 @@ final class AutomationsUITests: XCTestCase {
     @MainActor
     func testDiscardConfirmationOffersKeepEditingAndPreservesDraft() throws {
         let app = launchEditor(language: "en")
-        let nameField = editableField("editorNameField", in: app)
+        let nameField = app.textFields["editorNameField"].firstMatch
         XCTAssertTrue(nameField.waitForExistence(timeout: 8))
         nameField.tap()
         nameField.typeText("Morning check")
@@ -210,7 +210,7 @@ final class AutomationsUITests: XCTestCase {
         XCTAssertTrue(webRow.waitForExistence(timeout: 8), "web trigger row should appear (\(language))")
         webRow.tap()
 
-        let promptField = editableField("editorPromptField", in: app)
+        let promptField = app.textFields["editorPromptField"].firstMatch
         XCTAssertTrue(promptField.waitForExistence(timeout: 8), "prompt field should appear after selecting web trigger (\(language))")
         promptField.tap()
         promptField.typeText("Notify me on updates")
@@ -248,15 +248,6 @@ final class AutomationsUITests: XCTestCase {
             let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
             XCTAssertNotEqual(safari.state, .runningForeground, "tapping https:// validation text must never open Safari (\(language))")
         }
-    }
-
-    @MainActor
-    private func editableField(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
-        let textView = app.textViews[identifier].firstMatch
-        if textView.exists { return textView }
-        let textField = app.textFields[identifier].firstMatch
-        if textField.exists { return textField }
-        return app.textViews[identifier].firstMatch
     }
 
     @MainActor
