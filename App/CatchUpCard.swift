@@ -1091,15 +1091,6 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         return dots
     }
 
-    func visibleProgressDots(limit: Int = 12) -> [CatchUpProgressDot] {
-        let all = progressDots
-        guard all.count > limit, limit > 0 else { return all }
-        let currentIdx = all.firstIndex(where: \.isCurrent) ?? 0
-        let maxStart = all.count - limit
-        let start = min(max(0, currentIdx - limit / 2), maxStart)
-        return Array(all[start..<(start + limit)])
-    }
-
     var activePendingDispatch: CatchUpPendingUndo? {
         undoStack.last { $0.isDecisionGraceWindow }
     }

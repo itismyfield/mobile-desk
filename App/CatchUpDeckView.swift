@@ -401,7 +401,7 @@ struct CatchUpDeckOverlay: View {
 
             Spacer(minLength: 4)
 
-            headerCenterStatus
+            headerCenterStatus(cardWidth: cardWidth)
                 .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: store.activePendingDispatch?.id)
 
             Spacer(minLength: 4)
@@ -412,7 +412,7 @@ struct CatchUpDeckOverlay: View {
     }
 
     @ViewBuilder
-    private var headerCenterStatus: some View {
+    private func headerCenterStatus(cardWidth: CGFloat) -> some View {
         if let pending = store.activePendingDispatch {
             HStack(spacing: 8) {
                 Circle()
@@ -434,6 +434,8 @@ struct CatchUpDeckOverlay: View {
             )
             .accessibilityIdentifier("catchUpPendingStatusCaption")
         } else {
+            let awaitingReserve: CGFloat = store.engine.awaitingAgentReplyCount > 0 ? 72 : 0
+            let maxDotsWidth = max(60, cardWidth - 184 - awaitingReserve)
             VStack(spacing: 4) {
                 Text("catchUpDeckTitle")
                     .font(.subheadline.weight(.semibold))
@@ -444,12 +446,13 @@ struct CatchUpDeckOverlay: View {
                 if store.engine.currentCard != nil {
                     HStack(spacing: 8) {
                         if !dynamicTypeSize.isAccessibilitySize {
-                            progressDots
+                            progressDots(maxWidth: maxDotsWidth)
                         }
                         Text(verbatim: "\(store.engine.progressCurrentPosition)/\(max(1, store.engine.progressTotal))")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondaryText)
                             .monospacedDigit()
+                            .fixedSize(horizontal: true, vertical: false)
                             .accessibilityIdentifier("catchUpProgressCounter")
 
                         if store.engine.awaitingAgentReplyCount > 0 {
@@ -471,16 +474,22 @@ struct CatchUpDeckOverlay: View {
         }
     }
 
-    private var progressDots: some View {
-        let visibleDots = store.engine.visibleProgressDots()
-        return HStack(spacing: 4) {
-            ForEach(visibleDots) { dot in
+    private func progressDots(maxWidth: CGFloat) -> some View {
+        let dots = store.engine.progressDots
+        let standardTotal = CGFloat(max(0, dots.count - 1)) * 10 + 16
+        let scale = standardTotal > maxWidth && standardTotal > 0 ? maxWidth / standardTotal : 1
+        let dotWidth = 6 * scale
+        let currentWidth = 16 * scale
+        let dotHeight = max(4, 6 * scale)
+        let spacing = 4 * scale
+        return HStack(spacing: spacing) {
+            ForEach(dots) { dot in
                 Capsule(style: .continuous)
                     .fill(dotColor(for: dot))
-                    .frame(width: dot.isCurrent ? 16 : 6, height: 6)
+                    .frame(width: dot.isCurrent ? currentWidth : dotWidth, height: dotHeight)
             }
         }
-        .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: visibleDots)
+        .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: dots)
         .accessibilityHidden(true)
     }
 

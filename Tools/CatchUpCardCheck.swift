@@ -446,24 +446,37 @@ enum CatchUpCardCheck {
             "failed opinion on empty activeOrder restores single highlighted dot"
         )
 
-        let manyCards = (0..<15).map { idx in
-            CatchUpCard(
-                id: "many-\(idx)",
-                sourceLabel: "Agent",
-                agentID: "agent",
-                title: "Card \(idx)",
-                summary: "Summary",
-                status: .completed
-            )
-        }
-        var manyEngine = CatchUpDeckEngine(cards: manyCards)
-        for _ in 0..<14 {
-            _ = manyEngine.swipeCurrentCard(.right, now: t0)
-        }
-        let windowed = manyEngine.visibleProgressDots(limit: 12)
+        var twelveEngine = CatchUpDeckEngine(cards: CatchUpSampleData.twelveCardDeck())
         try check(
-            windowed.count == 12 && windowed.last?.isCurrent == true && windowed.last?.index == 14,
-            "visibleProgressDots slides window so 15/15 highlights the last visible dot"
+            twelveEngine.progressCurrentPosition == 1 && twelveEngine.progressTotal == 12
+                && twelveEngine.progressDots.count == 12 && twelveEngine.progressDots.firstIndex(where: \.isCurrent) == 0,
+            "12-card deck starts at 1/12 with 12 dots and index 0 highlighted"
+        )
+        _ = twelveEngine.swipeCurrentCard(.right, now: t0)
+        let twelveExID = twelveEngine.beginInlineExchange(cardID: threeOpt.id, replyText: "확인 부탁", keepsDecisionOpen: true)
+        _ = twelveEngine.advanceAfterOpinionSent(cardID: threeOpt.id, now: t0.addingTimeInterval(0.2))
+        twelveEngine.deliverOpinionAgentReply(cardID: threeOpt.id, exchangeID: twelveExID, replyText: "정리했습니다.")
+        try check(
+            twelveEngine.progressCurrentPosition == 3 && twelveEngine.progressTotal == 13
+                && twelveEngine.progressDots.count == 13 && twelveEngine.progressDots.firstIndex(where: \.isCurrent) == 2
+                && twelveEngine.progressDots[12].cardID == threeOpt.id && twelveEngine.progressDots[12].triage == .agentReplyArrived,
+            "after question reply on 12-card deck, 3/13 shows all 13 dots with index 2 highlighted"
+        )
+        for step in 1...5 {
+            _ = twelveEngine.swipeCurrentCard(.right, now: t0.addingTimeInterval(Double(step)))
+        }
+        try check(
+            twelveEngine.progressCurrentPosition == 8 && twelveEngine.progressTotal == 13
+                && twelveEngine.progressDots.count == 13 && twelveEngine.progressDots.firstIndex(where: \.isCurrent) == 7,
+            "advancing to 8/13 keeps all 13 dots with index 7 (8th dot) highlighted"
+        )
+        for step in 6...10 {
+            _ = twelveEngine.swipeCurrentCard(.right, now: t0.addingTimeInterval(Double(step)))
+        }
+        try check(
+            twelveEngine.progressCurrentPosition == 13 && twelveEngine.progressTotal == 13
+                && twelveEngine.progressDots.count == 13 && twelveEngine.progressDots.firstIndex(where: \.isCurrent) == 12,
+            "advancing to 13/13 keeps all 13 dots with index 12 (last dot) highlighted"
         )
 
         try check(

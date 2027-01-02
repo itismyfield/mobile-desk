@@ -219,6 +219,80 @@ final class CatchUpUITests: XCTestCase {
         XCTAssertEqual(dotsAtFourOfFour.highlightedIndex, 3, "4/4 counter must highlight the last dot")
     }
 
+    @MainActor
+    func testProgressDotsMatchCounterWithMoreThanTwelveCards() throws {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-AppleLanguages", "(en)",
+            "-AppleLocale", "en_US",
+            "-language", "en",
+            "-catchup-demo", "many-cards"
+        ]
+        app.launch()
+        XCTAssertTrue(app.buttons["catchUpCloseButton"].waitForExistence(timeout: 8))
+
+        let counter = app.staticTexts["catchUpProgressCounter"]
+        XCTAssertTrue(counter.waitForExistence(timeout: 5))
+        XCTAssertEqual(counter.label, "1/12")
+
+        let rightHint = app.buttons["catchUpSwipeRightButton"]
+        XCTAssertTrue(rightHint.waitForExistence(timeout: 5))
+        rightHint.tap()
+
+        let secondCardOption = app.buttons["catchUpChoiceOption-opt-note"]
+        XCTAssertTrue(secondCardOption.waitForExistence(timeout: 6))
+
+        let composer = app.textFields["catchUpReplyTextField"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        composer.typeText("Any updates?")
+        let sendButton = app.buttons["catchUpSendReplyButton"]
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 3))
+        sendButton.tap()
+
+        func waitForCounter(_ expected: String, timeout: TimeInterval = 10) {
+            let predicate = NSPredicate(format: "label == %@", expected)
+            let expectation = XCTNSPredicateExpectation(predicate: predicate, object: counter)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, "expected counter \(expected)")
+        }
+
+        func attachShot(_ name: String) {
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        waitForCounter("3/13", timeout: 10)
+        Thread.sleep(forTimeInterval: 0.5)
+        attachShot("progress-3-of-13")
+        let dotsAtThreeOfThirteen = try measureProgressDots(in: app, counter: counter)
+        XCTAssertEqual(dotsAtThreeOfThirteen.count, 13, "3/13 counter must render all 13 progress dots")
+        XCTAssertEqual(dotsAtThreeOfThirteen.highlightedIndex, 2, "3/13 counter must highlight the 3rd dot")
+
+        for step in 4...8 {
+            XCTAssertTrue(rightHint.waitForExistence(timeout: 5))
+            rightHint.tap()
+            waitForCounter("\(step)/13", timeout: 6)
+        }
+        Thread.sleep(forTimeInterval: 0.5)
+        attachShot("progress-8-of-13")
+        let dotsAtEightOfThirteen = try measureProgressDots(in: app, counter: counter)
+        XCTAssertEqual(dotsAtEightOfThirteen.count, 13, "8/13 counter must render all 13 progress dots")
+        XCTAssertEqual(dotsAtEightOfThirteen.highlightedIndex, 7, "8/13 counter must highlight the 8th dot")
+
+        for step in 9...13 {
+            XCTAssertTrue(rightHint.waitForExistence(timeout: 5))
+            rightHint.tap()
+            waitForCounter("\(step)/13", timeout: 6)
+        }
+        Thread.sleep(forTimeInterval: 0.5)
+        attachShot("progress-13-of-13")
+        let dotsAtThirteenOfThirteen = try measureProgressDots(in: app, counter: counter)
+        XCTAssertEqual(dotsAtThirteenOfThirteen.count, 13, "13/13 counter must render all 13 progress dots")
+        XCTAssertEqual(dotsAtThirteenOfThirteen.highlightedIndex, 12, "13/13 counter must highlight the 13th dot")
+    }
+
     private struct RenderedProgressDots {
         let count: Int
         let highlightedIndex: Int
