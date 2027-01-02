@@ -16,9 +16,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private var engineRetry: Task<Void, Never>?
     private var monitor: NWPathMonitor?
     private var lastPath: NWPath?
-    private var applied = NetworkPlan()
-    private var desired = NetworkPlan()
-    private var applying = false
+    private var plans = NetworkPlanUpdates()
+    private var planRetry: DispatchWorkItem?
     private var session = ReflectionSession()
     private var scheduledExpiry: ContinuousClock.Instant?
     private var expiry: Task<Void, Never>?
@@ -34,16 +33,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             goalPresenter.clear()
             return generation
         }
-        let initial = NetworkPlan()
-        setTunnelNetworkSettings(initial.settings()) { [self] error in
+        let initial = NetworkPlanUpdates()
+        setTunnelNetworkSettings(initial.applied.settings()) { [self] error in
             if let error {
                 completionHandler(error)
                 return
             }
             queue.sync {
                 guard id == generation else { return }
-                applied = initial
-                desired = initial
+                plans = initial
                 backend = BackendState()
                 reflected = 0
                 loginRequestedAt = nil
@@ -124,7 +122,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         }, config: { [weak self] plan in
             self?.queue.async { [weak self] in
                 guard let self, self.generation == id else { return }
-                self.desired = plan
+                self.plans.desired = plan
                 if plan.subnetConflict { self.disarm() }
                 self.applyNext(id)
             }
@@ -166,17 +164,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     }
 
     private func applyNext(_ id: Int) {
-        guard !applying, desired != applied else { return }
-        let plan = desired
-        applying = true
+        planRetry?.cancel()
+        planRetry = nil
+        guard let plan = plans.begin() else { return }
         setTunnelNetworkSettings(plan.settings()) { [weak self] error in
             self?.queue.async { [weak self] in
                 guard let self, self.generation == id else { return }
-                self.applying = false
-                if error == nil {
-                    self.applied = plan
+                switch self.plans.finish(plan, succeeded: error == nil) {
+                case .done:
+                    break
+                case .applyLatest:
+                    self.applyNext(id)
+                case .retry:
+                    let retry = DispatchWorkItem { [weak self] in
+                        guard let self, self.generation == id else { return }
+                        self.applyNext(id)
+                    }
+                    self.planRetry = retry
+                    self.queue.asyncAfter(deadline: .now() + 5, execute: retry)
                 }
-                if plan != self.desired { self.applyNext(id) }
             }
         }
     }
@@ -218,7 +224,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             bridge?.stop(reason: reason.linkEndDetail)
             bridge = nil
             goalPresenter.clear()
-            applying = false
+            planRetry?.cancel()
+            planRetry = nil
             loginRequestedAt = nil
             backend = BackendState(state: "Stopped")
         }
@@ -226,7 +233,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     }
 
     private var ready: Bool {
-        NetworkPlan.isLocalReady(bridgeActive: bridge != nil, desired: desired, applied: applied)
+        NetworkPlan.isLocalReady(bridgeActive: bridge != nil, desired: plans.desired, applied: plans.applied)
     }
 
     private struct MessageReply: @unchecked Sendable {
@@ -344,7 +351,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         let now = ContinuousClock.now
         session.expire(now: now)
         defer { scheduleExpiry() }
-        let routeError: TunnelRejection? = desired.subnetConflict ? .subnetConflict : (ready ? nil : .unavailable)
+        let routeError: TunnelRejection? = plans.desired.subnetConflict ? .subnetConflict : (ready ? nil : .unavailable)
         switch command {
         case .capabilities:
             return .capabilities(session.capabilities)
@@ -370,7 +377,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 state: backend.state, selfName: backend.selfName,
                 tailscaleIPs: backend.tailscaleIPs, peers: backend.peers,
                 peerList: backend.peerList,
-                ready: ready, armed: session.reflection != nil, subnetConflict: desired.subnetConflict,
+                ready: ready, armed: session.reflection != nil, subnetConflict: plans.desired.subnetConflict,
                 txPackets: traffic.tx, rxPackets: traffic.rx, reflectedPackets: reflected,
                 footprint: memory.footprint, peakFootprint: memory.peak
             ))

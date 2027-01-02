@@ -1,0 +1,25 @@
+{
+  "numbers": {"a": [100, 999], "b": [100, 999]},
+  "steps": [
+    {"open": "app"},
+    {"tap": "^설정$"},
+    {"tap": "^Mobile Desk VPN$"},
+    {"tap": "^Tailscale 상태"},
+    {"see": "^Tailscale 상태\\W+연결됨", "within": 60},
+    {"batch": [
+      {"op": "open", "app": "safari"},
+      {"op": "wait_for_text", "text": "새로운 탭", "exact": true, "timeout_ms": 15000},
+      {"op": "tap_text", "text": "새로운 탭", "exact": true},
+      {"op": "wait_for_text", "text": "주소", "exact": true},
+      {"op": "tap_text", "text": "주소", "exact": true},
+      {"op": "wait_for_stable"},
+      {"op": "type", "text": "http://100.100.100.100/?check={a}{b}"}
+    ]},
+    {"see": "^(?:http://)?100\\.100\\.100\\.100/\\?check={a}{b}$"},
+    {"see": "^(이동|Go|Return)$"},
+    {"gone": "^Tailscale\\b"},
+    {"tap": "^(이동|Go|Return)$"},
+    {"gone": "^(이동|Go|Return)$"},
+    {"see": "^Tailscale\\b", "within": 90}
+  ]
+}

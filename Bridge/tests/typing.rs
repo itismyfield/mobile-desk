@@ -1,5 +1,5 @@
 use mobile_call_bridge::control::batch::{
-    BatchAction, BatchError, BatchSpec, execute_batch_with_options,
+    ActionChannel, BatchAction, BatchError, BatchSpec, SHIFT_USAGE, execute_batch_with_options,
 };
 
 #[path = "support/phone.rs"]
@@ -133,4 +133,63 @@ async fn a_field_that_shows_up_empty_after_typing_stops_before_return() {
         Err(BatchError::TextUnconfirmed { .. })
     ));
     assert_eq!(did(&phone), (0, 1, 0));
+}
+
+#[tokio::test]
+async fn safari_url_uses_keys_without_requesting_paste_permission() {
+    let url = "http://100.100.100.100/?check=123456";
+    let mut actions = type_then_return(url);
+    actions.insert(
+        0,
+        BatchAction::Open {
+            bundle_id: "com.apple.mobilesafari".into(),
+            url: None,
+        },
+    );
+
+    let mut phone = FakePhone::with_fields(["검색", "주소"]);
+    phone.state().drops_paste = true;
+    let err = run(&mut phone, actions.clone()).await.unwrap_err();
+    assert!(matches!(
+        err,
+        BatchError::TextUnconfirmed { executed: 1, .. }
+    ));
+    assert_eq!(did(&phone), (0, 0, 0));
+    {
+        let state = phone.state();
+        assert!(state.pasteboard.is_empty());
+        assert!(!state.prepared.contains(&ActionChannel::Paste));
+        assert_eq!(state.presses(SHIFT_USAGE), 2);
+        assert_eq!(state.presses(0x38), 4);
+        assert_eq!(state.presses(0x27), 8);
+    }
+
+    let mut phone = FakePhone::with_fields(["검색", "주소"]);
+    let field = element("TextField", "주소", 400.0, 90.0);
+    let mut filled = field.clone();
+    filled.value = Some(url.into());
+    phone.state().reads = [
+        Read::Screen(screen(vec![field])),
+        Read::Screen(screen(vec![filled])),
+    ]
+    .into();
+    assert_eq!(run(&mut phone, actions).await, Ok(3));
+    assert!(phone.state().pasteboard.is_empty());
+    assert_eq!(did(&phone), (0, 0, 1));
+}
+
+#[tokio::test]
+async fn explicit_paste_and_typing_outside_safari_keep_their_input_method() {
+    let url = "https://example.org/";
+    let mut phone = FakePhone::with_fields(["검색", "주소"]);
+    let actions = serde_json::from_value(serde_json::json!([
+        {"op":"open", "bundle_id":"com.apple.mobilesafari"},
+        {"op":"paste", "text":url},
+        {"op":"type", "text":"검색"},
+        {"op":"open", "bundle_id":"com.apple.mobilenotes"},
+        {"op":"type", "text":url}
+    ]))
+    .unwrap();
+    assert_eq!(run(&mut phone, actions).await, Ok(5));
+    assert_eq!(phone.state().fields[1].text, format!("{url}검색{url}"));
 }

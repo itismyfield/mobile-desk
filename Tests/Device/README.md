@@ -27,7 +27,7 @@ Each JSON file here is one check that a runner plays on a test iPad before a cha
 | `numbers` | Random whole numbers, picked again each time the steps are played. Each name is one lowercase letter with its lowest and highest value: `{"a": [12, 31]}`. |
 | `repeat` | How many times to play all the steps, from 1 to 5. The default is 1. |
 
-Write `{a}` in `tap`, `see`, `gone` or `say` to use a number, and `{a*b}` to use a product. A product has no thousands separator, but Calculator shows one, so pick numbers with a product below 1000 or use text that does not depend on it.
+Write `{a}` in `tap`, `see`, `gone`, `say`, `timeout_shows` or the text of a `batch` action to use a number, and `{a*b}` to use a product. A product has no thousands separator, but Calculator shows one, so pick numbers with a product below 1000 or use text that does not depend on it.
 
 ## Steps
 
@@ -45,6 +45,7 @@ A step is an object with exactly one of these:
 | `start` | name | Starts a timer. |
 | `stop` | name | Stops the timer that `start` began and records the seconds. |
 | `clear_calculator` | `true` | Opens Calculator and clears it, so an old result cannot pass the check. |
+| `batch` | list of actions | Runs the actions in one `control-ctl batch`, built from the commit being checked. Fails if the batch fails. |
 | `restart` | `true` | Quits Mobile Desk and opens it again. The iPad does not restart. |
 
 These fields can be added to a step:
@@ -53,8 +54,13 @@ These fields can be added to a step:
 | --- | --- | --- |
 | `within` | `see`, `gone` | Seconds to wait. The default is 15. |
 | `max` | `stop` | The check fails if the timer shows more seconds than this. Without it, the time is only recorded. |
+| `timeout_shows` | `batch` | Pattern. The step passes only if the last wait times out, the result names the text it waited for, and the screen in the result has text that matches the pattern. |
 
 A pattern is a Python regular expression that can match part of a label. Use `^` and `$` to match a whole label or line. In JSON, write a backslash twice.
+
+The actions in `batch` are `open`, `tap_text`, `type`, `wait_for_text`, `wait_for_text_gone` and `wait_for_stable`, written as `control-ctl` takes them. `open` takes `"app"` with one of the names above instead of a bundle ID, and `tap_text` needs `"exact": true`. The other steps use a fixed copy of `control-ctl`, so only `batch` checks changes to it.
+
+To enter a web address without a paste prompt, open Safari and use `type` in the same batch. Addresses starting with `http://` or `https://` that contain only printable ASCII characters and no spaces use keyboard events. Check the full address and wait for the on-screen Go key to return before tapping it.
 
 After the last step, or when a step fails, the runner ends the call and goes to the Home Screen.
 
