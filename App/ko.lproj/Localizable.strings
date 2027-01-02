@@ -765,3 +765,4 @@
 "chatModelChangedDeferred" = "모델을 저장했습니다. 다음 답변부터 적용됩니다.";
 "chatModelUnchanged" = "이미 같은 모델을 쓰고 있습니다.";
 "chatModelChangeFailed" = "모델을 바꾸지 못했습니다. 다시 시도하세요.";
+"callScreenSharePanelStillOpen" = "공유 창이 아직 열려 있습니다. 창 바깥을 누르면 닫히고 통화가 이어집니다.";
