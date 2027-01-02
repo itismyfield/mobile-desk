@@ -138,10 +138,10 @@ final class CatchUpUITests: XCTestCase {
         rightHint.tap()
         let secondCardOption = app.buttons["catchUpChoiceOption-opt-note"]
         XCTAssertTrue(secondCardOption.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["catchUpPendingStatusCaption"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["catchUpPendingStatusCaption"].exists)
 
         let undo = app.buttons["catchUpUndoButton"]
-        XCTAssertTrue(undo.waitForExistence(timeout: 3))
+        XCTAssertTrue(undo.isEnabled)
         undo.tap()
         XCTAssertTrue(app.buttons["catchUpChoiceOption-opt-now"].waitForExistence(timeout: 5))
 
