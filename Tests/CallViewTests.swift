@@ -92,6 +92,107 @@ final class CallViewTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testTypedCallReplyAndMemoryNoticeAppearOnScreen() {
+        continueAfterFailure = false
+        for large in [false, true] {
+            let app = XCUIApplication()
+            app.launchArguments = [
+                "-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR", "-language", "ko",
+                "-UIPreferredContentSizeCategoryName",
+                large ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL",
+                "-memory-demo", "sample", "-call-reply-demo"
+            ]
+            app.launch()
+            defer { app.terminate() }
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                XCUIDevice.shared.orientation = .landscapeLeft
+            }
+
+            func bringIntoView(_ element: XCUIElement, searchUpFirst: Bool = false) {
+                let tabBar = app.tabBars.firstMatch
+                let bottomLimit = tabBar.exists && tabBar.frame.minY > app.frame.midY ? tabBar.frame.minY : app.frame.maxY
+                func visible() -> Bool {
+                    element.exists && element.isHittable && element.frame.maxY <= bottomLimit
+                }
+                if visible() { return }
+                if searchUpFirst {
+                    for _ in 0..<8 where !visible() {
+                        if element.exists { break }
+                        app.swipeDown()
+                    }
+                }
+                for _ in 0..<8 where !visible() {
+                    if element.exists {
+                        let offset = app.frame.midY - element.frame.midY
+                        let limit = app.frame.height * 0.35
+                        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                        let end = start.withOffset(CGVector(dx: 0, dy: min(max(offset, -limit), limit)))
+                        start.press(forDuration: 0, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.1)
+                    } else {
+                        app.swipeUp()
+                    }
+                }
+                XCTAssertTrue(visible(), "could not reveal element (large=\(large))")
+            }
+
+            let memoriesButton = app.buttons["callInjectedMemoriesButton"]
+            bringIntoView(memoriesButton)
+            memoriesButton.tap()
+            let closeMemories = app.buttons["injectedMemoriesClose"]
+            XCTAssertTrue(closeMemories.waitForExistence(timeout: 5), "memories sheet did not open")
+            let bikeRack = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS %@", "Bike rack")).firstMatch
+            XCTAssertTrue(bikeRack.waitForExistence(timeout: 5), "missing Bike rack in memories sheet")
+            closeMemories.tap()
+
+            func send(_ text: String, searchUpFirst: Bool = false) {
+                let field = app.textFields["callTextInput"]
+                bringIntoView(field, searchUpFirst: searchUpFirst)
+                field.tap()
+                field.typeText(text)
+                let button = app.buttons["callTextSendButton"]
+                XCTAssertTrue(button.waitForExistence(timeout: 5), "missing send button (large=\(large))")
+                XCTAssertTrue(button.isHittable, "send button covered by keyboard (large=\(large))")
+                button.tap()
+            }
+
+            func assertVisible(_ element: XCUIElement, _ label: String) {
+                XCTAssertTrue(element.waitForExistence(timeout: 8), "missing \(label) (large=\(large))")
+                let keyboardFrame = app.keyboards.firstMatch.exists ? app.keyboards.firstMatch.frame : .zero
+                let navFrame = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame : .zero
+                XCTAssertTrue(
+                    element.isHittable,
+                    "off-screen \(label) (large=\(large)): frame=\(element.frame) keyboard=\(keyboardFrame) nav=\(navFrame)"
+                )
+                if app.keyboards.firstMatch.exists {
+                    XCTAssertLessThanOrEqual(
+                        element.frame.maxY, keyboardFrame.minY,
+                        "covered by keyboard \(label) (large=\(large)): frame=\(element.frame) keyboard=\(keyboardFrame)"
+                    )
+                }
+                if app.navigationBars.firstMatch.exists {
+                    XCTAssertGreaterThanOrEqual(
+                        element.frame.minY, navFrame.maxY - 2,
+                        "above nav bar \(label) (large=\(large)): frame=\(element.frame) nav=\(navFrame)"
+                    )
+                }
+            }
+
+            send("sample check 157", searchUpFirst: true)
+            let reply = app.descendants(matching: .any)["callInkText"].firstMatch
+            assertVisible(reply, "call reply 751")
+            XCTAssertTrue(reply.label.contains("751"), "unexpected reply label: \(reply.label)")
+            attach(app.screenshot(), named: "call-reply-\(large ? "large" : "normal")")
+
+            send("remember 258")
+            let notice = app.descendants(matching: .any)["callMemoryNotice"].firstMatch
+            assertVisible(notice, "memory notice")
+            XCTAssertTrue(notice.label.contains("기억했습니다 ·"), "unexpected memory notice: \(notice.label)")
+            attach(app.screenshot(), named: "call-memory-notice-\(large ? "large" : "normal")")
+        }
+    }
+
     private func hasEllipsis(_ pixels: Pixels) -> Bool {
         let counts = counts(of: pixels, in: pixels.all)
         let background = luminance(background(of: counts))

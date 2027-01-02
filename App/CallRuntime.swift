@@ -129,10 +129,20 @@ final class CallRuntime: SkydiveCommandHost {
     var desiredCallActive = false
     var lastSyncedCallActive: Bool?
     var callActiveSyncTask: Task<Void, Never>?
-    var inkText: String?
+    var inkText: String? {
+        didSet {
+            if inkText != nil { inkRevision &+= 1 }
+        }
+    }
+    var inkRevision = 0
     var goalText: String?
     var liveActivityText: String?
-    var memoryNotice: String?
+    var memoryNotice: String? {
+        didSet {
+            if memoryNotice != nil { memoryNoticeRevision &+= 1 }
+        }
+    }
+    var memoryNoticeRevision = 0
     var injectedMemories = [CallInstructionAssembler.MemoryNote]()
     var injectedMemoryState = CallMemoryLoadState.idle
     var memoryNoticeTask: Task<Void, Never>?
@@ -250,6 +260,7 @@ final class CallRuntime: SkydiveCommandHost {
     var failedBridgeUtteranceOriginID: String?
     #if DEBUG
     var modelSheetDemoActive = false
+    var replyDemoActive = false
     #endif
     let connectedTunnel: ConnectedTunnel
     let combinedRoute: CombinedTunnelControlAdapter

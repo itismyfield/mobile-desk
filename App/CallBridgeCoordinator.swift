@@ -194,6 +194,26 @@ extension CallRuntime {
             ))
         }
     }
+
+    func applyReplyDemo() {
+        replyDemoActive = true
+        isScreenSharing = true
+        setActiveAudioModeForBridge(.a2dpMediaCoexistence)
+        let memories = [CallInstructionAssembler.MemoryNote(text: "My bike rack number is 731", approved: true, topic: "Bike rack")]
+        Task { [weak self] in
+            guard let self else { return }
+            try? await self.coordinator.startCall(
+                route: .direct,
+                baseRules: Self.baseRules,
+                profile: CallProfile(),
+                memories: memories,
+                computerVideoSize: (400, 300)
+            )
+            self.injectedMemories = memories
+            self.injectedMemoryState = .loaded(memories.count)
+            self.publish()
+        }
+    }
     #endif
 
     func bridgeSpeechPlaybackDidFinish(finished: Bool = true) {
@@ -342,6 +362,51 @@ extension CallRuntime {
     }
 
     func connectScreenControl(request: CallStartRequest, connectionID id: Int) async throws {
+        #if DEBUG
+        if replyDemoActive {
+            let layout = ScreenVideoLayout(screenWidth: 400, screenHeight: 300)!
+            let hooks = ScreenControlCallLoop.Hooks(
+                capture: { _ in
+                    ScreenControlFrame(
+                        format: .jpeg,
+                        bytes: Data([0]),
+                        layout: layout,
+                        look: .init(front: .init(pid: 1, isMobileDesk: true), picture: nil),
+                        settled: true
+                    )
+                },
+                look: { .init(front: .init(pid: 1, isMobileDesk: true), picture: nil) },
+                dispatch: { _ in true },
+                speak: { @MainActor [weak self] text in
+                    guard let self, self.connectionID == id else { return }
+                    self.inkText = text
+                },
+                goal: { @MainActor [weak self] text in
+                    guard let self, self.connectionID == id else { return }
+                    self.updateGoal(text)
+                },
+                act: { @MainActor [weak self] request in
+                    await self?.runAction(request, callID: id) ?? .init(succeeded: false, lines: [])
+                },
+                hardStop: {},
+                teardown: {}
+            )
+            let loop = ScreenControlCallLoop(
+                model: CallReplyDemoModel(),
+                instructions: request.packet.instructions,
+                context: screenControlContext,
+                hooks: hooks
+            )
+            screenControlContext = .init()
+            activeBridgeCall = ActiveBridgeCallState(
+                connectionID: id,
+                backend: .screenControl(loop),
+                audioPolicy: CallAudioPolicy(routeMode: .a2dpMediaCoexistence)
+            )
+            sessionStartedConnectionID = id
+            return
+        }
+        #endif
         guard let screenControlModel, request.computerVideoSize != nil, isScreenSharing,
               let audioMode = activeAudioMode else { throw Failure.unavailable }
         let policy = CallAudioPolicy(routeMode: audioMode)
@@ -1136,3 +1201,28 @@ extension CallRuntime {
         }
     }
 }
+
+#if DEBUG
+private struct CallReplyDemoModel: ScreenControlModelClient {
+    func turn(_ input: ScreenControlTurn) async throws -> AsyncThrowingStream<ScreenControlEvent, any Error> {
+        let prompt = input.prompt
+        let hasActions = !input.actions.isEmpty
+        return AsyncThrowingStream { stream in
+            if prompt.contains("remember") && !hasActions {
+                if let request = CallActionRequest(name: "remember", markerValue: "Lucky|\(prompt)") {
+                    stream.yield(.command(.action(request)))
+                }
+            } else if prompt.contains("remember") {
+                stream.yield(.command(.answer("Saved \(prompt)")))
+            } else {
+                let digits = prompt.filter(\.isNumber)
+                let reply = digits.isEmpty ? prompt : String(digits.reversed())
+                stream.yield(.command(.goal("Sample reply")))
+                stream.yield(.command(.answer(reply)))
+            }
+            stream.yield(.completed(.now))
+            stream.finish()
+        }
+    }
+}
+#endif

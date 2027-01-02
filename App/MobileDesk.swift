@@ -382,6 +382,8 @@ struct MobileDesk: App {
         }
         if let demo = CallAISelectorDemoMode.fromProcessArguments() {
             runtime.applyModelSheetDemo(demo)
+        } else if ProcessInfo.processInfo.arguments.contains("-call-reply-demo") {
+            runtime.applyReplyDemo()
         } else if let taskDemo = CallTaskStatusController.demoState() {
             runtime.taskStatus.applyDemoCard(taskDemo)
         }

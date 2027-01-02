@@ -48,7 +48,8 @@ final class DeskWindows {
             if windows.isEmpty {
                 state.showsCallAISelector = CallAISelectorDemoMode.fromProcessArguments() != nil
                 if state.showsCallAISelector || CallTaskStatusController.demoState() != nil
-                    || ProcessInfo.processInfo.arguments.contains("-call-panel-notice-demo") {
+                    || ProcessInfo.processInfo.arguments.contains("-call-panel-notice-demo")
+                    || ProcessInfo.processInfo.arguments.contains("-call-reply-demo") {
                     state.tab = .call
                 }
             }

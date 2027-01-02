@@ -23,28 +23,35 @@ struct CallView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if let text = runtime.inkText {
-                    Label {
-                        Text(verbatim: text).font(.body).textSelection(.enabled)
-                    } icon: {
-                        Image(systemName: "text.bubble.fill").foregroundStyle(.activeText)
+            ScrollViewReader { proxy in
+                List {
+                    if let text = runtime.inkText {
+                        Label {
+                            Text(verbatim: text)
+                                .font(.body)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        } icon: {
+                            Image(systemName: "text.bubble.fill").foregroundStyle(.activeText)
+                        }
+                        .accessibilityIdentifier("callInkText")
+                        .id("callInkText")
                     }
-                }
-                if let notice = runtime.memoryNotice {
-                    Label {
-                        Text(verbatim: notice)
-                            .font(.footnote)
-                            .foregroundStyle(.secondaryText)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
-                            .truncationMode(.tail)
-                    } icon: {
-                        Image(systemName: "brain")
-                            .font(.footnote)
-                            .foregroundStyle(.secondaryText)
+                    if let notice = runtime.memoryNotice {
+                        Label {
+                            Text(verbatim: notice)
+                                .font(.footnote)
+                                .foregroundStyle(.secondaryText)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                                .truncationMode(.tail)
+                        } icon: {
+                            Image(systemName: "brain")
+                                .font(.footnote)
+                                .foregroundStyle(.secondaryText)
+                        }
+                        .accessibilityIdentifier("callMemoryNotice")
+                        .id("callMemoryNotice")
                     }
-                    .accessibilityIdentifier("callMemoryNotice")
-                }
                 if let replyNotice = runtime.notificationReplyNotice {
                     Label {
                         Text(verbatim: replyNotice)
@@ -83,6 +90,7 @@ struct CallView: View {
                             .foregroundStyle(.warningText)
                     }
                     .accessibilityIdentifier("callSetupNotice")
+                    .id("callSetupNotice")
                 }
                 if let unsent = runtime.failedBridgeUtterance, runtime.isPCAgentCallActive {
                     HStack(spacing: 8) {
@@ -160,6 +168,20 @@ struct CallView: View {
                 settingsSection
                 if let summary = runtime.summary { profileSection(summary) }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: runtime.inkRevision) {
+                if runtime.inkText != nil { scrollToTopFeedback("callInkText", using: proxy) }
+            }
+            .onChange(of: runtime.memoryNoticeRevision) {
+                if runtime.memoryNotice != nil { scrollToTopFeedback("callMemoryNotice", using: proxy) }
+            }
+            .onChange(of: runtime.setupNotice) { _, notice in
+                if let notice, notice != runtime.inkText { scrollToTopFeedback("callSetupNotice", using: proxy) }
+            }
+            .onChange(of: draftFocused) { _, focused in
+                if focused { scrollToFeedback("callComposer", anchor: .bottom, using: proxy) }
+            }
+            }
             .modifier(ReadableColumn())
             .modifier(ProfilePrivacy())
             .modifier(RegularWidthOpaqueTopBar())
@@ -208,7 +230,8 @@ struct CallView: View {
             errorCode = nil
             #if os(iOS)
             #if DEBUG
-            if CallAISelectorDemoMode.fromProcessArguments() == nil && CallTaskStatusController.demoState() == nil {
+            if CallAISelectorDemoMode.fromProcessArguments() == nil && CallTaskStatusController.demoState() == nil
+                && !ProcessInfo.processInfo.arguments.contains("-call-reply-demo") {
                 Task { await runtime.requestNotificationPermissionIfNeeded() }
             }
             #else
@@ -504,53 +527,6 @@ struct CallView: View {
                         }
                         .tint(.dangerFill)
                         .accessibilityIdentifier("callStopButton")
-                        if case .live = runtime.state {
-                            if dynamicTypeSize.isAccessibilitySize {
-                                VStack(spacing: 8) {
-                                    TextField(profileText("통화 중 글 입력", "Type a message in call", locale: locale), text: $draft.text)
-                                        .textFieldStyle(.roundedBorder)
-                                        .multilineTextAlignment(.leading)
-                                        .focused($draftFocused)
-                                        .accessibilityIdentifier("callTextInput")
-                                        .background {
-                                            Color.clear
-                                                .frame(minHeight: 44)
-                                                .contentShape(Rectangle())
-                                                .onTapGesture { draftFocused = true }
-                                        }
-                                        .disabled(!interactive)
-                                    Button {
-                                        submitText()
-                                    } label: {
-                                        Text(verbatim: profileText("보내기", "Send", locale: locale)).frame(maxWidth: .infinity)
-                                    }
-                                    .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
-                                    .controlSize(.regular)
-                                    .accessibilityIdentifier("callTextSendButton")
-                                    .disabled(!interactive || !draft.canSend)
-                                }
-                            } else {
-                                HStack(spacing: 8) {
-                                    TextField(profileText("통화 중 글 입력", "Type a message in call", locale: locale), text: $draft.text)
-                                        .textFieldStyle(.roundedBorder)
-                                        .multilineTextAlignment(.leading)
-                                        .focused($draftFocused)
-                                        .accessibilityIdentifier("callTextInput")
-                                        .background {
-                                            Color.clear
-                                                .frame(minHeight: 44)
-                                                .contentShape(Rectangle())
-                                                .onTapGesture { draftFocused = true }
-                                        }
-                                        .disabled(!interactive)
-                                    Button(profileText("보내기", "Send", locale: locale)) { submitText() }
-                                        .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
-                                        .controlSize(.regular)
-                                        .accessibilityIdentifier("callTextSendButton")
-                                        .disabled(!interactive || !draft.canSend)
-                                }
-                            }
-                        }
                     } else {
                         Button { connect(resume: false) } label: {
                             HStack(spacing: 8) {
@@ -574,7 +550,66 @@ struct CallView: View {
             .controlSize(.large)
             .disabled(runtime.stopping || phase != .active)
             .padding(.vertical, 8)
+
+            if case .live = runtime.state {
+                callComposerRow
+                    .id("callComposer")
+            }
         }
+    }
+
+    private var callComposerRow: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 8) {
+                    TextField(profileText("통화 중 글 입력", "Type a message in call", locale: locale), text: $draft.text)
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.leading)
+                        .focused($draftFocused)
+                        .accessibilityIdentifier("callTextInput")
+                        .background {
+                            Color.clear
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                                .onTapGesture { draftFocused = true }
+                        }
+                        .disabled(!interactive)
+                    Button {
+                        submitText()
+                    } label: {
+                        Text(verbatim: profileText("보내기", "Send", locale: locale)).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
+                    .controlSize(.regular)
+                    .accessibilityIdentifier("callTextSendButton")
+                    .disabled(!interactive || !draft.canSend)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    TextField(profileText("통화 중 글 입력", "Type a message in call", locale: locale), text: $draft.text)
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.leading)
+                        .focused($draftFocused)
+                        .accessibilityIdentifier("callTextInput")
+                        .background {
+                            Color.clear
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                                .onTapGesture { draftFocused = true }
+                        }
+                        .disabled(!interactive)
+                    Button(profileText("보내기", "Send", locale: locale)) { submitText() }
+                        .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
+                        .controlSize(.regular)
+                        .accessibilityIdentifier("callTextSendButton")
+                        .disabled(!interactive || !draft.canSend)
+                }
+            }
+        }
+        .frame(maxWidth: 380)
+        .frame(maxWidth: .infinity)
+        .disabled(runtime.stopping || phase != .active)
+        .padding(.vertical, 4)
     }
 
     private var callAISelectorPill: some View {
@@ -787,8 +822,21 @@ struct CallView: View {
         }
     }
 
+    private func scrollToTopFeedback(_ id: String, using proxy: ScrollViewProxy) {
+        scrollToFeedback(id, anchor: .top, using: proxy)
+    }
+
+    private func scrollToFeedback(_ id: String, anchor: UnitPoint, using proxy: ScrollViewProxy) {
+        proxy.scrollTo(id, anchor: anchor)
+        Task { @MainActor in
+            await Task.yield()
+            proxy.scrollTo(id, anchor: anchor)
+        }
+    }
+
     private func submitText() {
         guard interactive else { return }
+        draftFocused = false
         Task { await draft.send(with: runtime) }
     }
 
