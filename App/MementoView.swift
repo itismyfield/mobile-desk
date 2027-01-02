@@ -8,6 +8,8 @@ struct MementoView: View {
         case failed(LocalizedStringKey)
     }
 
+    let memoriesChanged: () -> Void
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @State private var settings = MementoSettings()
@@ -78,7 +80,7 @@ struct MementoView: View {
             ),
             presenting: pendingDelete
         ) { note in
-            Button(profileText("영구 삭제", "Delete permanently", locale: locale), role: .destructive) {
+            Button(deleteTitle("영구 삭제", "Delete permanently"), role: .destructive) {
                 delete(note)
             }
             Button("cancel", role: .cancel) {
@@ -226,7 +228,7 @@ struct MementoView: View {
                     Button(role: .destructive) {
                         pendingDelete = item
                     } label: {
-                        Label(profileText("삭제", "Delete", locale: locale), systemImage: "trash")
+                        Label(deleteTitle("삭제", "Delete"), systemImage: "trash")
                     }
                     .accessibilityIdentifier("mementoDelete-\(item.id)")
                 }
@@ -243,6 +245,13 @@ struct MementoView: View {
                 .foregroundStyle(.secondaryText)
             }
         }
+    }
+
+    private func deleteTitle(_ korean: String, _ english: String) -> String {
+        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
+        if MementoSample.isOn { return profileText("견본 기억 삭제", "Delete sample memory", locale: locale) }
+        #endif
+        return profileText(korean, english, locale: locale)
     }
 
     private var connectionSection: some View {
@@ -280,6 +289,7 @@ struct MementoView: View {
                     settings.workspace = MementoSettings.normalizedWorkspace(settings.workspace)
                     settings.agentId = MementoSettings.normalizedAgentId(settings.agentId)
                     try settings.save()
+                    memoriesChanged()
                     status = nil
                     success = "\(profileText("연결 설정을 저장했습니다.", "Connection settings saved.", locale: locale))"
                     AppHaptics.shared.replySent()
@@ -418,7 +428,10 @@ struct MementoView: View {
         success = nil
         let snapshot = settings
         work = Task {
-            defer { work = nil }
+            defer {
+                work = nil
+                memoriesChanged()
+            }
             do {
                 let client = try snapshot.client()
                 do { try snapshot.save() }
@@ -443,7 +456,10 @@ struct MementoView: View {
         success = nil
         let snapshot = settings
         work = Task {
-            defer { work = nil }
+            defer {
+                work = nil
+                memoriesChanged()
+            }
             do {
                 let client = try snapshot.client()
                 try await client.forget(note)

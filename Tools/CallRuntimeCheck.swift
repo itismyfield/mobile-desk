@@ -600,10 +600,12 @@ private final class TypedModel {
 private final class TypedPCSession: BridgeCallSessionProtocol {
     var sends: [(text: String, result: CheckedContinuation<Bool, Never>)] = []
     var stops = 0
+    var packets: [String] = []
 
     func start(agentID: String, controlAddresses: [String], callInstructionPacket: String?,
                model: String?, effort: String?) async throws -> BridgeCallStartResult {
-        .init(callID: "typed", agentID: agentID, status: "active")
+        packets.append(callInstructionPacket ?? "")
+        return .init(callID: "typed", agentID: agentID, status: "active")
     }
     func events() async -> AsyncStream<BridgeCallEvent> { AsyncStream { kept = $0 } }
     func sendUtterance(_ text: String, originID: String) async throws -> BridgeCallTurnReceipt {
@@ -655,6 +657,7 @@ private enum CallRuntimeCheck {
         try await onDemandRecall()
         try await agentActionsInACall()
         try await injectedMemoriesTracking()
+        try await deletedMemories()
         try await liveControlDriverDDI()
         try await developerImageInSkydive()
         try await developerImageInScreenControl()
@@ -3653,6 +3656,99 @@ private enum CallRuntimeCheck {
         func resolve(_ notes: [CallInstructionAssembler.MemoryNote]?) {
             continuation?.resume(returning: notes)
             continuation = nil
+        }
+    }
+
+    private actor MemoryServer {
+        private let kept = CallInstructionAssembler.MemoryNote(text: "행운 번호 4821", approved: true, topic: "행운 번호")
+        private let removed = CallInstructionAssembler.MemoryNote(text: "보관대 번호 731", approved: true, topic: "보관대")
+        private var deleted = false
+        private var failing = false
+        private var held = false
+        private var waiting = [CheckedContinuation<Void, Never>]()
+        private(set) var loads = 0
+
+        func delete() { deleted = true }
+        func fail() { failing = true }
+        func hold() { held = true }
+        func release() {
+            held = false
+            for waiter in waiting { waiter.resume() }
+            waiting = []
+        }
+
+        func load() async -> [CallInstructionAssembler.MemoryNote]? {
+            loads += 1
+            let notes = deleted ? [kept] : [removed, kept]
+            if held { await withCheckedContinuation { waiting.append($0) } }
+            return failing || Task.isCancelled ? nil : notes
+        }
+    }
+
+    private static func deletedMemories() async throws {
+        enum Moment: CaseIterable { case noRefresh, duringRefresh, failedRefresh, lateRead }
+        for onMac in [false, true] {
+            for moment in Moment.allCases {
+                let name = "\(onMac ? "Mac agent" : "ChatGPT") call, \(moment)"
+                let devices = Devices()
+                let session = TypedPCSession()
+                let server = MemoryServer()
+                let runtime = devices.runtime(
+                    useAsyncMemories: true, loadMemories: { await server.load() },
+                    memoryGraceTimeout: moment == .lateRead ? .milliseconds(30) : .seconds(5), bridgeSession: { session }
+                )
+                runtime.enteredForeground()
+                runtime.screenUnlocked()
+                if onMac {
+                    runtime.setPCBridgeStatus(.reachable(agents: [BridgeAgent(id: "alpha", name: "Alpha")]))
+                    runtime.updateCallAISelection(.init(backend: .pcAgent, pcAgentID: "alpha"))
+                } else {
+                    try await runtime.signIn()
+                }
+                func sent() -> String {
+                    onMac ? session.packets.last ?? "" : String(decoding: devices.posts.last ?? Data(), as: UTF8.self)
+                }
+
+                if moment == .lateRead { await server.hold() }
+                try await runtime.startCall()
+                if moment != .lateRead {
+                    try check(sent().contains("보관대 번호 731") && sent().contains("행운 번호 4821"), "\(name): saved facts are sent")
+                    await runtime.stop()
+                }
+
+                await server.delete()
+                runtime.dropCachedMemories()
+                switch moment {
+                case .noRefresh:
+                    break
+                case .duringRefresh:
+                    await server.hold()
+                    let before = await server.loads
+                    try await runtime.refreshSummary()
+                    try await eventuallyAsync("\(name): refresh started") { await server.loads == before + 1 }
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(50))
+                        await server.release()
+                    }
+                case .failedRefresh:
+                    await server.fail()
+                    try await runtime.refreshSummary()
+                    try await Task.sleep(for: .milliseconds(20))
+                case .lateRead:
+                    await server.release()
+                    if onMac {
+                        try await Task.sleep(for: .milliseconds(20))
+                    } else {
+                        await devices.peers.last?.receive(Data(#"{"type":"session.created"}"#.utf8))
+                        try await eventually("\(name): late read") { runtime.injectedMemoryState == .loaded(2) }
+                    }
+                    await runtime.stop()
+                }
+                try await runtime.startCall()
+                try check(!sent().contains("보관대 번호 731"), "\(name): a deleted fact is not sent")
+                try check(sent().contains("행운 번호 4821") == (moment != .failedRefresh), "\(name): the other fact is still sent")
+                await runtime.stop()
+            }
         }
     }
 

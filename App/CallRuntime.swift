@@ -195,6 +195,7 @@ final class CallRuntime: SkydiveCommandHost {
     var cellularControlNotice: String?
     let cellularNotificationCallback: (@MainActor (CellularControlNotification) -> Void)?
     var cachedMemories: [CallInstructionAssembler.MemoryNote]?
+    private var memoryRevision = 0
     private var summaryPrefetch: CallMemoryPrefetch?
     private var summaryMemoryTask: Task<Void, Never>?
     private var callHasInitialMemories = false
@@ -624,7 +625,7 @@ final class CallRuntime: SkydiveCommandHost {
                 summaryMemoryTask = nil
                 prefetchedMemories = existing
             } else {
-                prefetchedMemories = CallMemoryPrefetch(loadMemories)
+                prefetchedMemories = CallMemoryPrefetch(revision: memoryRevision, loadMemories)
             }
         }
         let initialMemories = useCached ? (cached ?? []) : []
@@ -639,7 +640,7 @@ final class CallRuntime: SkydiveCommandHost {
                 prefetchedMemories = nil
                 switch outcome {
                 case .loaded(let ready):
-                    cachedMemories = ready
+                    cacheMemories(ready, from: prefetch)
                     resolvedMemories = ready
                     if !ready.isEmpty,
                        let updated = try? await Self.summarize((profile, ready)) {
@@ -654,7 +655,7 @@ final class CallRuntime: SkydiveCommandHost {
                 Task { @MainActor [weak self] in
                     let outcome = await latePrefetch.waitValue()
                     guard let self, case .loaded(let ready) = outcome else { return }
-                    self.cachedMemories = ready
+                    self.cacheMemories(ready, from: latePrefetch)
                 }
             }
         }
@@ -755,15 +756,29 @@ final class CallRuntime: SkydiveCommandHost {
         }
     }
 
-    func signOut() async throws {
-        guard !changingAccount, !stopping else { throw Failure.busy }
-        changingAccount = true
-        defer { changingAccount = false }
+    func cacheMemories(_ memories: [CallInstructionAssembler.MemoryNote], from prefetch: CallMemoryPrefetch) {
+        guard prefetch.revision == memoryRevision else { return }
+        cachedMemories = memories
+    }
+
+    func dropCachedMemories() {
+        memoryRevision += 1
+        cancelSummaryPrefetch()
+        cachedMemories = nil
+    }
+
+    private func cancelSummaryPrefetch() {
         summaryMemoryTask?.cancel()
         summaryMemoryTask = nil
         summaryPrefetch?.cancel()
         summaryPrefetch = nil
-        cachedMemories = nil
+    }
+
+    func signOut() async throws {
+        guard !changingAccount, !stopping else { throw Failure.busy }
+        changingAccount = true
+        defer { changingAccount = false }
+        dropCachedMemories()
         clearRecallTasks()
         clearMemoryNotice()
         clearKnownMemories()
@@ -813,29 +828,22 @@ final class CallRuntime: SkydiveCommandHost {
             if !hasSession, !connecting { summary = next }
             return
         }
-        summaryMemoryTask?.cancel()
-        summaryMemoryTask = nil
-        summaryPrefetch?.cancel()
-        summaryPrefetch = nil
+        cancelSummaryPrefetch()
         let profile = try loadProfile()
         let immediate = try await Self.summarize((profile, cachedMemories ?? []))
         try Task.checkCancellation()
         guard !hasSession, !connecting else { return }
         summary = immediate
-        let prefetch = CallMemoryPrefetch(loadMemories)
+        let prefetch = CallMemoryPrefetch(revision: memoryRevision, loadMemories)
         summaryPrefetch = prefetch
         summaryMemoryTask = Task { [weak self] in
-            let outcome = await withTaskCancellationHandler {
-                await prefetch.waitValue()
-            } onCancel: {
-                prefetch.cancel()
-            }
+            let outcome = await prefetch.waitValue()
             guard !Task.isCancelled, let self else { return }
             if self.summaryPrefetch === prefetch {
                 self.summaryPrefetch = nil
             }
             guard case .loaded(let fetched) = outcome else { return }
-            self.cachedMemories = fetched
+            self.cacheMemories(fetched, from: prefetch)
             guard !self.hasSession, !self.connecting else { return }
             if let updated = try? await Self.summarize((profile, fetched)),
                !Task.isCancelled, !self.hasSession, !self.connecting {
@@ -954,7 +962,7 @@ final class CallRuntime: SkydiveCommandHost {
             if resume {
                 context = nil
                 if loadContext == nil, !callHasInitialMemories {
-                    prefetchedMemories = CallMemoryPrefetch(loadMemories)
+                    prefetchedMemories = CallMemoryPrefetch(revision: memoryRevision, loadMemories)
                 }
             } else if let loadContext {
                 let snapshot = try await loadContext()
@@ -974,7 +982,7 @@ final class CallRuntime: SkydiveCommandHost {
                         summaryMemoryTask = nil
                         prefetchedMemories = existing
                     } else {
-                        prefetchedMemories = CallMemoryPrefetch(loadMemories)
+                        prefetchedMemories = CallMemoryPrefetch(revision: memoryRevision, loadMemories)
                     }
                 }
                 let initialMemories = useCached ? (cached ?? []) : []
@@ -992,7 +1000,7 @@ final class CallRuntime: SkydiveCommandHost {
                     prefetchedMemories = nil
                     switch outcome {
                     case .loaded(let ready):
-                        cachedMemories = ready
+                        cacheMemories(ready, from: prefetch)
                         resolvedMemories = ready
                         if !ready.isEmpty,
                            let updated = try? await Self.summarize((profile, ready), computerVideoSize: computerVideoSize) {

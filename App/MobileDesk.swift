@@ -443,7 +443,7 @@ struct MobileDesk: App {
                     }
                     .tabItem { Label("autoTitle", systemImage: "calendar.badge.clock") }
                     .tag(DeskTab.automations)
-                    CallProfileView()
+                    CallProfileView(memoriesChanged: callRuntime.dropCachedMemories)
                         .tabItem { Label("profileSkills", systemImage: "list.bullet.rectangle") }
                         .tag(DeskTab.skills)
                     VoicePreview(

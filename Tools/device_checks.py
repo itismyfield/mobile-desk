@@ -6,8 +6,10 @@ FOLDER = Path(__file__).resolve().parents[1] / "Tests/Device"
 APPS = {"app", "calculator", "safari"}
 PATTERNS = {"tap", "see", "gone"}
 FLAGS = {"share", "hang_up", "clear_calculator"}
-STEPS = {"open", "say", "start", "stop"} | PATTERNS | FLAGS
-LIMITS = {"within", "max"}
+STEPS = {"open", "say", "start", "stop", "sample", "type"} | PATTERNS | FLAGS
+LIMITS = {"within", "max", "into"}
+SAMPLES = {"memory": ({"tap", "type", "see", "gone", "share", "say", "hang_up", "start", "stop"}, "^견본 기억 삭제$")}
+REMOVAL = re.compile("삭제|delete", re.I)
 PRODUCT = re.compile(r"\{([a-z](?:\s*\*\s*[a-z])*)\}")
 
 
@@ -34,8 +36,28 @@ def problems(plan):
     if not isinstance(steps, list) or not steps:
         return found + ["steps must be a list with at least one step"]
     timers = set()
+    first = steps[0].get("sample") if isinstance(steps[0], dict) else None
+    allowed, removal = SAMPLES.get(first, (None, None)) if isinstance(first, str) else (None, None)
     for number, step in enumerate(steps, 1):
+        found += [f"step {number}: {problem}" for problem in sample_problems(step, number, allowed, removal)]
         found += [f"step {number}: {problem}" for problem in step_problems(step, numbers, timers)]
+    return found
+
+
+def sample_problems(step, number, allowed, removal):
+    if not isinstance(step, dict):
+        return []
+    found = []
+    if "sample" in step and (number != 1 or allowed is None):
+        found.append(f"sample must be the first step and one of {', '.join(sorted(SAMPLES))}")
+    if allowed and number > 1 and (STEPS & set(step)) - allowed:
+        found.append("cannot leave the sample")
+    if "type" in step and (allowed is None or not isinstance(step.get("into"), str) or not step["into"]):
+        found.append("type needs a sample and the label of a field in into")
+    if "into" in step and "type" not in step:
+        found.append("into needs type")
+    if REMOVAL.search(str(step.get("tap", ""))) and step["tap"] != removal:
+        found.append("only sample data can be deleted")
     return found
 
 
@@ -46,7 +68,7 @@ def step_problems(step, numbers, timers):
     verbs = STEPS & set(step)
     if len(verbs) != 1:
         return found + [f"needs exactly one of {', '.join(sorted(STEPS))}"]
-    for name in sorted(LIMITS & set(step)):
+    for name in sorted({"within", "max"} & set(step)):
         if type(step[name]) not in (int, float) or step[name] <= 0:
             found.append(f"{name} must be a number of seconds above 0")
     verb = verbs.pop()
@@ -61,7 +83,7 @@ def step_problems(step, numbers, timers):
         timers.add(value)
     if verb == "stop" and value not in timers:
         found.append(f"timer {value!r} was not started")
-    if verb in PATTERNS | {"say"}:
+    if verb in PATTERNS | {"say", "type"}:
         unknown = {name for use in PRODUCT.findall(value) for name in re.findall("[a-z]", use)} - set(numbers)
         found += [f"number {name!r} is not in numbers" for name in sorted(unknown)]
     if verb in PATTERNS:

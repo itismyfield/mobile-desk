@@ -19,6 +19,19 @@ class DeviceCheckTests(unittest.TestCase):
             {"start": "t"}, {"stop": "t", "max": 9}, {"hang_up": True}, {"clear_calculator": True},
             numbers={"a": [1, 2], "b": [3, 3]}, repeat=5), [])
 
+    def test_a_sample_allows_only_its_own_data_to_be_deleted(self):
+        sample = {"sample": "memory"}
+        field = {"type": "test{a}", "into": "주제"}
+        removal = {"tap": "^견본 기억 삭제$"}
+        numbers = {"a": [1, 9]}
+        self.assertEqual(self.problems(sample, field, removal, {"share": True}, {"say": "{a}"}, {"hang_up": True},
+                                       numbers=numbers), [])
+        for steps in ((field,), (removal,), (sample, {"tap": "^삭제$"}), (sample, {"tap": "기억 삭제"}),
+                      (sample, {"open": "safari"}), (sample, {"type": "x"}), (sample, {"tap": "x", "into": "주제"}),
+                      ({"tap": "x"}, sample), ({"sample": "other"},), ({"sample": ["memory"]},)):
+            with self.subTest(steps=steps):
+                self.assertTrue(self.problems(*steps, numbers=numbers))
+
     def test_each_mistake_is_reported_once(self):
         for step, said in (
             ({"press": "x"}, "unknown step or field 'press'"),

@@ -64,7 +64,23 @@ struct CallProfileStore: Sendable {
         self.file = file
     }
 
+    #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
+    private static let sample = Result {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = CallProfileStore(file: directory.appendingPathComponent("CallProfile.json"))
+        try store.save(CallProfile(skills: [CallSkill(
+            title: "Sample skill",
+            steps: "When the owner says sample check and a number, answer with the digits of that number in reverse order. For example, sample check 258 gives 852."
+        )]))
+        return store
+    }
+    #endif
+
     static func application() throws -> CallProfileStore {
+        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
+        if MementoSample.isOn { return try sample.get() }
+        #endif
         do {
             let support = try FileManager.default.url(
                 for: .applicationSupportDirectory, in: .userDomainMask,

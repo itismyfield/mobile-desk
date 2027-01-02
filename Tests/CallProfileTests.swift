@@ -3,8 +3,8 @@ import XCTest
 #if targetEnvironment(simulator)
 final class CallProfileTests: XCTestCase {
     @MainActor
-    private func openSkills(_ app: XCUIApplication) {
-        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+    private func openSkills(_ app: XCUIApplication, arguments: [String] = []) {
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"] + arguments
         app.launch()
         let labels = NSPredicate(format: "label IN %@", ["Skills", "스킬"])
         let tab = app.descendants(matching: .any).matching(labels).firstMatch
@@ -59,6 +59,50 @@ final class CallProfileTests: XCTestCase {
         save(app)
         openPrompt()
         XCTAssertTrue(field.value as? String == original)
+    }
+
+    @MainActor
+    func testMemoryRejectsSecretsAndDeletes() throws {
+        let app = XCUIApplication(bundleIdentifier: "org.example.MobileDesk")
+        defer { app.terminate() }
+        openSkills(app, arguments: ["-memory-demo", "sample"])
+        app.buttons["profileMemento"].tap()
+        let saved = app.staticTexts["Bike rack"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+
+        app.buttons["New memory"].tap()
+        let topic = app.textFields["mementoTopic"]
+        XCTAssertTrue(topic.waitForExistence(timeout: 5))
+        topic.tap()
+        topic.typeText("Note")
+        let content = app.descendants(matching: .any)["mementoContent"]
+        let status = app.staticTexts["mementoStatus"]
+        for secret in ["password is test1234", "verification code 482913", "card 4111 1111 1111 1111"] {
+            content.tap()
+            if let old = content.value as? String, old != content.placeholderValue {
+                content.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
+                content.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+            }
+            content.typeText(secret)
+            XCTAssertEqual(content.value as? String, secret)
+            app.buttons["mementoRemember"].tap()
+            XCTAssertTrue(status.waitForExistence(timeout: 5), secret)
+            XCTAssertTrue(status.label.hasPrefix("Sensitive information"), secret)
+        }
+
+        app.swipeDown()
+        app.swipeDown()
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Note"].exists)
+        saved.tap()
+        let delete = app.buttons["mementoDelete-sample"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        let confirm = app.alerts.buttons["Delete sample memory"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["mementoCallStartEmpty"].waitForExistence(timeout: 5))
+        XCTAssertFalse(saved.exists)
     }
 
     @MainActor
