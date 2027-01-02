@@ -212,6 +212,14 @@ struct CatchUpSwipeAction: Sendable, Equatable {
             return false
         }
     }
+
+    var accessibilityHintText: String {
+        switch direction {
+        case .left: AppStrings.text("catchUpSwipeLeftHint", defaultValue: "왼쪽으로 밀어도 됩니다")
+        case .up: AppStrings.text("catchUpSwipeUpHint", defaultValue: "위로 밀어도 됩니다")
+        case .right: AppStrings.text("catchUpSwipeRightHint", defaultValue: "오른쪽으로 밀어도 됩니다")
+        }
+    }
 }
 
 struct CatchUpExchange: Identifiable, Sendable, Codable, Equatable {
@@ -862,9 +870,23 @@ struct CatchUpDeckSummary: Sendable, Equatable {
     }
 }
 
+struct CatchUpProgressDot: Identifiable, Sendable, Equatable {
+    let index: Int
+    let cardID: String?
+    let triage: CatchUpTriageState
+    let isCurrent: Bool
+
+    var id: Int { index }
+}
+
+struct CatchUpPassStep: Sendable, Equatable {
+    let cardID: String
+    var triage: CatchUpTriageState
+}
+
 struct CatchUpDeck: Sendable, Equatable {
     var activeOrder: [String]
-    var passTotal: Int
+    var completedPassSteps: [CatchUpPassStep] = []
     var isPresented = false
     var requestedDecisionID: String?
     var blockedSwipeNotice: String?
@@ -873,37 +895,39 @@ struct CatchUpDeck: Sendable, Equatable {
 
     init(_ order: [String]) {
         activeOrder = order
-        passTotal = order.count
     }
 
-    var progressCompletedCount: Int {
-        max(0, passTotal - activeOrder.count)
-    }
+    var progressTotal: Int { completedPassSteps.count + activeOrder.count }
 
     var progressCurrentPosition: Int {
-        guard !activeOrder.isEmpty else { return passTotal }
-        return min(passTotal, progressCompletedCount + 1)
+        completedPassSteps.count + (activeOrder.isEmpty ? 0 : 1)
+    }
+
+    mutating func complete(_ id: String, as triage: CatchUpTriageState) {
+        guard let index = activeOrder.firstIndex(of: id) else { return }
+        activeOrder.remove(at: index)
+        completedPassSteps.append(CatchUpPassStep(cardID: id, triage: triage))
     }
 
     mutating func bringToFront(_ cardID: String) {
-        if let index = activeOrder.firstIndex(of: cardID) {
-            activeOrder.remove(at: index)
-        } else {
-            passTotal += 1
-        }
+        activeOrder.removeAll { $0 == cardID }
         activeOrder.insert(cardID, at: 0)
     }
 
-    mutating func removeFromPass(_ id: String) {
-        guard let index = activeOrder.firstIndex(of: id) else { return }
-        activeOrder.remove(at: index)
-        passTotal -= 1
+    mutating func restore(_ id: String, undo: Bool) {
+        if !activeOrder.contains(id) {
+            if (undo || activeOrder.isEmpty), let index = completedPassSteps.lastIndex(where: { $0.cardID == id }) {
+                completedPassSteps.remove(at: index)
+            }
+        } else if !undo {
+            return
+        }
+        bringToFront(id)
     }
 
     mutating func appendIfMissing(_ id: String) {
         guard !activeOrder.contains(id) else { return }
         activeOrder.append(id)
-        passTotal += 1
     }
 }
 
@@ -1004,12 +1028,27 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         return card(for: order[position])
     }
 
+    func progressDots(in window: UUID) -> [CatchUpProgressDot] {
+        let deck = self[window]
+        guard !deck.activeOrder.isEmpty else { return [] }
+        var dots: [CatchUpProgressDot] = []
+        dots.reserveCapacity(deck.progressTotal)
+        for step in deck.completedPassSteps {
+            dots.append(CatchUpProgressDot(index: dots.count, cardID: step.cardID, triage: step.triage, isCurrent: false))
+        }
+        for (offset, id) in deck.activeOrder.enumerated() {
+            let triage = card(for: id)?.triage ?? .unread
+            dots.append(CatchUpProgressDot(index: dots.count, cardID: id, triage: triage, isCurrent: offset == 0))
+        }
+        return dots
+    }
+
     private mutating func removeFromQueues(_ id: String, advancing window: UUID?) {
         for key in decks.keys {
-            if key == window {
-                decks[key]?.activeOrder.removeAll { $0 == id }
+            if key == window, let card = card(for: id) {
+                decks[key]?.complete(id, as: card.triage)
             } else if self[key].activeOrder.first != id || (!self[key].isPresented && window != nil) {
-                decks[key]?.removeFromPass(id)
+                decks[key]?.activeOrder.removeAll { $0 == id }
             }
         }
     }
@@ -1017,14 +1056,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
     private mutating func restore(_ id: String, in window: UUID?, undo: Bool = false) {
         for key in decks.keys {
             if key == window || window == nil {
-                if !undo && self[key].activeOrder.contains(id) { continue }
-                decks[key]?.activeOrder.removeAll { $0 == id }
-                let wasEmpty = self[key].activeOrder.isEmpty
-                decks[key]?.activeOrder.insert(id, at: 0)
-                if !undo {
-                    let total = self[key].passTotal
-                    decks[key]?.passTotal = wasEmpty ? max(total, 1) : total + 1
-                }
+                decks[key]?.restore(id, undo: undo)
             } else if card(for: id)?.needsAttentionInBundle == true,
                       !undoStack.contains(where: { $0.window == key && $0.cardID == id && $0.action?.triageResult == .snoozed }) {
                 decks[key]?.appendIfMissing(id)
@@ -1149,7 +1181,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
             return nil
         }
         if current.triage == .pendingSend {
-            decks[window]?.activeOrder.removeFirst()
+            decks[window]?.complete(id, as: .pendingSend)
             return action
         }
         let previousTriage: CatchUpTriageState
@@ -1170,7 +1202,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
             acknowledgedIDs.remove(id)
         }
         if cards[index].needsAttentionInBundle {
-            decks[window]?.activeOrder.removeFirst()
+            decks[window]?.complete(id, as: action.triageResult)
         } else {
             removeFromQueues(id, advancing: window)
         }
@@ -1213,7 +1245,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         if let window {
             removeFromQueues(cardID, advancing: window)
         } else {
-            for key in decks.keys { decks[key]?.activeOrder.removeAll { $0 == cardID } }
+            for key in decks.keys { decks[key]?.complete(cardID, as: .awaitingAgentReply) }
         }
 
         let entry = CatchUpPendingUndo(
@@ -1514,6 +1546,13 @@ struct CatchUpDeckEngine: Sendable, Equatable {
                 card.exchanges[idx].uncertainDelivery = false
             }
             snoozedIDs.remove(card.id)
+        }
+        if card.triage == .answered {
+            for key in decks.keys {
+                if let index = self[key].completedPassSteps.lastIndex(where: { $0.cardID == cardID && $0.triage == .pendingSend }) {
+                    decks[key]?.completedPassSteps[index].triage = .answered
+                }
+            }
         }
         cards[cardIndex] = card
     }
@@ -1816,7 +1855,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
         card.triage = .answered
         pendingOpinions.removeValue(forKey: cardID)
         snoozedIDs.remove(cardID)
-        for key in decks.keys { decks[key]?.activeOrder.removeAll { $0 == cardID } }
+        for key in decks.keys { decks[key]?.complete(cardID, as: .answered) }
         cards[cardIndex] = card
     }
 
@@ -1874,7 +1913,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
                     }
                     snoozedIDs.remove(merged.id)
                     pendingOpinions.removeValue(forKey: merged.id)
-                    for key in decks.keys { decks[key]?.activeOrder.removeAll { $0 == merged.id } }
+                    for key in decks.keys { decks[key]?.complete(merged.id, as: .answered) }
                     cards[existingIndex] = merged
                 } else if existing.triage == .awaitingAgentReply {
                     let baseline = pendingOpinions[merged.id]?.baselineAgentReply ?? existing.latestAgentReply
@@ -1976,7 +2015,11 @@ struct CatchUpDeckEngine: Sendable, Equatable {
             )
             if !removableIDs.isEmpty {
                 cards.removeAll { removableIDs.contains($0.id) }
-                for key in decks.keys { decks[key]?.activeOrder.removeAll { removableIDs.contains($0) } }
+                for key in decks.keys {
+                    for id in self[key].activeOrder where removableIDs.contains(id) {
+                        decks[key]?.complete(id, as: .acknowledged)
+                    }
+                }
             }
         }
         for key in empty { reopenRemaining(in: key) }
@@ -1985,7 +2028,7 @@ struct CatchUpDeckEngine: Sendable, Equatable {
     mutating func reopenRemaining(in window: UUID) {
         let remaining = Self.orderedQueueIDs(from: cards)
         decks[window]?.activeOrder = remaining
-        decks[window]?.passTotal = remaining.count
+        decks[window]?.completedPassSteps = []
     }
 
     mutating func markAllSettledForCallSingleCardCheck(cardID: String, status: AgentTaskStatus, failureReason: String? = nil) {

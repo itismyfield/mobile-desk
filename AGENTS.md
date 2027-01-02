@@ -27,6 +27,10 @@ A runner on the owner's Mac plays the steps in `Tests/Device` on a test iPad bef
 
 Add or edit a file there when `basic.json` does not reach what you changed and the simulator cannot prove it, such as a change to calls, screen sharing, screen control, the VPN or what the app does in another app. Text, layout, tools and documents do not need one. See `Tests/Device/README.md` for the steps. Do not play them yourself.
 
+## Exploratory test
+
+To use the merged app like an owner and look for bugs in the simulator, follow `Docs/ExploratoryTest.md`.
+
 ## Do not
 
 - Commit signing teams, bundle IDs, device names or identifiers, private addresses, pairing files, tokens, account data or personal screenshots. This repository is public.

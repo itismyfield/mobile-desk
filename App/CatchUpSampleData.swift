@@ -5,6 +5,7 @@ enum CatchUpDemoMode: String, Sendable, Equatable {
     case done
     case skipped
     case needsReply = "needs-reply"
+    case manyCards = "many-cards"
     case swiping
     case afterReply = "after-reply"
     case summary
@@ -28,6 +29,26 @@ enum CatchUpDemoMode: String, Sendable, Equatable {
 enum CatchUpSampleData {
     static func defaultDeck() -> [CatchUpCard] {
         [twoOptionReplyCard(), threeOptionReplyCard(), doneCard(), skippedCard()]
+    }
+
+    static func twelveCardDeck() -> [CatchUpCard] {
+        let template = doneCard()
+        let completed = (1...10).map { idx in
+            CatchUpCard(
+                id: "card-done-\(idx)",
+                sourceLabel: template.sourceLabel,
+                agentID: template.agentID,
+                title: "\(template.title) #\(idx)",
+                summary: template.summary,
+                status: .completed,
+                headlineMetric: template.headlineMetric,
+                headlineBadge: template.headlineBadge,
+                headlineBadgeStatus: template.headlineBadgeStatus,
+                evidence: template.evidence,
+                createdAtLabel: template.createdAtLabel
+            )
+        }
+        return [twoOptionReplyCard(), threeOptionReplyCard()] + completed
     }
 
     static func doneCard() -> CatchUpCard {

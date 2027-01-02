@@ -107,7 +107,10 @@ enum CatchUpCardCheck {
         windows.openDeck(in: right)
         windows.commitSwipe(.up, in: left)
         try check(windows.engine.card(in: left)?.id == threeOpt.id && windows.engine.card(in: right)?.id == twoOpt.id, "defer belongs to one window")
+        try check(windows.engine.progressDots(in: left).firstIndex(where: \.isCurrent) == 1, "only the swiping window moves its dot")
+        try check(windows.engine.progressDots(in: right).firstIndex(where: \.isCurrent) == 0, "the other window keeps its current dot")
         windows.undoLastSwipe(in: left)
+        try check(windows.engine[left].completedPassSteps.isEmpty, "undo removes the matching step")
         try check(windows.engine.card(in: left)?.id == twoOpt.id && windows.engine.card(in: right)?.id == twoOpt.id, "undo restores only the first window")
         windows.commitSwipe(.up, in: left)
         windows.commitSwipe(.up, in: right)
@@ -119,14 +122,19 @@ enum CatchUpCardCheck {
         windows.commitSwipe(.up, in: left)
         windows.commitSwipe(.right, in: left)
         try check(!windows.engine[right].activeOrder.contains(threeOpt.id), "a pending decision leaves other queues")
+        try check(windows.engine.progressDots(in: right).count == 2 && windows.engine[right].progressCurrentPosition == 1, "removed decisions do not count as swipes in another window")
+        try check(windows.engine.progressDots(in: left).map(\.triage).prefix(2) == [.snoozed, .pendingSend], "the sender retains its own swipe history")
         windows.undoLastSwipe(in: left)
         try check(windows.engine[right].activeOrder.last == threeOpt.id && windows.engine.card(in: left)?.id == threeOpt.id, "undo restores the other queue at the back")
-        try check(windows.engine[right].passTotal == 3, "restoring another queue does not count the same card twice")
+        try check(windows.engine[right].progressTotal == 3, "restoring another queue does not count the same card twice")
         windows.undoLastSwipe(in: left)
         windows.engine.advanceAfterOpinionSent(cardID: twoOpt.id, in: left, now: t0)
         try check(windows.engine.card(in: left)?.id == threeOpt.id && windows.engine.card(in: right)?.id == twoOpt.id, "only the sending window advances")
         windows.engine.advanceAfterOpinionSent(cardID: twoOpt.id, in: nil, now: t0)
         try check(!windows.engine[right].activeOrder.contains(twoOpt.id), "a windowless opinion advances every open copy")
+        for window in [left, right] {
+            try check(windows.engine[window].completedPassSteps.map(\.cardID) == [twoOpt.id], "a voice opinion never double-counts a step")
+        }
         windows.closeDeck(in: left)
         try check(windows.engine[right].isPresented, "closing one deck keeps the other open")
 
@@ -154,6 +162,8 @@ enum CatchUpCardCheck {
             graceEngine.confirmDispatchedDecision(cardID: twoOpt.id, exchangeID: pendingEx.id, submission: submission)
         }
         try check(graceEngine.card(for: twoOpt.id)?.triage == .answered, "dispatched decision marked answered only after transport confirmation")
+
+        try check(graceEngine[first].completedPassSteps.last?.triage == .answered, "a confirmed swipe updates its pending dot")
 
         var sendingEngine = CatchUpDeckEngine(cards: [twoOpt, threeOpt])
         try check(sendingEngine.beginInlineReply(cardID: twoOpt.id, replyText: "내일 오전 9시"), "begin option decision send")
@@ -415,6 +425,110 @@ enum CatchUpCardCheck {
 
         let bridgeChecks = try await runRealBridgeIntegrationChecks()
         checks += bridgeChecks
+
+        var dotEngine = CatchUpDeckEngine(cards: [twoOpt, threeOpt, CatchUpSampleData.doneCard()])
+        try check(
+            dotEngine.progressDots(in: first).count == 3 && dotEngine.progressDots(in: first).firstIndex(where: \.isCurrent) == 0,
+            "initial 1/3 shows 3 dots with index 0 highlighted"
+        )
+        _ = dotEngine.swipeCurrentCard(.right, in: first, now: t0)
+        try check(
+            dotEngine[first].progressCurrentPosition == 2 && dotEngine[first].progressTotal == 3
+                && dotEngine.progressDots(in: first).count == 3 && dotEngine.progressDots(in: first).firstIndex(where: \.isCurrent) == 1,
+            "after first swipe 2/3 shows 3 dots with index 1 highlighted"
+        )
+        let dotExID = dotEngine.beginInlineExchange(cardID: threeOpt.id, replyText: "질문 있어요", keepsDecisionOpen: true)
+        _ = dotEngine.advanceAfterOpinionSent(cardID: threeOpt.id, in: first, now: t0.addingTimeInterval(0.2))
+        try check(
+            dotEngine[first].progressCurrentPosition == 3 && dotEngine[first].progressTotal == 3
+                && dotEngine.progressDots(in: first).count == 3 && dotEngine.progressDots(in: first).firstIndex(where: \.isCurrent) == 2
+                && dotEngine.progressDots(in: first)[1].triage == .awaitingAgentReply,
+            "after sending question 3/3 shows 3 dots with index 2 highlighted and question step blue"
+        )
+        dotEngine.deliverOpinionAgentReply(cardID: threeOpt.id, exchangeID: dotExID, replyText: "정리했습니다.")
+        try check(
+            dotEngine[first].progressCurrentPosition == 3 && dotEngine[first].progressTotal == 4
+                && dotEngine.progressDots(in: first).count == 4 && dotEngine.progressDots(in: first).firstIndex(where: \.isCurrent) == 2
+                && dotEngine.progressDots(in: first)[3].triage == .agentReplyArrived,
+            "after reply arrives 3/4 shows 4 dots with index 2 highlighted and returned card at dot 3"
+        )
+        _ = dotEngine.swipeCurrentCard(.right, in: first, now: t0.addingTimeInterval(1.0))
+        try check(
+            dotEngine[first].progressCurrentPosition == 4 && dotEngine[first].progressTotal == 4
+                && dotEngine.progressDots(in: first).count == 4 && dotEngine.progressDots(in: first).firstIndex(where: \.isCurrent) == 3,
+            "advancing to 4/4 shows 4 dots with last dot highlighted"
+        )
+        _ = dotEngine.undo(in: first, now: t0.addingTimeInterval(1.2))
+        try check(
+            dotEngine[first].progressCurrentPosition == 3 && dotEngine[first].progressTotal == 4
+                && dotEngine.progressDots(in: first).count == 4 && dotEngine.progressDots(in: first).firstIndex(where: \.isCurrent) == 2,
+            "undoing from 4/4 restores 3/4 dots and index 2"
+        )
+
+        var reorderedDotEngine = CatchUpDeckEngine(cards: [CatchUpSampleData.doneCard(), twoOpt])
+        try check(
+            reorderedDotEngine[first].progressCurrentPosition == 1 && reorderedDotEngine[first].progressTotal == 2
+                && reorderedDotEngine.progressDots(in: first).count == 2 && reorderedDotEngine.progressDots(in: first).firstIndex(where: \.isCurrent) == 0,
+            "reordered initial queue highlights first dot for 1/2"
+        )
+        _ = reorderedDotEngine.swipeCurrentCard(.up, in: first, now: t0)
+        _ = reorderedDotEngine.swipeCurrentCard(.right, in: first, now: t0.addingTimeInterval(0.2))
+        reorderedDotEngine.reopenRemaining(in: first)
+        try check(
+            reorderedDotEngine[first].progressCurrentPosition == 1 && reorderedDotEngine[first].progressTotal == 1
+                && reorderedDotEngine.progressDots(in: first).count == 1 && reorderedDotEngine.progressDots(in: first).firstIndex(where: \.isCurrent) == 0,
+            "reopenRemaining resets progress dots to remaining cards only"
+        )
+
+        var emptyFailEngine = CatchUpDeckEngine(cards: [twoOpt])
+        let emptyFailEx = emptyFailEngine.beginInlineExchange(cardID: twoOpt.id, replyText: "확인", keepsDecisionOpen: true)
+        _ = emptyFailEngine.advanceAfterOpinionSent(cardID: twoOpt.id, in: first, now: t0)
+        emptyFailEngine.failOpinionSend(cardID: twoOpt.id, exchangeID: emptyFailEx, reason: "실패")
+        try check(
+            emptyFailEngine[first].progressCurrentPosition == 1 && emptyFailEngine[first].progressTotal == 1
+                && emptyFailEngine.progressDots(in: first).count == 1 && emptyFailEngine.progressDots(in: first).firstIndex(where: \.isCurrent) == 0,
+            "failed opinion on empty activeOrder restores single highlighted dot"
+        )
+
+        var twelveEngine = CatchUpDeckEngine(cards: CatchUpSampleData.twelveCardDeck())
+        try check(
+            twelveEngine[first].progressCurrentPosition == 1 && twelveEngine[first].progressTotal == 12
+                && twelveEngine.progressDots(in: first).count == 12 && twelveEngine.progressDots(in: first).firstIndex(where: \.isCurrent) == 0,
+            "12-card deck starts at 1/12 with 12 dots and index 0 highlighted"
+        )
+        _ = twelveEngine.swipeCurrentCard(.right, in: first, now: t0)
+        let twelveExID = twelveEngine.beginInlineExchange(cardID: threeOpt.id, replyText: "확인 부탁", keepsDecisionOpen: true)
+        _ = twelveEngine.advanceAfterOpinionSent(cardID: threeOpt.id, in: first, now: t0.addingTimeInterval(0.2))
+        twelveEngine.deliverOpinionAgentReply(cardID: threeOpt.id, exchangeID: twelveExID, replyText: "정리했습니다.")
+        try check(
+            twelveEngine[first].progressCurrentPosition == 3 && twelveEngine[first].progressTotal == 13
+                && twelveEngine.progressDots(in: first).count == 13 && twelveEngine.progressDots(in: first).firstIndex(where: \.isCurrent) == 2
+                && twelveEngine.progressDots(in: first)[12].cardID == threeOpt.id && twelveEngine.progressDots(in: first)[12].triage == .agentReplyArrived,
+            "after question reply on 12-card deck, 3/13 shows all 13 dots with index 2 highlighted"
+        )
+        for step in 1...5 {
+            _ = twelveEngine.swipeCurrentCard(.right, in: first, now: t0.addingTimeInterval(Double(step)))
+        }
+        try check(
+            twelveEngine[first].progressCurrentPosition == 8 && twelveEngine[first].progressTotal == 13
+                && twelveEngine.progressDots(in: first).count == 13 && twelveEngine.progressDots(in: first).firstIndex(where: \.isCurrent) == 7,
+            "advancing to 8/13 keeps all 13 dots with index 7 (8th dot) highlighted"
+        )
+        for step in 6...10 {
+            _ = twelveEngine.swipeCurrentCard(.right, in: first, now: t0.addingTimeInterval(Double(step)))
+        }
+        try check(
+            twelveEngine[first].progressCurrentPosition == 13 && twelveEngine[first].progressTotal == 13
+                && twelveEngine.progressDots(in: first).count == 13 && twelveEngine.progressDots(in: first).firstIndex(where: \.isCurrent) == 12,
+            "advancing to 13/13 keeps all 13 dots with index 12 (last dot) highlighted"
+        )
+
+        try check(
+            twoRight?.accessibilityHintText == "오른쪽으로 밀어도 됩니다"
+                && twoLeft?.accessibilityHintText == "왼쪽으로 밀어도 됩니다"
+                && twoUp?.accessibilityHintText == "위로 밀어도 됩니다",
+            "swipe actions expose directional accessibility hints"
+        )
 
         print("CatchUpCardCheck passed \(checks) checks")
     }
@@ -849,9 +963,9 @@ enum CatchUpCardCheck {
         let untouched = opened.engine[background]
         opened.closeDeck(in: first)
         opened.engine[first].activeOrder.removeAll { $0 == "decision:req-1" }
-        let openedTotal = opened.engine[first].passTotal
+        let openedTotal = opened.engine[first].progressTotal
         await opened.openDecision("decision:req-1", in: first)
-        try check(opened.engine.card(in: first)?.id == "decision:req-1" && opened.engine[first].passTotal == openedTotal + 1, "a decision put off earlier comes back first")
+        try check(opened.engine.card(in: first)?.id == "decision:req-1" && opened.engine[first].progressTotal == openedTotal + 1, "a decision put off earlier comes back first")
         try check(opened.engine[background] == untouched, "a decision link preserves the other window's position")
         await opened.openDecision("routine:run-done", in: first)
         try check(opened.engine.card(in: first)?.id == "decision:req-1", "a card that needs no answer leaves the order alone")
@@ -1196,6 +1310,8 @@ enum CatchUpCardCheck {
         try check(await fixMock.counts().selection == beforeClose + 1, "a closed window still dispatches once")
         try check(closing.engine[survivor].activeOrder.last == "decision:req-1", "a failed submission returns to the remaining window")
         try check(closing.engine.decks[departing] == nil, "late failure does not recreate a window")
+        try check(closing.engine.progressDots(in: survivor).last?.cardID == "decision:req-1", "a restored decision has a dot in the surviving window")
+        try check(closing.engine[survivor].completedPassSteps.isEmpty, "a late failure does not transfer another window's progress")
         try check(closing.haptics.recordedEvents.filter { $0 == .replyFailed }.count == 1, "one failed submission gives one failure haptic")
 
         await fixMock.setMode(.ok)
