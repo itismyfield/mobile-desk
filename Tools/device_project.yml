@@ -1,5 +1,6 @@
 name: MobileDeskDevice
 include:
+  - path: GoalAlert.yml
   - path: ../build/DeviceDeps/Linkage.yml
     relativePaths: true
     optional: true
@@ -28,6 +29,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
 targets:
   MobileDesk:
+    templates: [GoalAlert]
     type: application
     platform: iOS
     sources:
