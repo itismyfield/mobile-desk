@@ -4,6 +4,7 @@ extension ChatModel {
     func beginPairing() {
         onEvent(.endEditing)
         working = true
+        pairingError = false
         notice = nil
         work?.cancel()
         work = Task {
@@ -15,14 +16,16 @@ extension ChatModel {
                 fail("bridgeInvalidAddress")
             } catch BridgeError.rateLimited {
                 fail("bridgeRateLimited")
+            } catch where Conversation.isCancellation(error) {
             } catch {
-                fail("pairingUnavailable")
+                fail("bridgeServerUnreachable")
             }
         }
     }
 
     func checkStatus(_ active: BridgePairing) {
         working = true
+        pairingError = false
         notice = nil
         work?.cancel()
         work = Task {
@@ -42,6 +45,7 @@ extension ChatModel {
             } catch BridgeError.notFound {
                 pairing = nil
                 fail("pairingEnded")
+            } catch where Conversation.isCancellation(error) {
             } catch {
                 fail("pairingUnavailable")
             }
@@ -50,6 +54,7 @@ extension ChatModel {
 
     func redeem(_ active: BridgePairing) {
         working = true
+        pairingError = false
         notice = nil
         work?.cancel()
         work = Task {
@@ -81,6 +86,7 @@ extension ChatModel {
 
     func cancel(_ active: BridgePairing) {
         working = true
+        pairingError = false
         notice = nil
         work?.cancel()
         work = Task {
@@ -98,6 +104,7 @@ extension ChatModel {
     }
 
     private func fail(_ message: LocalizedStringKey, everywhere: Bool = false) {
+        pairingError = true
         notice = message
         if everywhere { conversations.notice = message }
         if !Task.isCancelled { onEvent(.sendFailed) }
@@ -106,6 +113,7 @@ extension ChatModel {
     func disconnectBridge() {
         guard !isDemo else { return }
         working = true
+        pairingError = false
         scroll.resetGeometry()
         notice = nil
         onEvent(.stopVoice)

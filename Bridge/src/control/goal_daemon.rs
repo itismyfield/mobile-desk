@@ -188,15 +188,7 @@ impl DeviceTokens {
     }
 
     fn live_activity_token(&self) -> Option<&str> {
-        if self.activity_token.is_empty() {
-            return None;
-        }
-        if !self.ended_token_hash.is_empty()
-            && self.ended_token_hash == token_hash_hex(&self.activity_token)
-        {
-            return None;
-        }
-        Some(&self.activity_token)
+        (!self.activity_token.is_empty()).then_some(self.activity_token.as_str())
     }
 
     fn mark_ended(&mut self, token: &str) {
@@ -212,12 +204,13 @@ enum GoalDisplay {
     WaitingForDevice {
         goal: Option<String>,
         started_at: Instant,
-        pending_goal: Option<String>,
+        last_apns_goal: Option<String>,
+        pending_update: bool,
         fallback_shown: bool,
     },
     LiveActivity {
         goal: String,
-        started_at: Option<Instant>,
+        started_at: Instant,
         fallback_shown: bool,
     },
     LocalNotification {
@@ -238,6 +231,14 @@ impl GoalDisplay {
         }
     }
 
+    fn last_apns_goal(&self) -> Option<&str> {
+        match self {
+            Self::WaitingForDevice { last_apns_goal, .. } => last_apns_goal.as_deref(),
+            Self::LiveActivity { goal, .. } => Some(goal),
+            Self::Idle | Self::LocalNotification { .. } => None,
+        }
+    }
+
     fn has_apns_activity(&self) -> bool {
         matches!(
             self,
@@ -247,8 +248,9 @@ impl GoalDisplay {
 
     fn started_at(&self) -> Option<Instant> {
         match self {
-            Self::WaitingForDevice { started_at, .. } => Some(*started_at),
-            Self::LiveActivity { started_at, .. } => *started_at,
+            Self::WaitingForDevice { started_at, .. } | Self::LiveActivity { started_at, .. } => {
+                Some(*started_at)
+            }
             Self::Idle | Self::LocalNotification { .. } => None,
         }
     }
@@ -272,9 +274,10 @@ impl GoalDisplay {
 
     fn on_apns_started(&mut self, goal: String, now: Instant) {
         *self = Self::WaitingForDevice {
-            goal: Some(goal),
+            goal: Some(goal.clone()),
             started_at: now,
-            pending_goal: None,
+            last_apns_goal: Some(goal),
+            pending_update: false,
             fallback_shown: false,
         };
     }
@@ -282,30 +285,32 @@ impl GoalDisplay {
     fn on_activity_live(&mut self, goal: String) {
         *self = Self::LiveActivity {
             goal,
-            started_at: self.started_at(),
+            started_at: self
+                .started_at()
+                .expect("only a started activity can go live"),
             fallback_shown: self.fallback_shown(),
         };
     }
 
     fn on_waiting_goal_set(&mut self, new_goal: String) {
         if let Self::WaitingForDevice {
-            goal, pending_goal, ..
+            goal,
+            pending_update,
+            ..
         } = self
         {
-            *goal = Some(new_goal.clone());
-            *pending_goal = Some(new_goal);
+            *goal = Some(new_goal);
+            *pending_update = true;
         }
     }
 
-    fn on_proxy_shown(&mut self, goal: String, has_live_token: bool) {
-        if let Some(started_at) = self
-            .started_at()
-            .or_else(|| has_live_token.then(Instant::now))
-        {
+    fn on_proxy_shown(&mut self, goal: String) {
+        if let Some(started_at) = self.started_at() {
             *self = Self::WaitingForDevice {
-                goal: Some(goal.clone()),
+                goal: Some(goal),
                 started_at,
-                pending_goal: Some(goal),
+                last_apns_goal: self.last_apns_goal().map(str::to_owned),
+                pending_update: true,
                 fallback_shown: true,
             };
         } else {
@@ -326,12 +331,15 @@ impl GoalDisplay {
 
     fn clear_goal(&mut self) {
         *self = match self {
-            Self::WaitingForDevice { .. } | Self::LiveActivity { .. } => Self::WaitingForDevice {
-                goal: None,
-                started_at: self.started_at().unwrap_or_else(Instant::now),
-                pending_goal: None,
-                fallback_shown: false,
-            },
+            Self::WaitingForDevice { started_at, .. } | Self::LiveActivity { started_at, .. } => {
+                Self::WaitingForDevice {
+                    goal: None,
+                    started_at: *started_at,
+                    last_apns_goal: self.last_apns_goal().map(str::to_owned),
+                    pending_update: false,
+                    fallback_shown: false,
+                }
+            }
             Self::LocalNotification { .. } | Self::Idle => Self::Idle,
         };
     }
@@ -365,7 +373,7 @@ impl GoalWorkerState {
             }
             GoalDisplay::WaitingForDevice {
                 goal: Some(current),
-                pending_goal: None,
+                pending_update: false,
                 fallback_shown: false,
                 ..
             } => current == goal,
@@ -641,22 +649,38 @@ impl GoalDaemon {
         .await
     }
 
-    async fn refresh_tokens(&self) -> Option<ProxyActivityTokensResponse> {
-        let resp = fetch_proxy_activity_tokens(&self.proxy_addr, &self.proxy_token)
+    async fn fetch_tokens(&self) -> Option<ProxyActivityTokensResponse> {
+        let ended = self.state.lock().await.tokens.ended_token_hash.clone();
+        fetch_proxy_activity_tokens(&self.proxy_addr, &self.proxy_token, &ended)
             .await
-            .ok()?;
+            .ok()
+    }
+
+    async fn finish_activity(&self, token: &str) {
+        self.state.lock().await.on_ended(token);
+        let _ = self.fetch_tokens().await;
+    }
+
+    async fn refresh_tokens(&self) -> Option<ProxyActivityTokensResponse> {
+        let resp = self.fetch_tokens().await?;
         let mut st = self.state.lock().await;
-        match resp.error.as_deref() {
-            None => {
-                st.disconnected_since = None;
+        if matches!(
+            resp.error.as_deref(),
+            None | Some("not_owner" | "control_paused")
+        ) {
+            st.disconnected_since = None;
+            if resp.error.is_none() {
                 st.paused_since = None;
-                st.tokens.apply_refresh(&resp);
             }
-            Some("not_owner" | "control_paused") => {
-                st.disconnected_since = None;
-                st.tokens.apply_refresh(&resp);
+            if !resp.bundle_id.is_empty()
+                && resp.activity_push_token.is_empty()
+                && resp.activity_id.is_empty()
+                && st.tokens.live_activity_token().is_some()
+            {
+                let ended = std::mem::take(&mut st.tokens.activity_token);
+                st.on_ended(&ended);
             }
-            Some(_) => {}
+            st.tokens.apply_refresh(&resp);
         }
         drop(st);
         Some(resp)
@@ -703,18 +727,18 @@ impl GoalDaemon {
         goal: &str,
         always_clear_proxy: bool,
     ) -> Result<ApnsSendOutcome, ApnsError> {
+        let goal_changed = self.state.lock().await.display.last_apns_goal() != Some(goal);
         let outcome = apns
             .send_live_activity(
                 token,
                 bundle_id,
-                LiveActivityEventKind::Update,
+                LiveActivityEventKind::Update { goal_changed },
                 goal,
                 APNS_AGENT_TITLE,
             )
             .await?;
         let should_clear_proxy = {
             let mut st = self.state.lock().await;
-            st.tokens.ended_token_hash.clear();
             st.display.on_activity_live(goal.to_owned());
             st.display_unconfirmed = false;
             st.last_sent_at = Some(Instant::now());
@@ -822,7 +846,8 @@ impl GoalDaemon {
                 ) => Settle::End(target),
                 (
                     GoalDisplay::WaitingForDevice {
-                        pending_goal: Some(goal),
+                        goal: Some(goal),
+                        pending_update: true,
                         ..
                     },
                     Some(target),
@@ -865,7 +890,7 @@ impl GoalDaemon {
                         .await,
                     Ok(_) | Err(ApnsError::Rejected { status: 410, .. })
                 ) {
-                    self.state.lock().await.on_ended(&target.token);
+                    self.finish_activity(&target.token).await;
                 }
             }
             Settle::Update(target, goal) => {
@@ -874,6 +899,7 @@ impl GoalDaemon {
                     .await
                 {
                     self.state.lock().await.tokens.mark_ended(&target.token);
+                    let _ = self.fetch_tokens().await;
                 }
             }
             Settle::ClearFallback => self.clear_fallback().await,
@@ -961,24 +987,27 @@ impl GoalDaemon {
             }
         }
 
-        let (env, bundle_id, start_tok, mut act_tok, recent_start, active_start) = {
+        let (env, bundle_id, start_tok, mut act_tok, started_at) = {
             let st = self.state.lock().await;
-            let started_at = st.display.started_at();
             (
                 st.tokens.environment.clone(),
                 st.tokens.bundle_id.clone(),
                 st.tokens.start_token.clone(),
                 st.tokens.live_activity_token().unwrap_or("").to_owned(),
-                started_at
-                    .is_some_and(|t| t.elapsed() < Duration::from_millis(APNS_START_COOLDOWN_MS)),
-                started_at.is_some_and(|t| t.elapsed() < self.timings.start_give_up),
+                st.display.started_at(),
             )
         };
         if apns.verify_device_environment(&env).is_err() {
             return None;
         }
+        if !act_tok.is_empty() && started_at.is_none() {
+            let _ = self.try_end_apns(apns, &act_tok, &bundle_id).await;
+            self.finish_activity(&act_tok).await;
+            act_tok.clear();
+        }
         if act_tok.is_empty()
-            && recent_start
+            && started_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(APNS_START_COOLDOWN_MS))
             && let Some((_, fresh)) = self.poll_activity_token(4).await
         {
             act_tok = fresh;
@@ -991,7 +1020,7 @@ impl GoalDaemon {
             {
                 Ok(outcome) => return Some(GoalDaemonReply::apns_accepted(outcome, None)),
                 Err(ApnsError::Rejected { status: 410, .. }) => {
-                    self.state.lock().await.on_ended(&act_tok);
+                    self.finish_activity(&act_tok).await;
                     if start_tok.is_empty() {
                         return None;
                     }
@@ -1002,7 +1031,7 @@ impl GoalDaemon {
                 Err(_) => return None,
             }
         }
-        if active_start {
+        if started_at.is_some_and(|t| t.elapsed() < self.timings.start_give_up) {
             let should_fallback = {
                 let mut st = self.state.lock().await;
                 st.display.on_waiting_goal_set(goal.to_owned());
@@ -1079,8 +1108,7 @@ impl GoalDaemon {
                 if resp.suppressed.is_some() {
                     st.display.clear_goal();
                 } else {
-                    let has_live_tok = self.push_target(&st).is_some();
-                    st.display.on_proxy_shown(goal.to_owned(), has_live_tok);
+                    st.display.on_proxy_shown(goal.to_owned());
                     st.last_sent_at = Some(Instant::now());
                 }
                 let event = if let Some(ref sup) = resp.suppressed {
@@ -1134,11 +1162,11 @@ impl GoalDaemon {
         if env_ok && !act_tok.is_empty() {
             return Some(match self.try_end_apns(apns, &act_tok, &bundle_id).await {
                 Ok(outcome) => {
-                    self.state.lock().await.on_ended(&act_tok);
+                    self.finish_activity(&act_tok).await;
                     GoalDaemonReply::apns_accepted(outcome, Some(true))
                 }
                 Err(ApnsError::Rejected { status: 410, .. }) => {
-                    self.state.lock().await.on_ended(&act_tok);
+                    self.finish_activity(&act_tok).await;
                     GoalDaemonReply::cleared("apns", "already_ended")
                 }
                 Err(err) => {
@@ -2170,6 +2198,8 @@ mod tests {
         let allow_act_srv = allow_act_token.clone();
         let proxy_goal_log = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
         let proxy_goal_log_srv = proxy_goal_log.clone();
+        let cleared = Arc::new(Notify::new());
+        let cleared_srv = cleared.clone();
         let proxy_task = tokio::spawn(async move {
             loop {
                 let Ok((mut sock, _)) = proxy_listener.accept().await else {
@@ -2212,6 +2242,9 @@ mod tests {
                             .to_owned();
                         let c = val.get("clear").and_then(Value::as_bool).unwrap_or(false);
                         proxy_goal_log_srv.lock().await.push((g, c));
+                        if c && allow_act_srv.load(Ordering::SeqCst) {
+                            cleared_srv.notify_one();
+                        }
                     }
                     let body = r#"{"ok":true,"shown":true,"cleared":true,"footprint":1,"peak_footprint":2}"#;
                     let resp = format!(
@@ -2293,7 +2326,9 @@ mod tests {
         assert_eq!(r2.event.as_deref(), Some("fallback"));
 
         allow_act_token.store(true, Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::timeout(Duration::from_secs(5), cleared.notified())
+            .await
+            .expect("late token should clear the fallback after APNs accepts the update");
         {
             let plog = proxy_goal_log.lock().await;
             assert_eq!(plog.last(), Some(&(String::new(), true)));
@@ -2328,6 +2363,8 @@ mod tests {
         let allow_act_srv = allow_act.clone();
         let proxy_log = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
         let proxy_log_srv = proxy_log.clone();
+        let cleared = Arc::new(Notify::new());
+        let cleared_srv = cleared.clone();
         let proxy_task = tokio::spawn(async move {
             loop {
                 let Ok((mut sock, _)) = proxy_listener.accept().await else {
@@ -2370,6 +2407,9 @@ mod tests {
                             .to_owned();
                         let c = val.get("clear").and_then(Value::as_bool).unwrap_or(false);
                         proxy_log_srv.lock().await.push((g, c));
+                        if c && allow_act_srv.load(Ordering::SeqCst) {
+                            cleared_srv.notify_one();
+                        }
                     }
                     let body = r#"{"ok":true,"shown":true,"cleared":true,"footprint":1,"peak_footprint":2}"#;
                     let resp = format!(
@@ -2384,7 +2424,7 @@ mod tests {
 
         let fail_next_update = Arc::new(AtomicBool::new(true));
         let fail_next_srv = fail_next_update.clone();
-        let apns_events = Arc::new(Mutex::new(Vec::<(String, String, u16)>::new()));
+        let apns_events = Arc::new(Mutex::new(Vec::<(Value, u16)>::new()));
         let apns_events_srv = apns_events.clone();
         let apns_task = tokio::spawn(async move {
             loop {
@@ -2421,14 +2461,10 @@ mod tests {
                     && let Ok(val) = serde_json::from_str::<Value>(body.trim())
                 {
                     let ev = val["aps"]["event"].as_str().unwrap_or("").to_owned();
-                    let goal = val["aps"]["content-state"]["goalText"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_owned();
                     if ev == "update" && fail_next_srv.swap(false, Ordering::SeqCst) {
                         code = 503;
                     }
-                    apns_events_srv.lock().await.push((ev, goal, code));
+                    apns_events_srv.lock().await.push((val, code));
                 }
                 let resp = if code == 200 {
                     "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -2500,17 +2536,45 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(150)).await;
 
         allow_act.store(true, Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(240)).await;
+        tokio::time::timeout(Duration::from_secs(5), cleared.notified())
+            .await
+            .expect("late token should clear the fallback after APNs accepts the update");
         {
             let evs = apns_events.lock().await;
-            assert!(
-                evs.iter()
-                    .any(|(e, g, c)| e == "update" && g == "Goal B" && *c == 503)
+            let updates: Vec<_> = evs
+                .iter()
+                .filter(|(val, _)| val["aps"]["event"] == "update")
+                .collect();
+            assert_eq!(
+                updates.iter().map(|(_, code)| *code).collect::<Vec<_>>(),
+                [503, 200]
             );
-            assert!(
-                evs.iter()
-                    .any(|(e, g, c)| e == "update" && g == "Goal B" && *c == 200)
-            );
+            for (val, _) in updates {
+                assert_eq!(val["aps"]["content-state"]["goalText"], "Goal B");
+                assert_eq!(
+                    val["aps"]["alert"],
+                    json!({"title": {"loc-key": "goalAgentTitle"}, "body": "Goal B"})
+                );
+                assert!(val["aps"].get("sound").is_none());
+            }
+        }
+
+        daemon.state.lock().await.on_connection_closed();
+        let repeated = send_goal_daemon_request(
+            &sock_path,
+            &GoalDaemonRequest::Set {
+                goal: "Goal B".to_owned(),
+                wait: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(repeated.event.as_deref(), Some("update"));
+        {
+            let evs = apns_events.lock().await;
+            let aps = &evs.last().unwrap().0["aps"];
+            assert_eq!(aps["event"], "update");
+            assert!(aps.get("alert").is_none());
         }
 
         allow_act.store(false, Ordering::SeqCst);

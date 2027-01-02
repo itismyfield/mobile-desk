@@ -46,6 +46,7 @@ A step is an object with exactly one of these:
 | `start` | name | Starts a timer. |
 | `stop` | name | Stops the timer that `start` began and records the seconds. |
 | `clear_calculator` | `true` | Opens Calculator and clears it, so an old result cannot pass the check. |
+| `restart` | `true` | Quits Mobile Desk and opens it again. The iPad does not restart. |
 
 These fields can be added to a step:
 
@@ -58,7 +59,7 @@ A pattern is a Python regular expression that can match part of a label. Use `^`
 
 After the last step, or when a step fails, the runner ends the call and goes to the Home Screen.
 
-In `screen-sharing-control.json`, the runner looks for the paste permission prompt during the `korean` timer. Each `paste_prompt` result reports how many screen samples it checked and whether any showed the prompt. A prompt that appears and disappears between samples can go unnoticed. The check never submits the text in Safari.
+In `screen-sharing-control.json`, the runner looks for the paste permission prompt during the `korean` timer. Each `paste_prompt` result reports how many screen samples it checked and whether any showed the prompt. A prompt that appears and disappears between samples can go unnoticed. If the runner identifies a Safari request to paste from the test clipboard, it records the prompt before allowing the paste. The check still requires the exact Korean text and number in Safari. It never submits the text.
 
 ## Example
 
