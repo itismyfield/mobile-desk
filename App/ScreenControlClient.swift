@@ -65,6 +65,11 @@ final class ScreenControlActionRecord: Sendable {
     }
 }
 
+struct ScreenControlEarlyOpen: Sendable, Equatable {
+    let appName: String
+    let heard: String
+}
+
 struct ScreenControlTurn: Sendable {
     let instructions: String
     let prompt: String
@@ -72,6 +77,7 @@ struct ScreenControlTurn: Sendable {
     var completed: [ControlStep] = []
     var actions: [ScreenControlActionRecord] = []
     var dialogue: [ScreenControlExchange] = []
+    var earlyOpen: ScreenControlEarlyOpen? = nil
     var failure: String? = nil
     var lateMemories: [String] = []
 
@@ -81,6 +87,9 @@ struct ScreenControlTurn: Sendable {
                 ?? "You were still working on this when the user spoke again. Continue it with the change unless the user replaced it.")
         }
         lines.append(dialogue.isEmpty ? prompt : "User now: " + prompt)
+        if let earlyOpen {
+            lines.append("While the user was still speaking, \(earlyOpen.appName) was opened early after hearing \"\(earlyOpen.heard)\". The full request above is what counts. Continue from the current screen, and open another app if the request needs it.")
+        }
         if !completed.isEmpty {
             lines.append("Actions already dispatched: " + completed.map(\.screenControlSummary).joined(separator: ", "))
         }

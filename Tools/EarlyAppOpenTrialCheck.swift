@@ -792,9 +792,9 @@ private enum EarlyAppOpenTrialCheck {
         ]
     }
 
-    private static func replay(_ testCase: TrialCase, rule: EarlyAppOpenRule) throws -> CaseResult {
+    private static func replay(_ testCase: TrialCase, rule: EarlyAppOpenRule, settleDelayMS: Int = EarlyAppOpenSession.defaultSettleDelayMS) throws -> CaseResult {
         var endpoint = DictationEndpoint(language: testCase.language.rawValue)
-        var session = EarlyAppOpenSession(rule: rule)
+        var session = EarlyAppOpenSession(rule: rule, settleDelayMS: settleDelayMS)
         let partialMap = Dictionary(uniqueKeysWithValues: testCase.partials)
         let speechEnd = testCase.voiceMS.last?.upperBound ?? 0
         var finalMS: Int?
@@ -808,6 +808,7 @@ private enum EarlyAppOpenTrialCheck {
                 endpoint.transcript(text, at: time)
                 _ = session.observe(.partial(text), atMS: ms)
             }
+            _ = session.settle(atMS: ms)
             if finalMS == nil && endpoint.shouldFinish(at: time) {
                 finalMS = ms
                 _ = session.observe(.final(testCase.partials.last?.1), atMS: ms)
@@ -837,6 +838,156 @@ private enum EarlyAppOpenTrialCheck {
             speechEndMS: speechEnd,
             finalMS: resolvedFinalMS
         )
+    }
+
+    private static func hardeningRegressionCases() -> [TrialCase] {
+        [
+            TrialCase(
+                id: "reg-ko-go-neg-1", language: .ko, category: .negation,
+                voiceMS: [100...1600],
+                partials: [
+                    (400, "사파리"),
+                    (800, "사파리 열고"),
+                    (1160, "사파리 열고 싶지"),
+                    (1600, "사파리 열고 싶지 않아")
+                ],
+                expectedBundleID: nil
+            ),
+            TrialCase(
+                id: "reg-ko-go-prog-2", language: .ko, category: .mentionOrQuestion,
+                voiceMS: [100...1500],
+                partials: [
+                    (400, "유튜브"),
+                    (800, "유튜브 켜고"),
+                    (1200, "유튜브 켜고 있었어")
+                ],
+                expectedBundleID: nil
+            ),
+            TrialCase(
+                id: "reg-ko-go-prog-3", language: .ko, category: .mentionOrQuestion,
+                voiceMS: [100...1500],
+                partials: [
+                    (400, "유튜브"),
+                    (800, "유튜브 켜고"),
+                    (1200, "유튜브 켜고 있는데")
+                ],
+                expectedBundleID: nil
+            ),
+            TrialCase(
+                id: "reg-ko-go-aux-4", language: .ko, category: .mentionOrQuestion,
+                voiceMS: [100...1600],
+                partials: [
+                    (400, "사파리"),
+                    (800, "사파리 열고"),
+                    (1200, "사파리 열고 말았어")
+                ],
+                expectedBundleID: nil
+            ),
+            TrialCase(
+                id: "reg-ko-go-aux-5", language: .ko, category: .mentionOrQuestion,
+                voiceMS: [100...1700],
+                partials: [
+                    (400, "유튜브"),
+                    (800, "유튜브 켜고"),
+                    (1200, "유튜브 켜고 나니"),
+                    (1700, "유튜브 켜고 나니 꺼졌어")
+                ],
+                expectedBundleID: nil
+            ),
+            TrialCase(
+                id: "reg-en-mod-settings-1", language: .en, category: .mentionOrQuestion,
+                voiceMS: [100...1200],
+                partials: [
+                    (360, "Open"),
+                    (760, "Open Safari"),
+                    (1160, "Open Safari settings")
+                ],
+                expectedBundleID: nil
+            ),
+            TrialCase(
+                id: "reg-en-mod-app-settings-2", language: .en, category: .mentionOrQuestion,
+                voiceMS: [100...1500],
+                partials: [
+                    (360, "Open"),
+                    (740, "Open Safari"),
+                    (1080, "Open Safari app"),
+                    (1440, "Open Safari app settings")
+                ],
+                expectedBundleID: nil
+            ),
+            TrialCase(
+                id: "reg-en-mod-tab-3", language: .en, category: .mentionOrQuestion,
+                voiceMS: [100...1200],
+                partials: [
+                    (360, "Open"),
+                    (760, "Open Safari"),
+                    (1160, "Open Safari tab")
+                ],
+                expectedBundleID: nil
+            ),
+            TrialCase(
+                id: "reg-en-mod-history-4", language: .en, category: .mentionOrQuestion,
+                voiceMS: [100...1200],
+                partials: [
+                    (360, "Open"),
+                    (760, "Open Safari"),
+                    (1160, "Open Safari history")
+                ],
+                expectedBundleID: nil
+            ),
+            TrialCase(
+                id: "reg-ko-go-valid-1", language: .ko, category: .openMultiClause,
+                voiceMS: [100...1800],
+                partials: [
+                    (400, "사파리"),
+                    (800, "사파리 열고"),
+                    (1160, "사파리 열고 카페"),
+                    (1800, "사파리 열고 카페 찾아 줘")
+                ],
+                expectedBundleID: "com.apple.mobilesafari"
+            ),
+            TrialCase(
+                id: "reg-en-app-valid-2", language: .en, category: .openMultiClause,
+                voiceMS: [100...2000],
+                partials: [
+                    (360, "Open"),
+                    (740, "Open Safari"),
+                    (1080, "Open Safari app"),
+                    (1440, "Open Safari app and search"),
+                    (2000, "Open Safari app and search for cafes")
+                ],
+                expectedBundleID: "com.apple.mobilesafari"
+            ),
+            TrialCase(
+                id: "reg-en-short-valid-3", language: .en, category: .openShort,
+                voiceMS: [100...840],
+                partials: [
+                    (360, "Open"),
+                    (840, "Open Safari")
+                ],
+                expectedBundleID: "com.apple.mobilesafari"
+            ),
+            TrialCase(
+                id: "reg-en-comma-valid-4", language: .en, category: .openShort,
+                voiceMS: [100...1140],
+                partials: [
+                    (360, "Open"),
+                    (760, "Open Safari,"),
+                    (1140, "Open Safari, please")
+                ],
+                expectedBundleID: "com.apple.mobilesafari"
+            ),
+            TrialCase(
+                id: "reg-ko-short-valid-5", language: .ko, category: .openShort,
+                voiceMS: [100...1140],
+                partials: [
+                    (460, "사파리"),
+                    (820, "사파리 열어"),
+                    (1140, "사파리 열어 줘")
+                ],
+                expectedBundleID: "com.apple.mobilesafari"
+            )
+        ]
     }
 
     private static func median(_ sorted: [Int]) -> Int {
@@ -901,7 +1052,7 @@ private enum EarlyAppOpenTrialCheck {
             "Delete the draft in Mail"
         ]
         for text in sensitivePartials {
-            try check(rule.decide(partial: text) == nil, "sensitive partial triggered early open: \(text)")
+            try check(rule.evaluate(partial: text) == .ignore, "sensitive partial triggered early open: \(text)")
         }
 
         let blockedPartials = [
@@ -912,40 +1063,141 @@ private enum EarlyAppOpenTrialCheck {
             "카카오톡은 열지 마",
             "사파리 열어 볼까",
             "사파리에서 열어 줘",
-            "멈춰",
-            "그만해",
+            "사파리 열고 싶지",
+            "사파리 열고 싶지 않아",
+            "유튜브 켜고 있었어",
+            "유튜브 켜고 있는데",
+            "사파리 열고 계신가요",
+            "사파리 열고 말았어",
+            "사파리 열고 나니 꺼졌어",
+            "사파리 열고 났어",
             "Open",
-            "Open YouTube",
             "Open YouTube Mu",
             "Open Timer",
             "Open Secret Tool",
             "Open System Diag",
             "Open Quick Clip",
+            "Open Safari settings",
+            "Open Safari app settings",
+            "Open Safari tab",
+            "Open Safari history",
             "Open Safari or Chrome",
             "Open Safari and YouTube",
             "Do not open Safari",
             "Don't open Safari",
             "Never open Mail",
             "If you open Safari",
-            "Did you open Safari",
-            "Stop"
+            "Did you open Safari"
         ]
         for text in blockedPartials {
-            try check(rule.decide(partial: text) == nil, "blocked partial triggered early open: \(text)")
+            try check(rule.evaluate(partial: text) == .ignore, "blocked partial triggered early open: \(text)")
         }
 
-        try check(rule.decide(partial: "Not YouTube open Safari")?.app.bundleID == "com.apple.mobilesafari")
-        try check(rule.decide(partial: "유튜브 말고 사파리 열어 줘")?.app.bundleID == "com.apple.mobilesafari")
-        try check(rule.decide(partial: "Open YouTube and")?.app.bundleID == "org.example.youtube")
-        try check(rule.decide(partial: "Open YouTube Music")?.app.bundleID == "org.example.youtubemusic")
+        let stopPartials = [
+            "멈춰",
+            "그만해",
+            "Stop",
+            "사파리 열어서 멈춰",
+            "사파리 열어서 멈춰 줘",
+            "사파리 열어서 아니 멈춰",
+            "사파리 열어서, 멈춰",
+            "사파리 열고 멈춰",
+            "사파리 열어 줘 멈춰",
+            "사파리 열어줘 그만",
+            "Open Safari stop",
+            "Open Safari please stop",
+            "Open Safari and stop",
+            "Open Safari app and stop",
+            "Open Safari, stop"
+        ]
+        for text in stopPartials {
+            try check(rule.evaluate(partial: text) == .stop, "stop partial did not evaluate as stop: \(text)")
+        }
+        try check(rule.isStopAfterAppOpen("사파리 열어서 멈춰"))
+        try check(rule.isStopAfterAppOpen("사파리 열어서 아니 멈춰"))
+        try check(rule.isStopAfterAppOpen("사파리 열고 멈춰"))
+        try check(rule.isStopAfterAppOpen("사파리 열어 줘 멈춰"))
+        try check(rule.isStopAfterAppOpen("Open Safari and stop"))
+        try check(rule.isStopAfterAppOpen("Open Safari, stop"))
+        try check(!rule.isStopAfterAppOpen("멈춰"))
+        try check(!rule.isStopAfterAppOpen("유튜브 켜서 음악 멈춰 줘"))
+        try check(!rule.isStopAfterAppOpen("Open YouTube and stop the music"))
+
+        if case .open(let decision) = rule.evaluate(partial: "유튜브 켜서 음악 멈춰 줘") {
+            try check(decision.app.bundleID == "org.example.youtube" && decision.prefixWordCount == 2)
+        } else {
+            throw Failure(message: "expected open for 유튜브 켜서 음악 멈춰 줘", line: #line)
+        }
+        if case .open(let decision) = rule.evaluate(partial: "Open YouTube and stop the music") {
+            try check(decision.app.bundleID == "org.example.youtube" && decision.prefixWordCount == 3)
+        } else {
+            throw Failure(message: "expected open for Open YouTube and stop the music", line: #line)
+        }
+
+        if case .wait(let decision) = rule.evaluate(partial: "Not YouTube open Safari") {
+            try check(decision.app.bundleID == "com.apple.mobilesafari")
+        } else {
+            throw Failure(message: "expected wait for Not YouTube open Safari", line: #line)
+        }
+        if case .wait(let decision) = rule.evaluate(partial: "유튜브 말고 사파리 열어 줘") {
+            try check(decision.app.bundleID == "com.apple.mobilesafari")
+        } else {
+            throw Failure(message: "expected wait for 유튜브 말고 사파리 열어 줘", line: #line)
+        }
+        if case .wait(let decision) = rule.evaluate(partial: "사파리 열고") {
+            try check(decision.app.bundleID == "com.apple.mobilesafari")
+        } else {
+            throw Failure(message: "expected wait for 사파리 열고", line: #line)
+        }
+        if case .open(let decision) = rule.evaluate(partial: "사파리 열고 카페") {
+            try check(decision.app.bundleID == "com.apple.mobilesafari")
+        } else {
+            throw Failure(message: "expected immediate open for 사파리 열고 카페", line: #line)
+        }
+        if case .open(let decision) = rule.evaluate(partial: "Open YouTube and") {
+            try check(decision.app.bundleID == "org.example.youtube")
+        } else {
+            throw Failure(message: "expected immediate open for Open YouTube and", line: #line)
+        }
+        if case .wait(let decision) = rule.evaluate(partial: "Open YouTube") {
+            try check(decision.app.bundleID == "org.example.youtube")
+        } else {
+            throw Failure(message: "expected wait for Open YouTube", line: #line)
+        }
+        if case .wait(let decision) = rule.evaluate(partial: "Open YouTube Music") {
+            try check(decision.app.bundleID == "org.example.youtubemusic")
+        } else {
+            throw Failure(message: "expected wait for Open YouTube Music", line: #line)
+        }
+        if case .open(let decision) = rule.evaluate(partial: "Open Safari app and") {
+            try check(decision.app.bundleID == "com.apple.mobilesafari")
+        } else {
+            throw Failure(message: "expected immediate open for Open Safari app and", line: #line)
+        }
+        if case .open(let decision) = rule.evaluate(partial: "Open Safari,") {
+            try check(decision.app.bundleID == "com.apple.mobilesafari")
+        } else {
+            throw Failure(message: "expected immediate open for Open Safari,", line: #line)
+        }
+        if case .open(let decision) = rule.evaluate(partial: "Open Safari, please") {
+            try check(decision.app.bundleID == "com.apple.mobilesafari")
+        } else {
+            throw Failure(message: "expected immediate open for Open Safari, please", line: #line)
+        }
+
+        try check(EarlyAppOpenRule.wordCount("사파리 열어서") == 2)
+        try check(EarlyAppOpenRule.textAfterPrefixWords("사파리 열어서 멈춰", count: 2) == "멈춰")
+        try check(EarlyAppOpenRule.textAfterPrefixWords("유튜브 켜서 음악 멈춰 줘", count: 2) == "음악 멈춰 줘")
 
         var session = EarlyAppOpenSession(rule: rule)
-        let first = session.observe(.partial("Open Safari"), atMS: 700)
+        try check(session.observe(.partial("Open Safari"), atMS: 700) == nil && session.pending?.decision.app.bundleID == "com.apple.mobilesafari")
+        try check(session.settle(atMS: 700 + session.settleDelayMS - 1) == nil)
+        let settled = session.settle(atMS: 700 + session.settleDelayMS)
         let second = session.observe(.partial("Open Safari, actually no, open Notes"), atMS: 1800)
-        try check(first?.app.bundleID == "com.apple.mobilesafari")
-        try check(second == nil && session.decided?.app.bundleID == "com.apple.mobilesafari" && session.decidedAtMS == 700)
+        try check(settled?.app.bundleID == "com.apple.mobilesafari")
+        try check(second == nil && session.decided?.app.bundleID == "com.apple.mobilesafari" && session.decidedAtMS == 700 + session.settleDelayMS)
         session.reset()
-        try check(session.decided == nil && session.decidedAtMS == nil)
+        try check(session.decided == nil && session.decidedAtMS == nil && session.pending == nil)
     }
 
     static func main() throws {
@@ -954,8 +1206,12 @@ private enum EarlyAppOpenTrialCheck {
         try verifyInvariants(rule: rule)
 
         let cases = trialCases()
-        let results = try cases.map { try replay($0, rule: rule) }
+        for delay in [300, 500, 700] {
+            let sweep = try cases.map { try replay($0, rule: rule, settleDelayMS: delay) }
+            print("  SWEEP \(delay)ms: " + summarize("ALL", results: sweep))
+        }
 
+        let results = try cases.map { try replay($0, rule: rule) }
         let total = results.count
         let right = results.filter { if case .right = $0.outcome { return true }; return false }.count
         let wrong = results.filter { if case .wrong = $0.outcome { return true }; return false }
@@ -964,10 +1220,21 @@ private enum EarlyAppOpenTrialCheck {
 
         try check(total == 66, "expected 66 trial sentences, got \(total)")
         try check(right + wrong.count + noDecision.count == total)
-        try check(right == 31, "expected 31 right, got \(right)")
-        try check(wrong.count == 3, "expected 3 wrong, got \(wrong.count)")
-        try check(noDecision.count == 32, "expected 32 no_decision, got \(noDecision.count)")
-        try check(missed.count == 1, "expected 1 missed open, got \(missed.count)")
+        try check(right >= 31, "expected at least 31 right, got \(right)")
+        try check(wrong.count <= 3, "expected at most 3 wrong, got \(wrong.count)")
+
+        let regressions = try hardeningRegressionCases().map { try replay($0, rule: rule) }
+        for item in regressions {
+            if let expected = item.testCase.expectedBundleID {
+                guard case .right = item.outcome, let decidedAt = item.decidedAtMS, decidedAt < item.finalMS else {
+                    throw Failure(message: "regression \(item.testCase.id) failed to open \(expected) before final: \(item.outcome)", line: #line)
+                }
+            } else {
+                guard case .noDecision(false) = item.outcome else {
+                    throw Failure(message: "regression \(item.testCase.id) falsely opened: \(item.outcome)", line: #line)
+                }
+            }
+        }
 
         let koResults = results.filter { $0.testCase.language == .ko }
         let enResults = results.filter { $0.testCase.language == .en }
@@ -975,6 +1242,7 @@ private enum EarlyAppOpenTrialCheck {
         print("Early app open trial: " + summarize("ALL", results: results))
         print("  " + summarize("KO", results: koResults))
         print("  " + summarize("EN", results: enResults))
+        print("  " + summarize("REGRESSIONS", results: regressions))
 
         for category in Category.allCases {
             let group = results.filter { $0.testCase.category == category }

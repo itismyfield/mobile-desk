@@ -243,6 +243,14 @@ final class CallRuntime: SkydiveCommandHost {
     let onBridgeSpeak: (@MainActor (String) -> Void)?
     let bridgeSpeechPermission: (@MainActor () async -> Bool)?
     let bridgeDictationRetryDelays: [Duration]
+    let installedAppsProvider: (@MainActor () async -> [InstalledAppEntry])?
+    let earlyAppOpenSettleDelay: Duration
+    #if MOBILE_DESK_DEVICE_CHECK
+    var earlyAppOpenDiagnosticLine: String?
+    @ObservationIgnored var earlyAppOpenProbe: EarlyAppOpenProbe?
+    @ObservationIgnored var deviceCheckReplayLeadIn: Duration = .seconds(1)
+    @ObservationIgnored var deviceCheckReplayWordInterval: Duration = .milliseconds(300)
+    #endif
     var activeBridgeCall: ActiveBridgeCallState?
     var pendingBridgeConnect: PendingBridgeConnect?
     var failedBridgeUtterance: String?
@@ -453,7 +461,9 @@ final class CallRuntime: SkydiveCommandHost {
         taskAnnouncementPollInterval: Duration = .milliseconds(350),
         ownBundleID: String? = Bundle.main.bundleIdentifier,
         applicationState: (@MainActor () -> CallApplicationState)? = nil,
-        screenSharePanelDismissTimings: ScreenSharePanelDismissTimings = .standard
+        screenSharePanelDismissTimings: ScreenSharePanelDismissTimings = .standard,
+        loadInstalledApps: (@MainActor () async -> [InstalledAppEntry])? = nil,
+        earlyAppOpenSettleDelay: Duration = .milliseconds(EarlyAppOpenSession.defaultSettleDelayMS)
     ) {
         self.ownBundleID = ownBundleID
         self.customApplicationState = applicationState
@@ -463,6 +473,8 @@ final class CallRuntime: SkydiveCommandHost {
         self.onAckTaskEvent = onAckTaskEvent
         self.onUnspokenTaskNotification = onUnspokenTaskNotification
         self.taskAnnouncementPollInterval = taskAnnouncementPollInterval
+        self.installedAppsProvider = loadInstalledApps
+        self.earlyAppOpenSettleDelay = earlyAppOpenSettleDelay
         self.screenControlCredentials = screenControlCredentials
         self.screenControlModel = screenControlCredentials.map {
             OpenAIResponsesScreenControlClient(keychain: $0, send: screenControlSend)
@@ -1102,7 +1114,12 @@ final class CallRuntime: SkydiveCommandHost {
 
     @discardableResult
     func sendText(_ rawText: String) async -> Bool {
-        if activeBridgeCall != nil {
+        if let active = activeBridgeCall {
+            #if MOBILE_DESK_DEVICE_CHECK
+            if active.screenControl != nil, let replay = EarlyAppOpenReplayRequest.parse(rawText) {
+                return await startDeviceCheckDictationReplay(replay, active: active)
+            }
+            #endif
             guard let sanitized = SkydiveChannelCodec.sanitizedTextInput(rawText) else { return false }
             return await sendPCAgentUtterance(sanitized)
         }
@@ -1222,6 +1239,10 @@ final class CallRuntime: SkydiveCommandHost {
                 injectedMemoryState = .idle
                 failedBridgeUtterance = nil
                 failedBridgeUtteranceOriginID = nil
+                #if MOBILE_DESK_DEVICE_CHECK
+                earlyAppOpenProbe = nil
+                earlyAppOpenDiagnosticLine = nil
+                #endif
                 goalText = nil
                 liveActivityText = nil
                 transientNoticeTask?.cancel()

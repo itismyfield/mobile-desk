@@ -1291,6 +1291,7 @@ struct ScreenControlCheck {
         try await changedScreenIsProgress()
         try await cancelledRequest()
         try await stepLog()
+        try await earlyAppOpen()
         let vault = Vault()
         let unauthorized = ScreenControlHTTPResponse(status: 401, data: Data())
         let grant = ScreenControlHTTPResponse(status: 200, data: Data(#"{"access_token":"second","refresh_token":"new","expires_in":600}"#.utf8))
@@ -1366,5 +1367,116 @@ struct ScreenControlCheck {
         await loop.close()
         try await loop.receive(.final("ignore"))
         check(events.withLock { $0.suffix(2) } == ["stop","close"])
+    }
+
+    private static func earlyAppOpen() async throws {
+        let safariStep = ControlStep.openApp(name: "Safari", bundleID: "com.apple.mobilesafari")
+        let calcStep = ControlStep.openApp(name: "Calculator", bundleID: "com.apple.calculator")
+
+        let capturedLastActions = Mutex<[LastAction?]>([])
+        let gate = AsyncStream<Void>.makeStream()
+        let earlyFinished = Mutex(false)
+        let early = ScreenControlCallLoop.EarlyOpen(
+            appName: "Safari",
+            heard: "사파리 열어서",
+            step: safariStep,
+            wait: {
+                for await _ in gate.stream { break }
+                earlyFinished.withLock { $0 = true }
+                return .init(before: desk, completed: .now, succeeded: true, failure: nil)
+            },
+            cancel: {}
+        )
+        let recorder = Recorder()
+        let base = recorder.hooks
+        let hooks = ScreenControlCallLoop.Hooks(
+            capture: { last in
+                check(earlyFinished.withLock { $0 })
+                capturedLastActions.withLock { $0.append(last) }
+                return try await base.capture(last)
+            },
+            look: base.look, dispatch: base.dispatch, speak: base.speak, goal: base.goal,
+            act: base.act, hardStop: base.hardStop, teardown: base.teardown, onFail: base.onFail
+        )
+        let model = ScriptedModel([[.act(calcStep)], [.answer("Opened Calculator")]])
+        let loop = ScreenControlCallLoop(model: model, instructions: "", hooks: hooks)
+        let turnTask = Task {
+            try await loop.receive(.final("사파리 열어서 아니 말고 계산기 열어 줘"), early: early)
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        check(capturedLastActions.withLock { $0.isEmpty })
+        gate.continuation.yield()
+        gate.continuation.finish()
+        try await turnTask.value
+
+        let turns = await model.turns
+        check(turns.count == 2)
+        check(capturedLastActions.withLock { $0.first ?? nil }?.opensApp == true)
+        check(capturedLastActions.withLock { $0.first ?? nil }?.before == desk)
+        for turn in turns {
+            check(turn.earlyOpen == .init(appName: "Safari", heard: "사파리 열어서"))
+            check(turn.message.contains("While the user was still speaking, Safari was opened early after hearing \"사파리 열어서\"."))
+            check(turn.message.contains("The full request above is what counts. Continue from the current screen, and open another app if the request needs it."))
+        }
+        check(turns[0].completed == [safariStep])
+        check(turns[1].completed == [safariStep, calcStep])
+        check(recorder.entries.contains(calcStep.screenControlSummary))
+        check(recorder.entries.last == "say Opened Calculator")
+
+        let nextModel = ScriptedModel([[.answer("Next done")]])
+        let nextLoop = ScreenControlCallLoop(model: nextModel, instructions: "", hooks: base)
+        let immediateEarly = ScreenControlCallLoop.EarlyOpen(
+            appName: "Safari", heard: "Open Safari", step: safariStep,
+            wait: { .init(before: desk, completed: .now, succeeded: true, failure: nil) },
+            cancel: {}
+        )
+        try await nextLoop.receive(.final("Open Safari"), early: immediateEarly)
+        try await nextLoop.receive(.final("Now check time"))
+        let nextTurns = await nextModel.turns
+        check(nextTurns.count == 2)
+        check(nextTurns[0].earlyOpen != nil && nextTurns[1].earlyOpen == nil)
+        check(!nextTurns[1].message.contains("While the user was still speaking"))
+
+        let failedModel = ScriptedModel([[.act(calcStep)], [.answer("Recovered")]])
+        let failedLoop = ScreenControlCallLoop(model: failedModel, instructions: "", hooks: base)
+        let failedEarly = ScreenControlCallLoop.EarlyOpen(
+            appName: "Safari", heard: "Open Safari", step: safariStep,
+            wait: { .init(before: nil, completed: .now, succeeded: false, failure: "openApp was not sent because locked.") },
+            cancel: {}
+        )
+        try await failedLoop.receive(.final("Open Calculator"), early: failedEarly)
+        let failedTurns = await failedModel.turns
+        check(failedTurns.count == 2)
+        check(failedTurns[0].earlyOpen == nil && failedTurns[0].completed.isEmpty)
+        check(failedTurns[0].failure == "openApp was not sent because locked.")
+        check(failedTurns[0].message.contains("Previous batch stopped: openApp was not sent because locked."))
+
+        let cancelled = Mutex(false)
+        let stopGate = AsyncStream<Void>.makeStream()
+        let stopStarted = AsyncStream<Void>.makeStream()
+        let stopModel = ScriptedModel([[.answer("should not run")]])
+        let stopRecorder = Recorder()
+        let stopLoop = ScreenControlCallLoop(model: stopModel, instructions: "", hooks: stopRecorder.hooks)
+        let heldEarly = ScreenControlCallLoop.EarlyOpen(
+            appName: "Safari", heard: "사파리 열어서", step: safariStep,
+            wait: {
+                stopStarted.continuation.yield()
+                for await _ in stopGate.stream { break }
+                return .init(before: desk, completed: .now, succeeded: false, failure: "cancelled")
+            },
+            cancel: {
+                cancelled.withLock { $0 = true }
+                stopGate.continuation.finish()
+            }
+        )
+        let stopTask = Task {
+            try await stopLoop.receive(.final("사파리 열어서 검색해 줘"), early: heldEarly)
+        }
+        for await _ in stopStarted.stream { break }
+        await stopLoop.stop(clearContext: true)
+        _ = try? await stopTask.value
+        check(cancelled.withLock { $0 })
+        check(await stopModel.turns.isEmpty)
+        check(!stopRecorder.entries.contains("frame"))
     }
 }

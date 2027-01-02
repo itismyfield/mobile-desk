@@ -1,0 +1,27 @@
+{
+  "numbers": {"a": [12, 31], "b": [12, 31], "c": [12, 31], "d": [12, 31]},
+  "repeat": 3,
+  "steps": [
+    {"clear_calculator": true},
+    {"open": "app"},
+    {"share": true},
+    {"see": "^화면 조작 가능$", "within": 40},
+    {"say": "말하듯 기준: 계산기 열어서 {a} 곱하기 {b} 계산해 줘. 결과는 화면에 그대로 둬."},
+    {"start": "before"},
+    {"see": "^(모두 지우기|지우기)$", "within": 60},
+    {"stop": "before"},
+    {"see": "^\\W*{a*b}\\W*$", "within": 90},
+    {"open": "app"},
+    {"see": "^E off .*open=\\d+ms", "within": 15},
+    {"clear_calculator": true},
+    {"open": "app"},
+    {"say": "말하듯: 계산기 열어서 {c} 곱하기 {d} 계산해 줘. 결과는 화면에 그대로 둬."},
+    {"start": "after"},
+    {"see": "^(모두 지우기|지우기)$", "within": 60},
+    {"stop": "after"},
+    {"see": "^\\W*{c*d}\\W*$", "within": 90},
+    {"open": "app"},
+    {"see": "^E on .*open=-\\d+ms .*opens=1$", "within": 15},
+    {"hang_up": true}
+  ]
+}

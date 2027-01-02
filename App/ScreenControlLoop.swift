@@ -94,6 +94,21 @@ actor ScreenControlCallLoop {
     private var pending: Context
     private var working: Work?
 
+    struct EarlyOpenResult: Sendable {
+        let before: ScreenLook?
+        let completed: ContinuousClock.Instant
+        let succeeded: Bool
+        let failure: String?
+    }
+
+    struct EarlyOpen: Sendable {
+        let appName: String
+        let heard: String
+        let step: ControlStep
+        let wait: @Sendable () async -> EarlyOpenResult
+        let cancel: @Sendable () -> Void
+    }
+
     struct Context: Sendable {
         var dialogue: [ScreenControlExchange] = []
         var completed: [ControlStep] = []
@@ -168,9 +183,10 @@ actor ScreenControlCallLoop {
         working != nil && CallAcknowledgement.matches(text)
     }
 
-    func receive(_ event: DictationEvent, onSent: @escaping @Sendable () -> Void = {}) async throws {
+    func receive(_ event: DictationEvent, early: EarlyOpen? = nil, onSent: @escaping @Sendable () -> Void = {}) async throws {
         guard !closed else { return }
         if let text = event.draftText, BridgeCallStopDetector.isStopUtterance(text) {
+            early?.cancel()
             stop()
             if case .final = event { pending = Context() }
             return
@@ -185,7 +201,7 @@ actor ScreenControlCallLoop {
         let task = Task {
             defer { endWork(id) }
             do {
-                try await run(prompt, after: prior, id: id, onSent: onSent)
+                try await run(prompt, after: prior, early: early, id: id, onSent: onSent)
             } catch let error where !(error is CancellationError) {
                 if let working, working.id == id { pending = working.failed }
                 throw error
@@ -196,6 +212,7 @@ actor ScreenControlCallLoop {
         try await withTaskCancellationHandler {
             try await task.value
         } onCancel: {
+            early?.cancel()
             task.cancel()
         }
     }
@@ -252,10 +269,11 @@ actor ScreenControlCallLoop {
         return last.starts(with: actions)
     }
 
-    private func run(_ prompt: String, after prior: Context, id: UUID, onSent: @Sendable () -> Void) async throws {
+    private func run(_ prompt: String, after prior: Context, early: EarlyOpen?, id: UUID, onSent: @Sendable () -> Void) async throws {
         var completed = prior.completed
         var actions = prior.actions
         var failure = prior.failure
+        var activeEarlyOpen: ScreenControlEarlyOpen?
         var lastDigest: SHA256.Digest?
         var lastCommands = [ScreenControlCommand]()
         var repeats = 0
@@ -263,6 +281,26 @@ actor ScreenControlCallLoop {
         let runStart = ContinuousClock.now
         func finished(_ outcome: String) async {
             await hooks.onFinish?(outcome, turnIndex, (ContinuousClock.now - runStart).milliseconds)
+        }
+        if let early {
+            updateWork(id, completed: completed, failure: "\(early.step.screenControlSummary) may have partly run.")
+            let outcome = await withTaskCancellationHandler {
+                await early.wait()
+            } onCancel: {
+                early.cancel()
+            }
+            try Task.checkCancellation()
+            if outcome.succeeded {
+                completed.append(early.step)
+                lastAction = .init(before: outcome.before, opensApp: true, completed: outcome.completed)
+                activeEarlyOpen = .init(appName: early.appName, heard: early.heard)
+            } else {
+                failure = outcome.failure ?? "\(early.step.screenControlSummary) failed and may have partly run."
+                if let before = outcome.before {
+                    lastAction = .init(before: before, opensApp: true, completed: outcome.completed)
+                }
+            }
+            updateWork(id, completed: completed, failure: failure)
         }
         while true {
             try Task.checkCancellation()
@@ -278,7 +316,7 @@ actor ScreenControlCallLoop {
             do {
                 outcome = try await respond(to: .init(instructions: instructions, prompt: prompt, frame: frame,
                                                       completed: completed, actions: actions, dialogue: prior.dialogue,
-                                                      failure: failure,
+                                                      earlyOpen: activeEarlyOpen, failure: failure,
                                                       lateMemories: lateMemories), in: &turn, id: id, onSent: onSent)
             } catch {
                 try Task.checkCancellation()
