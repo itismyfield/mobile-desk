@@ -1433,7 +1433,7 @@ async fn call_session_emits_ack_goal_interim_plain_answer_and_uses_secure_runner
     assert_eq!(st, StatusCode::OK);
     assert!(!prompt_file.exists());
     for _ in 0..100 {
-        if released.exists() {
+        if fs::read_to_string(&released).is_ok_and(|line| line.ends_with('\n')) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
