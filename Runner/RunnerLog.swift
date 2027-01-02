@@ -131,6 +131,9 @@ enum RunnerLogAnalyzer {
             if isCurrent {
                 endReason = "running"
                 endDetail = nil
+            } else if last.event == "completed" {
+                endReason = "completed"
+                endDetail = nil
             } else if last.event == "terminated" {
                 endReason = "terminated"
                 endDetail = nil
@@ -141,8 +144,8 @@ enum RunnerLogAnalyzer {
                 endReason = "reboot"
                 endDetail = nil
             } else {
-                endReason = "killed"
-                endDetail = nil
+                endReason = "unobserved_exit"
+                endDetail = "no_end_marker"
             }
 
             summaries.append(RunnerRunSummary(

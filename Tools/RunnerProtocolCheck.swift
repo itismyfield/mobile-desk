@@ -181,6 +181,9 @@ struct RunnerProtocolCheck {
             RunnerLogEntry(ts: 4000, pid: 104, bootTs: boot2, locked: false, memoryBytes: 100, network: "cellular", event: "start"),
             RunnerLogEntry(ts: 4020, pid: 104, bootTs: boot2, locked: false, memoryBytes: 100, network: "cellular", event: "heartbeat"),
 
+            RunnerLogEntry(ts: 4500, pid: 106, bootTs: boot2, locked: false, memoryBytes: 100, network: "wifi", event: "start"),
+            RunnerLogEntry(ts: 4530, pid: 106, bootTs: boot2, locked: false, memoryBytes: 100, network: "wifi", event: "completed"),
+
             RunnerLogEntry(ts: 5000, pid: 105, bootTs: boot2, locked: false, memoryBytes: 100, network: "cellular", event: "start")
         ]
         for entry in entries {
@@ -190,7 +193,7 @@ struct RunnerProtocolCheck {
         try expect(reloaded == entries, "log store round-trips all entries")
 
         let summaries = RunnerLogAnalyzer.summarize(entries: reloaded, currentPID: 105, currentBootTs: boot2)
-        try expect(summaries.count == 4, "excludes current running pid 105")
+        try expect(summaries.count == 5, "excludes current running pid 105")
 
         try expect(summaries[0].pid == 101 && summaries[0].endReason == "reboot" && summaries[0].suspendedCount == 1 && summaries[0].maxSuspendedGapSecs == 45 && summaries[0].lockedSecs == 5 && summaries[0].lifetimeSecs == 55,
                    "run 101 classified as reboot with 45s suspension gap")
@@ -198,8 +201,10 @@ struct RunnerProtocolCheck {
                    "run 102 classified as terminated")
         try expect(summaries[2].pid == 103 && summaries[2].endReason == "test_failed" && summaries[2].endDetail == "assertion",
                    "run 103 classified as test_failed/assertion")
-        try expect(summaries[3].pid == 104 && summaries[3].endReason == "killed" && summaries[3].lifetimeSecs == 20,
-                   "run 104 classified as killed when same boot without clean end")
+        try expect(summaries[3].pid == 104 && summaries[3].endReason == "unobserved_exit" && summaries[3].endDetail == "no_end_marker" && summaries[3].lifetimeSecs == 20,
+                   "run 104 classified as unobserved_exit when same boot without end marker")
+        try expect(summaries[4].pid == 106 && summaries[4].endReason == "completed" && summaries[4].lifetimeSecs == 30,
+                   "run 106 classified as completed on clean exit")
     }
 
     private static func testPythonSignatureParity() throws {

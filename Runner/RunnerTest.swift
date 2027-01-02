@@ -99,6 +99,7 @@ private final class RunnerRuntimeState: @unchecked Sendable {
     private var calculatorResult: RunnerCalculatorResult?
     private var previousRuns: [RunnerRunSummary]
     private var stopRequested = false
+    private var endMarkerWritten = false
 
     init(
         startedAt: Date,
@@ -130,6 +131,16 @@ private final class RunnerRuntimeState: @unchecked Sendable {
         lock.withLock { currentLocked }
     }
 
+    func writeEndMarkerIfNeeded(event: String, detail: String?, locked: Bool) {
+        let shouldWrite = lock.withLock { () -> Bool in
+            guard !endMarkerWritten else { return false }
+            endMarkerWritten = true
+            return true
+        }
+        guard shouldWrite else { return }
+        writeLog(event: event, detail: detail, locked: locked)
+    }
+
     func startMonitors() -> (NWPathMonitor, DispatchSourceSignal, DispatchSourceTimer) {
         let pathQueue = DispatchQueue(label: "mobile-desk.runner.path")
         let monitor = NWPathMonitor()
@@ -143,7 +154,7 @@ private final class RunnerRuntimeState: @unchecked Sendable {
         let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: sigQueue)
         termSource.setEventHandler { [weak self] in
             guard let self else { return }
-            self.writeLog(event: "terminated", detail: nil, locked: self.isLocked())
+            self.writeEndMarkerIfNeeded(event: "terminated", detail: nil, locked: self.isLocked())
             self.requestStop()
         }
         termSource.resume()
@@ -665,9 +676,27 @@ private enum RunnerMacClient {
 }
 
 final class MobileDeskRunnerTrial: XCTestCase {
+    private let activeState = LockedBox<RunnerRuntimeState?>(nil)
+
     override func setUp() {
         super.setUp()
         continueAfterFailure = true
+    }
+
+    override func record(_ issue: XCTIssue) {
+        let detail: String
+        switch issue.type {
+        case .assertionFailure:
+            detail = "assertion"
+        case .performanceRegression, .system:
+            detail = "unexpected"
+        default:
+            detail = "unexpected"
+        }
+        if let state = activeState.withLock({ $0 }) {
+            state.writeEndMarkerIfNeeded(event: "test_failed", detail: detail, locked: state.isLocked())
+        }
+        super.record(issue)
     }
 
     @MainActor
@@ -695,6 +724,11 @@ final class MobileDeskRunnerTrial: XCTestCase {
             previousRuns: priorSummaries,
             initialLocked: RunnerUIActions.isDeviceLocked()
         )
+        activeState.withLock { $0 = state }
+        defer {
+            state.writeEndMarkerIfNeeded(event: "completed", detail: nil, locked: state.isLocked())
+            activeState.withLock { $0 = nil }
+        }
 
         let center = NotificationCenter.default
         let lockObs = center.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { _ in
