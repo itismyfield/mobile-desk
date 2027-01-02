@@ -67,6 +67,7 @@ struct AgentStatusWidget: Widget {
 
 private struct AgentStatusWidgetView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var renderingMode
     let entry: AgentStatusEntry
 
     var body: some View {
@@ -100,7 +101,7 @@ private struct AgentStatusWidgetView: View {
             }
         default:
             if let snapshot = entry.readySnapshot {
-                StatusSummaryColumn(snapshot: snapshot, date: entry.date, showsTopItem: true)
+                StatusSummaryColumn(snapshot: snapshot, date: entry.date, showsTopItem: renderingMode != .vibrant)
             } else {
                 emptyState
             }
@@ -151,19 +152,10 @@ private struct AgentStatusWidgetView: View {
                     .font(.headline)
                     .widgetAccentable()
                     .lineLimit(1)
-                if let item = snapshot.topItems.first {
-                    VStack(alignment: .leading, spacing: 1) {
-                        item.stateText.lineLimit(1)
-                        if !item.title.isEmpty {
-                            Text(verbatim: item.title)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    .privacySensitive()
-                } else {
-                    Text("widgetNothingActive").foregroundStyle(.secondary).lineLimit(1)
-                }
+                Text("widgetCounts \(snapshot.workingCount) \(snapshot.unreadCount)")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
             }
             .font(.caption)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
