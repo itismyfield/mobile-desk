@@ -364,6 +364,8 @@ struct MobileDesk: App {
         } else if let taskDemo = CallTaskStatusController.demoState() {
             runtime.taskStatus.applyDemoCard(taskDemo)
             _selectedTab = State(initialValue: .call)
+        } else if ProcessInfo.processInfo.arguments.contains("-call-panel-notice-demo") {
+            _selectedTab = State(initialValue: .call)
         } else {
             _selectedTab = State(initialValue: AutomationsDemoMode.current() == nil ? .chat : .automations)
         }

@@ -352,7 +352,7 @@ def run_plan(only=()):
     print(f"{len(builds)} builds finished in {time.monotonic() - started:.0f} seconds")
     for command in programs:
         for line in run(command, check=True, stdout=PIPE, stderr=STDOUT).stdout.splitlines():
-            if line.startswith(b"Synthetic endpoints:"):
+            if line.startswith((b"Synthetic endpoints:", b"Early app open trial:")):
                 print(line.decode())
         print(f"{command[0]} passed")
 
@@ -530,6 +530,10 @@ def portable_swift_checks():
         chat_model_check()
         speech_quality_check()
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+          "App/Chat/ChatMarkdownParser.swift", "Tools/ChatMarkdownCheck.swift",
+          "-o", "build/chat-markdown-check")
+    check("build/chat-markdown-check")
+    check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/AgentCardSurface.swift", "Tools/AgentCardCheck.swift", "-o", "build/agent-card-check")
     check("build/agent-card-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
@@ -561,6 +565,14 @@ def portable_swift_checks():
           "App/InstalledAppResolver.swift", "Tools/InstalledAppResolverCheck.swift",
           "-o", "build/installed-app-resolver-check")
     check("build/installed-app-resolver-check")
+    check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+          "App/DictationEvent.swift", "App/DictationEndpoint.swift", "App/InstalledAppResolver.swift",
+          "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift",
+          "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift",
+          *BRIDGE_SOURCES, "App/BridgeCallSession.swift",
+          "Tools/EarlyAppOpenRule.swift", "Tools/EarlyAppOpenTrialCheck.swift",
+          "-o", "build/early-app-open-trial-check")
+    check("build/early-app-open-trial-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/ControlLiveActivity.swift", "Tools/ControlLiveActivityCheck.swift",
           "-o", "build/control-live-activity-check")

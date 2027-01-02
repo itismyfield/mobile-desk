@@ -43,6 +43,11 @@ private final class MemoryKeychain: SkydiveKeychainBox {
 }
 
 @MainActor
+private final class AppStateBox {
+    var value: CallApplicationState = .active
+}
+
+@MainActor
 private final class MockCapture: ScreenShareSession {
     var callbacks: ScreenShareCapture.Callbacks?
     var layout: ScreenVideoLayout?
@@ -53,6 +58,10 @@ private final class MockCapture: ScreenShareSession {
         startCount += 1
         self.callbacks = callbacks
         return self
+    }
+
+    func emitChosen() {
+        callbacks?.chosen()
     }
 
     func emitReady() {
@@ -111,13 +120,19 @@ private final class MockControlEngine: @unchecked Sendable {
     private var openEvents = 0
     private var disarmEvents = 0
     private var runEvents = 0
+    private var stepTypes: [String] = []
+    private var stepAppNames: [String] = []
     private var discoverExpiry: ContinuousClock.Instant?
     private let generation = UUID()
     @MainActor var failConnect = false
+    @MainActor var vpnConnected = false
+    @MainActor var discoverDelay: (@MainActor () async -> Void)?
 
     var opens: Int { lock.withLock { openEvents } }
     var disarms: Int { lock.withLock { disarmEvents } }
     var runs: Int { lock.withLock { runEvents } }
+    var recordedStepTypes: [String] { lock.withLock { stepTypes } }
+    var recordedAppNames: [String] { lock.withLock { stepAppNames } }
     var lastDiscoverExpiry: ContinuousClock.Instant? { lock.withLock { discoverExpiry } }
 
     func bind(_ endpoint: ControlRouteEndpoint) throws -> ControlEngineSocket {
@@ -127,12 +142,14 @@ private final class MockControlEngine: @unchecked Sendable {
 
     @MainActor
     func tunnel() -> ConnectedTunnel {
-        ConnectedTunnel(bind: bind, discover: discover) { [self] ports in
+        let tunnel = ConnectedTunnel(bind: bind, discover: discover) { [self] ports in
             TunnelIPC(ports: ports) { [self] data in
                 let reply = try exchange(JSONDecoder().decode(TunnelCommand.self, from: data))
                 return try JSONEncoder().encode(reply)
             }
         }
+        tunnel.vpnConnectedOverride = { [self] in self.vpnConnected }
+        return tunnel
     }
 
     private func exchange(_ command: TunnelCommand) throws -> TunnelReply {
@@ -170,6 +187,8 @@ private final class MockControlEngine: @unchecked Sendable {
     @MainActor
     private func discover(_ channel: TunnelIPC, _ grant: UUID, _ expiry: ContinuousClock.Instant) async throws -> LiveControlDriver.Connection {
         lock.withLock { discoverExpiry = expiry }
+        if let discoverDelay { await discoverDelay() }
+        try Task.checkCancellation()
         if failConnect { throw ControlTrustError.missing }
         let id = UUID()
         try await channel.reflect(.beginDiscovery(discoveryID: id, deadline: expiry), grantID: grant)
@@ -193,7 +212,18 @@ private final class MockControlEngine: @unchecked Sendable {
             callback(.completed(.init(operationID: request.operationID, stepID: request.stepID, status: .ok,
                                       delivery: .notSent, acceptedCount: 0, payload: apps)))
         case .runStep:
-            lock.withLock { runEvents += 1 }
+            var stepType = "unknown"
+            var appName = ""
+            if let obj = try? JSONSerialization.jsonObject(with: request.input) as? [String: Any],
+               let step = obj["step"] as? [String: Any] {
+                stepType = step["type"] as? String ?? "unknown"
+                appName = step["app_name"] as? String ?? ""
+            }
+            lock.withLock {
+                runEvents += 1
+                stepTypes.append(stepType)
+                if !appName.isEmpty { stepAppNames.append(appName) }
+            }
             callback(.completed(.init(operationID: request.operationID, stepID: request.stepID, status: .ok,
                                       delivery: .accepted, acceptedCount: 1)))
         case .close:
@@ -223,7 +253,10 @@ private func makeRuntime(
     deviceEnrolled: Bool = true,
     screenShareSupported: Bool? = nil,
     screenShareCapture: ScreenShareCapture.Start? = nil,
-    registerIntents: Bool = false
+    registerIntents: Bool = false,
+    ownBundleID: String? = "org.example.MobileDesk",
+    applicationState: (@MainActor () -> CallApplicationState)? = nil,
+    panelDismissTimings: ScreenSharePanelDismissTimings = .standard
 ) async throws -> (CallRuntime, MockTransport, MemoryKeychain) {
     let keychain = MemoryKeychain()
     let auth = SkydiveAuthStore(keychain: keychain) { _ in
@@ -257,7 +290,10 @@ private func makeRuntime(
         prewarmControlLink: prewarm,
         closePrewarmedLink: closePrewarm,
         onCellularNotification: onNotification,
-        registerIntents: registerIntents
+        registerIntents: registerIntents,
+        ownBundleID: ownBundleID,
+        applicationState: applicationState,
+        screenSharePanelDismissTimings: panelDismissTimings
     )
     if signedIn {
         try await runtime.restoreAccount()
@@ -279,6 +315,8 @@ struct CellularAnywhereCheck {
             try await testShortcutsAndAnywhereIntents()
             try await testDialogHonestyAndSetupErrors()
             try await testFailureNotificationAndTimeoutCleanup()
+            try await testSharingPanelDismissLifecycle()
+            try await testSharingPanelDismissGuardsAndInFlightPrewarm()
             print("CellularAnywhereCheck passed")
         } catch let error as CheckFailure {
             fputs("CellularAnywhereCheck failed at line \(error.line): \(error.message)\n", stderr)
@@ -919,6 +957,335 @@ struct CellularAnywhereCheck {
                    "failed link open transitions to failed(.notEnrolled)")
         try expect(failNotices.contains(.failed(.notEnrolled)),
                    "failed link open emits user notification to turn off Airplane Mode")
+    }
+
+    @MainActor
+    private static func testSharingPanelDismissLifecycle() async throws {
+        let fastTimings = ScreenSharePanelDismissTimings(
+            initialDelay: .milliseconds(25),
+            retryDelay: .milliseconds(35),
+            deadline: .milliseconds(100)
+        )
+
+        let cancelMonitor = MockNetworkMonitor(initial: .wifi)
+        let cancelEngine = MockControlEngine()
+        cancelEngine.vpnConnected = true
+        let (cancelRuntime, _, _) = try await makeRuntime(
+            monitor: cancelMonitor, engine: cancelEngine, panelDismissTimings: fastTimings
+        )
+        cancelRuntime.enteredForeground()
+        cancelRuntime.screenUnlocked()
+
+        let cancelCapture = MockCapture()
+        await cancelRuntime.startScreenShare(capture: { try await cancelCapture.start($0) })
+        try await eventually("foreground picker prewarms control link when VPN is connected") {
+            cancelRuntime.hasPrewarmedControlLink && cancelEngine.opens == 1
+        }
+        try await Task.sleep(for: .milliseconds(45))
+        try expect(cancelEngine.runs == 0 && cancelRuntime.screenSharePanelNotice == nil,
+                   "nothing is sent before the owner chooses to share")
+        cancelCapture.emitCancel()
+        try await eventually("cancelling picker closes picker-owned prewarmed link") {
+            cancelEngine.disarms == 1 && !cancelRuntime.hasPrewarmedControlLink
+        }
+        try expect(cancelEngine.runs == 0 && cancelRuntime.screenSharePanelNotice == nil,
+                   "cancel sends no actions and no panel notice")
+
+        try await cancelRuntime.startCall()
+        let upgradeCapture = MockCapture()
+        await cancelRuntime.startScreenShare(capture: { try await upgradeCapture.start($0) })
+        try await eventually("voice call upgrade picker prewarms control link") {
+            cancelRuntime.hasPrewarmedControlLink && cancelEngine.opens == 2
+        }
+        upgradeCapture.emitCancel()
+        try await eventually("cancelling upgrade picker closes picker-owned prewarmed link while keeping voice call") {
+            cancelEngine.disarms == 2 && !cancelRuntime.hasPrewarmedControlLink && cancelRuntime.hasSession
+        }
+        await cancelRuntime.stop()
+
+        let micOffCapture = MockCapture()
+        await cancelRuntime.startScreenShare(capture: { try await micOffCapture.start($0) })
+        try await eventually("prewarm ready before mic-off error") {
+            cancelRuntime.hasPrewarmedControlLink
+        }
+        micOffCapture.emitFailure(.microphoneRequired)
+        try await eventually("mic-off error closes picker-owned prewarmed link") {
+            !cancelRuntime.hasPrewarmedControlLink
+        }
+        try expect(cancelEngine.runs == 0 && cancelRuntime.screenSharePanelNotice == nil,
+                   "mic-off sends no dismiss action and no panel notice")
+
+        let appState = AppStateBox()
+        let dismissMonitor = MockNetworkMonitor(initial: .wifi)
+        let dismissEngine = MockControlEngine()
+        dismissEngine.vpnConnected = true
+        let (dismissRuntime, _, _) = try await makeRuntime(
+            monitor: dismissMonitor,
+            engine: dismissEngine,
+            applicationState: { appState.value },
+            panelDismissTimings: fastTimings
+        )
+        dismissRuntime.enteredForeground()
+        dismissRuntime.screenUnlocked()
+
+        let dismissCapture = MockCapture()
+        await dismissRuntime.startScreenShare(capture: { try await dismissCapture.start($0) })
+        try await eventually("prewarm connected for panel dismiss") {
+            dismissRuntime.hasPrewarmedControlLink
+        }
+        appState.value = .inactive
+        await dismissRuntime.enteredBackground()
+        dismissCapture.emitChosen()
+        dismissCapture.emitChosen()
+        try await eventually("sends openApp twice and posts notice when panel stays open past deadline") {
+            dismissEngine.runs == 2 && dismissRuntime.screenSharePanelNotice != nil
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        try expect(dismissEngine.runs == 2, "at most 2 openApp attempts are sent")
+        try expect(dismissEngine.recordedStepTypes == ["open_app", "open_app"],
+                   "only open_app steps are sent, never tap coordinates")
+        try expect(dismissEngine.recordedAppNames == ["Mobile Desk", "Mobile Desk"],
+                   "open_app targets Mobile Desk")
+        try expect(dismissRuntime.screenSharePanelNotice == dismissRuntime.screenSharePanelStillOpenMessage,
+                   "panel notice explains how to close the panel")
+        try expect(dismissRuntime.lastBackgroundNotice == dismissRuntime.screenSharePanelStillOpenMessage,
+                   "panel notice also posts through background notification path")
+
+        appState.value = .active
+        dismissRuntime.enteredForeground()
+        try expect(dismissRuntime.screenSharePanelNotice == nil,
+                   "returning to foreground clears the panel-still-open notice")
+        await dismissRuntime.stop()
+
+        let returnMonitor = MockNetworkMonitor(initial: .wifi)
+        let returnEngine = MockControlEngine()
+        returnEngine.vpnConnected = true
+        let returnState = AppStateBox()
+        let (returnRuntime, _, _) = try await makeRuntime(
+            monitor: returnMonitor,
+            engine: returnEngine,
+            applicationState: { returnState.value },
+            panelDismissTimings: ScreenSharePanelDismissTimings(
+                initialDelay: .milliseconds(25),
+                retryDelay: .milliseconds(70),
+                deadline: .milliseconds(160)
+            )
+        )
+        returnRuntime.enteredForeground()
+        returnRuntime.screenUnlocked()
+        let returnCapture = MockCapture()
+        await returnRuntime.startScreenShare(capture: { try await returnCapture.start($0) })
+        try await eventually("prewarm ready for foreground return test") {
+            returnRuntime.hasPrewarmedControlLink
+        }
+        returnState.value = .inactive
+        await returnRuntime.enteredBackground()
+        returnCapture.emitChosen()
+        try await eventually("first openApp attempt fires") {
+            returnEngine.runs == 1
+        }
+        returnState.value = .active
+        returnRuntime.enteredForeground()
+        try await Task.sleep(for: .milliseconds(170))
+        try expect(returnEngine.runs == 1 && returnRuntime.screenSharePanelNotice == nil,
+                   "returning to foreground cancels the second attempt and suppresses the notice")
+        await returnRuntime.stop()
+    }
+
+    @MainActor
+    private static func testSharingPanelDismissGuardsAndInFlightPrewarm() async throws {
+        let fastTimings = ScreenSharePanelDismissTimings(
+            initialDelay: .milliseconds(25),
+            retryDelay: .milliseconds(35),
+            deadline: .milliseconds(100)
+        )
+
+        let switchState = AppStateBox()
+        let switchMonitor = MockNetworkMonitor(initial: .wifi)
+        let switchEngine = MockControlEngine()
+        switchEngine.vpnConnected = true
+        let (switchRuntime, _, _) = try await makeRuntime(
+            monitor: switchMonitor,
+            engine: switchEngine,
+            applicationState: { switchState.value },
+            panelDismissTimings: fastTimings
+        )
+        switchRuntime.enteredForeground()
+        switchRuntime.screenUnlocked()
+        let switchCapture = MockCapture()
+        await switchRuntime.startScreenShare(capture: { try await switchCapture.start($0) })
+        try await eventually("prewarm ready for app switch test") {
+            switchRuntime.hasPrewarmedControlLink
+        }
+        switchState.value = .inactive
+        await switchRuntime.enteredBackground()
+        switchCapture.emitChosen()
+        switchState.value = .background
+        try await Task.sleep(for: .milliseconds(130))
+        try expect(switchEngine.runs == 0 && switchRuntime.screenSharePanelNotice == nil,
+                   "leaving to Home or another app stops panel dismissal")
+        await switchRuntime.stop()
+
+        let pausedMonitor = MockNetworkMonitor(initial: .wifi)
+        let pausedEngine = MockControlEngine()
+        pausedEngine.vpnConnected = true
+        let pausedState = AppStateBox()
+        let (pausedRuntime, _, _) = try await makeRuntime(
+            monitor: pausedMonitor,
+            engine: pausedEngine,
+            applicationState: { pausedState.value },
+            panelDismissTimings: fastTimings
+        )
+        pausedRuntime.enteredForeground()
+        pausedRuntime.screenUnlocked()
+        let pausedCapture = MockCapture()
+        await pausedRuntime.startScreenShare(capture: { try await pausedCapture.start($0) })
+        try await eventually("prewarm ready for control pause test") {
+            pausedRuntime.hasPrewarmedControlLink
+        }
+        pausedState.value = .inactive
+        await pausedRuntime.enteredBackground()
+        pausedCapture.emitChosen()
+        await pausedRuntime.stopControl()
+        try await Task.sleep(for: .milliseconds(130))
+        try expect(pausedEngine.runs == 0 && pausedRuntime.screenSharePanelNotice == nil,
+                   "pausing control stops panel dismissal and suppresses notice")
+        await pausedRuntime.stop()
+
+        pausedState.value = .active
+        pausedRuntime.enteredForeground()
+        let freshCapture = MockCapture()
+        await pausedRuntime.startScreenShare(capture: { try await freshCapture.start($0) })
+        try await eventually("stale controlStopped from previous call does not block next call prewarm") {
+            pausedRuntime.hasPrewarmedControlLink
+        }
+        pausedState.value = .inactive
+        await pausedRuntime.enteredBackground()
+        freshCapture.emitChosen()
+        try await eventually("stale controlStopped from previous call does not block next call panel dismiss") {
+            pausedEngine.runs == 1
+        }
+        pausedState.value = .active
+        pausedRuntime.enteredForeground()
+        await pausedRuntime.stop()
+
+        let lockMonitor = MockNetworkMonitor(initial: .wifi)
+        let lockEngine = MockControlEngine()
+        lockEngine.vpnConnected = true
+        let lockState = AppStateBox()
+        let (lockRuntime, _, _) = try await makeRuntime(
+            monitor: lockMonitor,
+            engine: lockEngine,
+            applicationState: { lockState.value },
+            panelDismissTimings: fastTimings
+        )
+        lockRuntime.enteredForeground()
+        lockRuntime.screenUnlocked()
+        let lockCapture = MockCapture()
+        await lockRuntime.startScreenShare(capture: { try await lockCapture.start($0) })
+        try await eventually("prewarm ready for lock test") {
+            lockRuntime.hasPrewarmedControlLink
+        }
+        lockState.value = .inactive
+        await lockRuntime.enteredBackground()
+        lockCapture.emitChosen()
+        await lockRuntime.screenLocked()
+        try await Task.sleep(for: .milliseconds(130))
+        try expect(lockEngine.runs == 0 && lockRuntime.screenSharePanelNotice == nil,
+                   "locking device stops panel dismissal")
+
+        let noVpnMonitor = MockNetworkMonitor(initial: .wifi)
+        let noVpnEngine = MockControlEngine()
+        noVpnEngine.vpnConnected = false
+        let (noVpnRuntime, _, _) = try await makeRuntime(
+            monitor: noVpnMonitor,
+            engine: noVpnEngine,
+            panelDismissTimings: fastTimings
+        )
+        noVpnRuntime.enteredForeground()
+        noVpnRuntime.screenUnlocked()
+        let noVpnCapture = MockCapture()
+        await noVpnRuntime.startScreenShare(capture: { try await noVpnCapture.start($0) })
+        try await Task.sleep(for: .milliseconds(30))
+        try expect(noVpnEngine.opens == 0 && !noVpnRuntime.hasPrewarmedControlLink,
+                   "does not prewarm or start VPN when Mobile Desk VPN is off")
+        await noVpnRuntime.enteredBackground()
+        noVpnCapture.emitChosen()
+        try await Task.sleep(for: .milliseconds(130))
+        try expect(noVpnEngine.runs == 0 && noVpnRuntime.screenSharePanelNotice == nil,
+                   "no actions or notice when control link is not connected at chosen")
+        await noVpnRuntime.stop()
+
+        let bgMonitor = MockNetworkMonitor(initial: .wifi)
+        let bgEngine = MockControlEngine()
+        bgEngine.vpnConnected = true
+        let (bgRuntime, _, _) = try await makeRuntime(
+            monitor: bgMonitor,
+            engine: bgEngine,
+            panelDismissTimings: fastTimings
+        )
+        bgRuntime.screenUnlocked()
+        try await bgRuntime.openPrewarmedControlLink()
+        let bgCapture = MockCapture()
+        await bgRuntime.startScreenShare(capture: { try await bgCapture.start($0) }, requiresForeground: false)
+        bgCapture.emitChosen()
+        try await Task.sleep(for: .milliseconds(130))
+        try expect(bgEngine.runs == 0 && bgRuntime.screenSharePanelNotice == nil,
+                   "background/Shortcut screen share never pulls Mobile Desk to front")
+        await bgRuntime.stop()
+
+        let raceMonitor = MockNetworkMonitor(initial: .wifi)
+        let raceEngine = MockControlEngine()
+        raceEngine.vpnConnected = true
+        @MainActor final class Gate {
+            var continuation: CheckedContinuation<Void, Never>?
+            var reached = false
+            func wait() async {
+                reached = true
+                await withCheckedContinuation { continuation = $0 }
+            }
+            func open() {
+                let c = continuation
+                continuation = nil
+                c?.resume()
+            }
+        }
+        let gate = Gate()
+        raceEngine.discoverDelay = { await gate.wait() }
+        let (raceRuntime, _, _) = try await makeRuntime(
+            monitor: raceMonitor,
+            engine: raceEngine,
+            panelDismissTimings: fastTimings
+        )
+        raceRuntime.enteredForeground()
+        raceRuntime.screenUnlocked()
+        let raceCapture = MockCapture()
+        await raceRuntime.startScreenShare(capture: { try await raceCapture.start($0) })
+        try await eventually("picker prewarm started and is in flight") {
+            gate.reached && raceEngine.opens == 1 && !raceRuntime.hasPrewarmedControlLink
+        }
+        await raceRuntime.enteredBackground()
+        raceCapture.emitChosen()
+        raceCapture.emitReady()
+        try await eventually("call becomes live while picker prewarm is still in flight") {
+            raceRuntime.hasSession && raceRuntime.canControl
+        }
+        let stepTask = Task {
+            await raceRuntime.execute(.tap(x: 0.5, y: 0.5))
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        gate.open()
+        let result = await stepTask.value
+        guard case .completed(let report) = result else {
+            throw CheckFailure(message: "expected first execute to wait for in-flight prewarm and succeed, got \(result)", line: #line)
+        }
+        try expect(report.executedSteps == 1 && raceEngine.opens == 1,
+                   "in-flight picker prewarm is awaited and adopted as a single control link without invalidGrant")
+        try await Task.sleep(for: .milliseconds(130))
+        try expect(raceEngine.recordedStepTypes == ["tap"] && raceRuntime.screenSharePanelNotice == nil,
+                   "late-completing prewarm does not retroactively trigger panel dismiss or notice")
+        await raceRuntime.stop()
+        try expect(raceEngine.disarms == 1, "ending call disarms the single adopted link once")
     }
 }
 #endif
