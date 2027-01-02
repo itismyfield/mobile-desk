@@ -290,6 +290,7 @@ def localization_check():
         "App/ControlDeviceLabView.swift",
         "App/ControlTargetTestView.swift",
         "App/DictationEndpoint.swift",
+        "App/EarlyAppOpen.swift",
         "App/EchoBargeInFilter.swift",
         "App/ScreenControlLoop.swift",
         "App/InstalledAppResolver.swift",
@@ -390,7 +391,7 @@ def call_runtime_check():
         "App/LocalControlSocket.swift", "App/PinnedControlDriver.swift", "App/ControlLiveActivity.swift",
         "App/AppStrings.swift", "App/CellularControlStart.swift", "App/CallAppIntents.swift", "App/CallIdleMonitor.swift",
         *BRIDGE_SOURCES, "App/BridgeCallSession.swift",
-        "App/DictationEvent.swift", "App/DictationEndpoint.swift", "App/DictationBackend.swift",
+        "App/DictationEvent.swift", "App/DictationEndpoint.swift", "App/DictationBackend.swift", "App/EarlyAppOpen.swift",
         "App/CallAISelector.swift", "App/DeskColor.swift", "App/TintedButtonStyle.swift", "App/CallDiagnosticsSupport.swift", "App/CallReconnectController.swift",
         "App/CallTaskStatusController.swift", "App/CallTaskCoordinator.swift",
         "App/AppHaptics.swift", "App/CallTextDraft.swift", "App/CallRuntime.swift",
@@ -566,7 +567,7 @@ def portable_swift_checks():
           "App/CallSessionCore.swift", "App/TunnelProtocol.swift", "App/CallAction.swift",
           "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift",
           *BRIDGE_SOURCES, "App/BridgeCallSession.swift",
-          "Tools/EarlyAppOpenRule.swift", "Tools/EarlyAppOpenTrialCheck.swift",
+          "App/EarlyAppOpen.swift", "Tools/EarlyAppOpenTrialCheck.swift",
           "-o", "build/early-app-open-trial-check")
     check("build/early-app-open-trial-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",

@@ -67,11 +67,14 @@ final class LiveControlDriver: ControlActionDriver {
     private var transport: ControlEngineWireTransport?
     private var pinned: PinnedControlDriver?
     private var resolver: InstalledAppResolver?
+    private var cachedInstalledApps: [InstalledAppEntry]?
     private(set) var closed = false
     private var preparing = false
     private(set) var prepareDetail: String?
     private var frontQuery: Task<Int?, Never>?
+    private var appsQuery: Task<[InstalledAppEntry], Never>?
     var isConnected: Bool { pinned != nil && !closed }
+    var installedApps: [InstalledAppEntry] { cachedInstalledApps ?? [] }
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
     static var lastAttachDiag = "none"
 
@@ -263,10 +266,40 @@ final class LiveControlDriver: ControlActionDriver {
 
     func frontAppPID() async -> Int? {
         if let frontQuery { return await frontQuery.value }
+        _ = await appsQuery?.value
+        if let frontQuery { return await frontQuery.value }
         guard isConnected, let transport else { return nil }
         let query = Task { await transport.observeFrontAppPID() }
         frontQuery = query
         defer { frontQuery = nil }
+        return await query.value
+    }
+
+    func loadInstalledApps(limit: ContinuousClock.Instant = .now + .seconds(15)) async -> [InstalledAppEntry] {
+        if let cachedInstalledApps { return cachedInstalledApps }
+        if let appsQuery { return await appsQuery.value }
+        _ = await frontQuery?.value
+        if let cachedInstalledApps { return cachedInstalledApps }
+        if let appsQuery { return await appsQuery.value }
+        guard !closed, !Task.isCancelled, binding != nil else { return [] }
+        let query = Task { @MainActor [weak self] () -> [InstalledAppEntry] in
+            guard let self, !self.closed, !Task.isCancelled else { return [] }
+            if self.pinned == nil {
+                guard !self.preparing else { return [] }
+                guard await self.prepareConnection(limit: limit) == nil else { return [] }
+            }
+            guard !self.closed, !Task.isCancelled, let wire = self.transport else { return [] }
+            let observation = await wire.observeInstalledApps()
+            guard !self.closed, !Task.isCancelled else { return [] }
+            guard observation.reason == nil, let apps = try? InstalledAppEntry.parse(observation.data) else {
+                return []
+            }
+            self.cachedInstalledApps = apps
+            self.resolver = InstalledAppResolver(installedApps: apps)
+            return apps
+        }
+        appsQuery = query
+        defer { appsQuery = nil }
         return await query.value
     }
 
@@ -278,6 +311,7 @@ final class LiveControlDriver: ControlActionDriver {
         }
         prepareDetail = nil
         _ = await frontQuery?.value
+        _ = await appsQuery?.value
         guard !closed, !Task.isCancelled else { return reject(.cancelled) }
         guard binding != nil else { return reject(.unsupported) }
         guard ContinuousClock.now < deadline else { return reject(.expired) }
@@ -313,6 +347,7 @@ final class LiveControlDriver: ControlActionDriver {
         let observation = await wire.observeInstalledApps()
         guard !closed, !Task.isCancelled else { return }
         if observation.reason == nil, let apps = try? InstalledAppEntry.parse(observation.data) {
+            cachedInstalledApps = apps
             resolver = InstalledAppResolver(installedApps: apps)
         } else {
             await resetConnection()
@@ -360,6 +395,7 @@ final class LiveControlDriver: ControlActionDriver {
     private func resetConnection() async {
         pinned = nil
         resolver = nil
+        cachedInstalledApps = nil
         let wire = transport
         transport = nil
         await wire?.close()

@@ -15,6 +15,16 @@ struct PendingBridgeConnect: Sendable {
     let audioMode: CallAudioRouteMode
 }
 
+struct ActiveEarlyAppOpen {
+    let id: UUID
+    let cycleID: UUID
+    let decision: EarlyAppOpenDecision
+    let heard: String
+    let prefixWordCount: Int
+    let step: ControlStep
+    let task: Task<ScreenControlCallLoop.EarlyOpenResult, Never>
+}
+
 @MainActor
 @Observable
 final class ActiveBridgeCallState {
@@ -38,6 +48,20 @@ final class ActiveBridgeCallState {
     var dictationSession: (any DictationBackendSession)?
     var dictationRestartTask: Task<Void, Never>?
     var pendingStopTask: Task<Bool, Never>?
+    var installedApps: [InstalledAppEntry] = []
+    var installedAppsTask: Task<Void, Never>?
+    var earlyOpenRule: EarlyAppOpenRule?
+    var earlyOpenSession: EarlyAppOpenSession?
+    var earlyOpenWaitTask: Task<Void, Never>?
+    var earlyOpenWaitReadyAtMS: Int?
+    var earlyOpenPendingPrefixWordCount: Int?
+    var earlyOpenStopPrefixWordCount: Int?
+    var earlyOpen: ActiveEarlyAppOpen?
+    var earlyOpenCycleOrigin: ContinuousClock.Instant?
+    var earlyOpenEnabled = true
+    #if MOBILE_DESK_DEVICE_CHECK
+    var isDeviceCheckReplayCycle = false
+    #endif
     var dictationCycleID: UUID?
     var partialStopInCycle: String?
     var hasActiveTurn = false
@@ -74,7 +98,7 @@ final class ActiveBridgeCallState {
     }
 
     var canInterceptStop: Bool {
-        hasActiveTurn || isReplying
+        hasActiveTurn || isReplying || earlyOpen != nil || earlyOpenWaitTask != nil
     }
 
     func beginSpeaking(_ text: String, replace: Bool) {
@@ -308,6 +332,7 @@ extension CallRuntime {
 
     func pauseBridgeAudio(_ active: ActiveBridgeCallState) {
         active.audioPause = UUID()
+        cancelPendingEarlyOpenWait(active)
         stopBridgeDictation(active)
         active.heardSpeechInCycle = false
         stopInkSpeech()
@@ -388,12 +413,27 @@ extension CallRuntime {
             guard let self, self.connectionID == id, self.isScreenSharing, !Task.isCancelled else {
                 throw ScreenControlError.notSent("screen sharing is not on")
             }
+            #if MOBILE_DESK_DEVICE_CHECK
+            let isOpenAppStep: Bool
+            if case .openApp = step { isOpenAppStep = true } else { isOpenAppStep = false }
+            if !isOpenAppStep {
+                self.earlyAppOpenProbe?.recordNextActionStarted(at: .now)
+                if let line = self.earlyAppOpenProbe?.line { self.earlyAppOpenDiagnosticLine = line }
+            }
+            #endif
             let result = await self.execute(step)
             if case .blocked(let reason, let report) = result, reason != .textUnconfirmed, report.effect == .notChecked {
                 throw ScreenControlError.notSent(ControlImageProblem(detail: report.lastDelivery?.detail)?.modelReason
                     ?? "device control was not available (\(reason))")
             }
-            return try result.deliveredToScreen()
+            let delivered = try result.deliveredToScreen()
+            #if MOBILE_DESK_DEVICE_CHECK
+            if delivered && isOpenAppStep {
+                self.earlyAppOpenProbe?.recordOpenFinished(at: .now)
+                if let line = self.earlyAppOpenProbe?.line { self.earlyAppOpenDiagnosticLine = line }
+            }
+            #endif
+            return delivered
         }, speak: { @MainActor [weak self] text in
             guard let self, self.connectionID == id, !Task.isCancelled else { return }
             self.inkText = text
@@ -517,6 +557,12 @@ extension CallRuntime {
             _ = reconnect.setStreamReconnecting(false)
         }
         stopBridgeDictation(active)
+        cancelPendingEarlyOpenWait(active)
+        active.installedAppsTask?.cancel()
+        active.installedAppsTask = nil
+        let earlyTask = active.earlyOpen?.task
+        active.earlyOpen = nil
+        earlyTask?.cancel()
         active.pendingStopTask?.cancel()
         active.pendingStopTask = nil
         active.eventTask?.cancel()
@@ -575,7 +621,11 @@ extension CallRuntime {
             guard activeBridgeCall === active else { return false }
             if isAcknowledgement { return true }
             stopInkSpeech()
-            coordinator.cancelCurrentControl()
+            cancelPendingEarlyOpenWait(active)
+            let early = takeEarlyOpen(from: active)
+            if early == nil {
+                coordinator.cancelCurrentControl()
+            }
             if taskStatus.card?.state == .needsAnswer {
                 taskStatus.clearAnswerRequest()
                 syncLiveActivityOnPublish()
@@ -585,7 +635,7 @@ extension CallRuntime {
             active.hasActiveTurn = true
             let (delivery, outcome) = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingOldest(1))
             Task {
-                outcome.yield(await runScreenControlTurn(trimmed, id: id, loop: loop, active: active) { outcome.yield(true) })
+                outcome.yield(await runScreenControlTurn(trimmed, early: early, id: id, loop: loop, active: active) { outcome.yield(true) })
                 outcome.finish()
             }
             for await sent in delivery { return sent }
@@ -648,7 +698,7 @@ extension CallRuntime {
     }
 
     private func runScreenControlTurn(
-        _ text: String, id: UUID, loop: ScreenControlCallLoop, active: ActiveBridgeCallState,
+        _ text: String, early: ScreenControlCallLoop.EarlyOpen?, id: UUID, loop: ScreenControlCallLoop, active: ActiveBridgeCallState,
         onSent: @escaping @Sendable () -> Void
     ) async -> Bool {
         let token = idleMonitor.markAwaitingResponse(connectionID: active.connectionID)
@@ -657,7 +707,7 @@ extension CallRuntime {
             idleMonitor.turnCompleted(connectionID: active.connectionID, token: token)
         }
         do {
-            try await loop.receive(.final(text), onSent: onSent)
+            try await loop.receive(.final(text), early: early, onSent: onSent)
             if activeBridgeCall === active && active.screenControlTurn == id && taskStatus.card?.state == .inProgress {
                 taskStatus.markDone()
                 syncLiveActivityOnPublish()
@@ -707,6 +757,10 @@ extension CallRuntime {
         guard let active = activeBridgeCall else { return false }
         stopInkSpeech()
         if let loop = active.screenControl {
+            cancelPendingEarlyOpenWait(active)
+            let earlyTask = active.earlyOpen?.task
+            active.earlyOpen = nil
+            earlyTask?.cancel()
             active.screenControlTurn = nil
             active.hasActiveTurn = false
             coordinator.cancelCurrentControl()
@@ -960,8 +1014,8 @@ extension CallRuntime {
 
     private func shouldAcceptBridgeTranscript(_ text: String, active: ActiveBridgeCallState) -> Bool {
         #if MOBILE_DESK_DEVICE_CHECK
-        return false
-        #else
+        guard active.isDeviceCheckReplayCycle else { return false }
+        #endif
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let playback = active.cycleSpokenText ?? active.currentPlaybackText
@@ -977,7 +1031,6 @@ extension CallRuntime {
         case .bargeIn, .speech:
             return true
         }
-        #endif
     }
 
     private func requestBridgeSpeechPermission() async -> Bool {
@@ -1011,20 +1064,37 @@ extension CallRuntime {
         CallLocalization.isKorean(defaults: defaults) ? "ko-KR" : "en-US"
     }
 
-    private func startBridgeDictationCycle(for active: ActiveBridgeCallState) {
+    private func startBridgeDictationCycle(
+        for active: ActiveBridgeCallState,
+        using overrideBackend: (any DictationBackend)? = nil,
+        isReplay: Bool = false
+    ) {
         guard activeBridgeCall === active,
               !active.dictationStoppedByError, active.audioPause == nil,
-              let backend = dictationBackend else { return }
+              let backend = overrideBackend ?? dictationBackend else { return }
         active.dictationRestartTask?.cancel()
         active.dictationRestartTask = nil
         active.dictationSession?.cancel()
         active.dictationSession = nil
+        cancelPendingEarlyOpenWait(active)
 
         let cycleID = UUID()
         active.dictationCycleID = cycleID
         active.partialStopInCycle = nil
+        active.earlyOpenStopPrefixWordCount = nil
         active.heardSpeechInCycle = false
+        active.earlyOpenCycleOrigin = .now
+        active.earlyOpenSession?.reset()
+        #if MOBILE_DESK_DEVICE_CHECK
+        active.isDeviceCheckReplayCycle = isReplay
+        #else
+        _ = isReplay
+        #endif
+        if !isReplay {
+            active.earlyOpenEnabled = true
+        }
         active.prepareCycleEchoFilter()
+        preloadInstalledAppsIfNeeded(for: active)
 
         let config = DictationBackendConfiguration(
             language: resolvedBridgeDictationLanguage(),
@@ -1052,6 +1122,235 @@ extension CallRuntime {
         }
     }
 
+    private func preloadInstalledAppsIfNeeded(for active: ActiveBridgeCallState) {
+        guard active.screenControl != nil,
+              !active.hasActiveTurn,
+              active.installedApps.isEmpty,
+              active.installedAppsTask == nil,
+              canControl else { return }
+        let connID = active.connectionID
+        active.installedAppsTask = Task { @MainActor [weak self, weak active] in
+            defer { active?.installedAppsTask = nil }
+            guard let self, let active, self.activeBridgeCall === active,
+                  self.connectionID == connID, self.canControl else { return }
+            let apps: [InstalledAppEntry]
+            if let provider = self.installedAppsProvider {
+                apps = await provider()
+            } else {
+                guard self.controlDriver == nil else { return }
+                if self.liveDriver == nil {
+                    self.adoptPrewarmedControlLinkIfReady()
+                    if self.liveDriver == nil {
+                        guard let id = try? await self.coordinator.prepareRoute() else { return }
+                        guard self.activeBridgeCall === active, self.connectionID == connID, self.canControl else { return }
+                        let live = LiveControlDriver()
+                        self.connectedTunnel.attach(live, grantID: id)
+                        self.liveDriver = live
+                    }
+                }
+                guard let live = self.liveDriver else { return }
+                apps = await live.loadInstalledApps()
+            }
+            guard self.activeBridgeCall === active, self.connectionID == connID, !apps.isEmpty else { return }
+            active.installedApps = apps
+            let rule = EarlyAppOpenRule(installedApps: apps)
+            active.earlyOpenRule = rule
+            let delayMS = Int(self.earlyAppOpenSettleDelay.components.seconds * 1000
+                + self.earlyAppOpenSettleDelay.components.attoseconds / 1_000_000_000_000_000)
+            active.earlyOpenSession = EarlyAppOpenSession(rule: rule, settleDelayMS: max(0, delayMS))
+        }
+    }
+
+    private func elapsedCycleMS(for active: ActiveBridgeCallState) -> Int {
+        guard let origin = active.earlyOpenCycleOrigin else { return 0 }
+        let elapsed = origin.duration(to: .now)
+        return max(0, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
+    }
+
+    private func cancelPendingEarlyOpenWait(_ active: ActiveBridgeCallState) {
+        active.earlyOpenWaitTask?.cancel()
+        active.earlyOpenWaitTask = nil
+        active.earlyOpenWaitReadyAtMS = nil
+        active.earlyOpenPendingPrefixWordCount = nil
+    }
+
+    private func isStopInCycle(_ text: String, active: ActiveBridgeCallState, cycleID: UUID) -> Bool {
+        if BridgeCallStopDetector.isStopUtterance(text) {
+            return true
+        }
+        let prefixCount: Int?
+        if let early = active.earlyOpen, early.cycleID == cycleID {
+            prefixCount = early.prefixWordCount
+        } else if let count = active.earlyOpenStopPrefixWordCount {
+            prefixCount = count
+        } else if let count = active.earlyOpenPendingPrefixWordCount {
+            prefixCount = count
+        } else {
+            prefixCount = nil
+        }
+        guard let prefixCount else { return false }
+        let suffix = EarlyAppOpenRule.textAfterPrefixWords(text, count: prefixCount)
+        guard !suffix.isEmpty else { return false }
+        return BridgeCallStopDetector.isStopUtterance(suffix)
+    }
+
+    private func considerEarlyAppOpen(partial trimmed: String, active: ActiveBridgeCallState, cycleID: UUID) {
+        guard active.screenControl != nil,
+              active.earlyOpenEnabled,
+              !active.hasActiveTurn,
+              active.earlyOpen == nil,
+              active.partialStopInCycle == nil,
+              canControl,
+              isScreenSharing,
+              active.earlyOpenSession != nil else { return }
+        let nowMS = elapsedCycleMS(for: active)
+        if let decision = active.earlyOpenSession?.observe(.partial(trimmed), atMS: nowMS) {
+            cancelPendingEarlyOpenWait(active)
+            startEarlyAppOpen(decision, heard: trimmed, active: active, cycleID: cycleID)
+            return
+        }
+        if let pending = active.earlyOpenSession?.pending {
+            active.earlyOpenPendingPrefixWordCount = EarlyAppOpenRule.wordCount(pending.heard)
+            guard active.earlyOpenWaitReadyAtMS != pending.readyAtMS else { return }
+            active.earlyOpenWaitTask?.cancel()
+            active.earlyOpenWaitReadyAtMS = pending.readyAtMS
+            let remainingMS = max(0, pending.readyAtMS - nowMS)
+            active.earlyOpenWaitTask = Task { @MainActor [weak self, weak active] in
+                do {
+                    try await Task.sleep(for: .milliseconds(remainingMS))
+                } catch {
+                    return
+                }
+                guard let self, let active,
+                      self.activeBridgeCall === active,
+                      active.dictationCycleID == cycleID,
+                      !active.hasActiveTurn,
+                      active.earlyOpen == nil,
+                      active.partialStopInCycle == nil,
+                      self.canControl,
+                      self.isScreenSharing else { return }
+                let settleMS = self.elapsedCycleMS(for: active)
+                guard let settled = active.earlyOpenSession?.settle(atMS: settleMS) else { return }
+                let heard = active.earlyOpenSession?.decidedHeard ?? pending.heard
+                self.cancelPendingEarlyOpenWait(active)
+                self.startEarlyAppOpen(settled, heard: heard, active: active, cycleID: cycleID)
+            }
+        } else {
+            cancelPendingEarlyOpenWait(active)
+        }
+    }
+
+    private func startEarlyAppOpen(
+        _ decision: EarlyAppOpenDecision,
+        heard: String,
+        active: ActiveBridgeCallState,
+        cycleID: UUID
+    ) {
+        let id = UUID()
+        let step = ControlStep.openApp(name: decision.app.name, bundleID: decision.app.bundleID)
+        let connID = active.connectionID
+        let prefixWords = EarlyAppOpenRule.wordCount(heard)
+        active.earlyOpenStopPrefixWordCount = prefixWords
+        #if MOBILE_DESK_DEVICE_CHECK
+        earlyAppOpenProbe?.recordEarlyOpenStarted()
+        if let line = earlyAppOpenProbe?.line { earlyAppOpenDiagnosticLine = line }
+        #endif
+        let task = Task { @MainActor [weak self, weak active] () -> ScreenControlCallLoop.EarlyOpenResult in
+            guard let self, let active, self.activeBridgeCall === active,
+                  self.connectionID == connID, self.canControl, self.isScreenSharing, !Task.isCancelled else {
+                return .init(before: nil, completed: .now, succeeded: false,
+                             failure: "\(step.screenControlSummary) was not sent because the call was stopped.")
+            }
+            let before: ScreenLook
+            if let session = self.screenShareSession {
+                before = await session.look { await self.frontApp() }
+            } else {
+                before = .init(front: await self.frontApp(), picture: nil)
+            }
+            guard !Task.isCancelled, self.activeBridgeCall === active,
+                  self.connectionID == connID, self.canControl, self.isScreenSharing else {
+                return .init(before: nil, completed: .now, succeeded: false,
+                             failure: "\(step.screenControlSummary) was not sent because the call was stopped.")
+            }
+            let result = await self.execute(step)
+            let finished = ContinuousClock.now
+            if case .blocked(let reason, let report) = result, reason != .textUnconfirmed, report.effect == .notChecked {
+                let detail = ControlImageProblem(detail: report.lastDelivery?.detail)?.modelReason
+                    ?? "device control was not available (\(reason))"
+                return .init(before: nil, completed: finished, succeeded: false,
+                             failure: "\(step.screenControlSummary) was not sent because \(detail).")
+            }
+            do {
+                if try result.deliveredToScreen() {
+                    #if MOBILE_DESK_DEVICE_CHECK
+                    self.earlyAppOpenProbe?.recordOpenFinished(at: finished)
+                    if let line = self.earlyAppOpenProbe?.line { self.earlyAppOpenDiagnosticLine = line }
+                    #endif
+                    return .init(before: before, completed: finished, succeeded: true, failure: nil)
+                }
+                return .init(before: before, completed: finished, succeeded: false,
+                             failure: "\(step.screenControlSummary) failed and may have partly run.")
+            } catch {
+                return .init(before: before, completed: finished, succeeded: false,
+                             failure: "\(step.screenControlSummary) failed (\(error)) and may have partly run.")
+            }
+        }
+        active.earlyOpen = ActiveEarlyAppOpen(
+            id: id,
+            cycleID: cycleID,
+            decision: decision,
+            heard: heard,
+            prefixWordCount: prefixWords,
+            step: step,
+            task: task
+        )
+    }
+
+    private func takeEarlyOpen(from active: ActiveBridgeCallState) -> ScreenControlCallLoop.EarlyOpen? {
+        guard let current = active.earlyOpen else { return nil }
+        active.earlyOpen = nil
+        let task = current.task
+        return ScreenControlCallLoop.EarlyOpen(
+            appName: current.decision.app.name,
+            heard: current.heard,
+            step: current.step,
+            wait: { await task.value },
+            cancel: { task.cancel() }
+        )
+    }
+
+    #if MOBILE_DESK_DEVICE_CHECK
+    func startDeviceCheckDictationReplay(_ replay: EarlyAppOpenReplayRequest, active: ActiveBridgeCallState) -> Bool {
+        guard activeBridgeCall === active, let loop = active.screenControl else { return false }
+        cancelPendingEarlyOpenWait(active)
+        let oldEarly = active.earlyOpen?.task
+        active.earlyOpen = nil
+        oldEarly?.cancel()
+        if active.hasActiveTurn || active.screenControlTurn != nil {
+            active.screenControlTurn = nil
+            active.hasActiveTurn = false
+            coordinator.cancelCurrentControl()
+            Task { await loop.stop(clearContext: true) }
+        }
+        taskStatus.resetCard()
+        active.earlyOpenEnabled = replay.earlyOpenEnabled
+        earlyAppOpenProbe = EarlyAppOpenProbe(enabled: replay.earlyOpenEnabled, startedAt: .now)
+        earlyAppOpenDiagnosticLine = earlyAppOpenProbe?.line
+        let backend = DeviceCheckDictationReplayBackend(
+            text: replay.text,
+            leadIn: deviceCheckReplayLeadIn,
+            wordInterval: deviceCheckReplayWordInterval,
+            onSpeechEnd: { [weak self] instant, durationMs in
+                guard let self else { return }
+                self.earlyAppOpenProbe?.recordSpeechEnd(at: instant, durationMs: durationMs)
+                if let line = self.earlyAppOpenProbe?.line { self.earlyAppOpenDiagnosticLine = line }
+            }
+        )
+        startBridgeDictationCycle(for: active, using: backend, isReplay: true)
+        return true
+    }
+    #endif
+
     private func handleBridgeDictationEvent(
         _ event: DictationEvent,
         active: ActiveBridgeCallState,
@@ -1065,16 +1364,23 @@ extension CallRuntime {
             }
             guard shouldAcceptBridgeTranscript(trimmed, active: active) else { return }
             active.heardSpeechInCycle = true
-            guard active.canInterceptStop,
-                  active.partialStopInCycle == nil,
-                  BridgeCallStopDetector.isStopUtterance(trimmed) else { return }
-            active.partialStopInCycle = trimmed
-            stopInkSpeech()
-            active.pendingStopTask?.cancel()
-            active.pendingStopTask = Task { @MainActor [weak self, weak active] in
-                guard let self, let active, self.activeBridgeCall === active else { return false }
-                return await self.stopPCAgentCurrentTurn(spoken: trimmed)
+            if active.canInterceptStop,
+               active.partialStopInCycle == nil,
+               isStopInCycle(trimmed, active: active, cycleID: cycleID) {
+                active.partialStopInCycle = trimmed
+                active.earlyOpenStopPrefixWordCount = active.earlyOpen?.prefixWordCount
+                    ?? active.earlyOpenStopPrefixWordCount
+                    ?? active.earlyOpenPendingPrefixWordCount
+                cancelPendingEarlyOpenWait(active)
+                stopInkSpeech()
+                active.pendingStopTask?.cancel()
+                active.pendingStopTask = Task { @MainActor [weak self, weak active] in
+                    guard let self, let active, self.activeBridgeCall === active else { return false }
+                    return await self.stopPCAgentCurrentTurn(spoken: trimmed)
+                }
+                return
             }
+            considerEarlyAppOpen(partial: trimmed, active: active, cycleID: cycleID)
         case .final(let text):
             active.dictationSession = nil
             active.heardSpeechInCycle = false
@@ -1082,8 +1388,13 @@ extension CallRuntime {
             if !trimmed.isEmpty {
                 active.consecutiveDictationFailures = 0
             }
-            if !trimmed.isEmpty, shouldAcceptBridgeTranscript(trimmed, active: active) {
-                if let partial = active.partialStopInCycle, BridgeCallStopDetector.isStopUtterance(trimmed) {
+            let accepted = !trimmed.isEmpty && shouldAcceptBridgeTranscript(trimmed, active: active)
+            let stopDetected = accepted && isStopInCycle(trimmed, active: active, cycleID: cycleID)
+            let canStop = active.canInterceptStop
+            cancelPendingEarlyOpenWait(active)
+            _ = active.earlyOpenSession?.observe(.final(text), atMS: elapsedCycleMS(for: active))
+            if accepted {
+                if let partial = active.partialStopInCycle, stopDetected {
                     let sameWords = trimmed.filter(\.isLetter) == partial.filter(\.isLetter)
                     let pending = active.pendingStopTask
                     active.pendingStopTask = Task { @MainActor [weak self, weak active] in
@@ -1092,6 +1403,13 @@ extension CallRuntime {
                         guard sameWords else { return await self.stopPCAgentCurrentTurn(spoken: trimmed) }
                         self.announceHeldResults(active)
                         return stopped
+                    }
+                } else if stopDetected && canStop {
+                    stopInkSpeech()
+                    active.pendingStopTask?.cancel()
+                    active.pendingStopTask = Task { @MainActor [weak self, weak active] in
+                        guard let self, let active, self.activeBridgeCall === active else { return false }
+                        return await self.stopPCAgentCurrentTurn(spoken: trimmed)
                     }
                 } else {
                     if active.isReplying {
@@ -1112,6 +1430,8 @@ extension CallRuntime {
         case .failure:
             active.dictationSession = nil
             active.heardSpeechInCycle = false
+            cancelPendingEarlyOpenWait(active)
+            _ = active.earlyOpenSession?.observe(.failure, atMS: elapsedCycleMS(for: active))
             announceHeldResults(active)
             active.dictationRestartTask?.cancel()
             active.dictationRestartTask = nil

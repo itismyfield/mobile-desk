@@ -24,6 +24,13 @@ struct CallView: View {
     var body: some View {
         NavigationStack {
             List {
+                #if MOBILE_DESK_DEVICE_CHECK
+                if let line = runtime.earlyAppOpenDiagnosticLine {
+                    Text(verbatim: line)
+                        .font(.caption.monospaced())
+                        .accessibilityIdentifier("callEarlyAppOpenDiagnostic")
+                }
+                #endif
                 if let text = runtime.inkText {
                     Label {
                         Text(verbatim: text).font(.body).textSelection(.enabled)

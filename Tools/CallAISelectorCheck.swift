@@ -522,6 +522,7 @@ enum CallAISelectorCheck {
     static func main() async throws {
         #if MOBILE_DESK_DEVICE_CHECK
         try await verifyDeviceCheckIgnoresDictation()
+        try await verifyDeviceCheckReplayPassesThroughOnlyDuringReplay()
         #else
         try verifyAvailableBackendsAndMicrocopy()
         try verifyP2EffortAndUnknownBackendPreservation()
@@ -920,6 +921,147 @@ enum CallAISelectorCheck {
         let sent = await runtime.sendPCAgentUtterance("47 곱하기 39")
         let turns = await server.recordedPaths().filter { $0.0 == "POST" && $0.1.hasSuffix("/turns") }
         try expect(sent && turns.count == 1, "a device check still sends typed text")
+        await runtime.stop()
+    }
+
+    private static func verifyDeviceCheckReplayPassesThroughOnlyDuringReplay() async throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("ko", forKey: "language")
+
+        final class ReplayDriver: ControlActionDriver, TunnelControlMessenger, @unchecked Sendable {
+            @MainActor var actions: [ControlStep] = []
+            @MainActor var onExecute: (@MainActor () -> Void)?
+            @MainActor init() {}
+            func arm(grantID: UUID, expiresAt: ContinuousClock.Instant) async throws {}
+            func disarm(grantID: UUID) async {}
+            func execute(_ step: ControlStep, stepID: UUID, screenRevision: Int, deadline: ContinuousClock.Instant) async -> ControlStepDelivery {
+                await MainActor.run {
+                    actions.append(step)
+                    onExecute?()
+                }
+                return .init(stepID: stepID, outcome: .accepted, reason: nil)
+            }
+        }
+        @MainActor
+        final class ReplayShare: ScreenShareSession {
+            var callbacks: ScreenShareCapture.Callbacks?
+            var layout: ScreenVideoLayout?
+            var shade: UInt8 = 20
+            func start(_ callbacks: ScreenShareCapture.Callbacks) async throws -> any ScreenShareSession {
+                self.callbacks = callbacks
+                return self
+            }
+            func ready(_ layout: ScreenVideoLayout) {
+                self.layout = layout
+                callbacks?.ready(layout)
+            }
+            var currentFrameInfo: ScreenFrameInfo? { layout.map { .init(layout: $0, capturedAt: .now) } }
+            var currentPicture: ScreenPicture? { .init(cells: Array(repeating: shade, count: 100)) }
+            func currentJPEG() -> Data? { Data([1, 2, 3]) }
+            func discardFrames() { layout = nil }
+            func stop() { discardFrames() }
+        }
+        final class ReplayVault: SkydiveKeychainBox, @unchecked Sendable {
+            private let lock = NSLock()
+            private var store = [String: Data]()
+            func read(account: String) throws -> Data? { lock.withLock { store[account] } }
+            func save(_ data: Data, account: String) { lock.withLock { store[account] = data } }
+            func delete(account: String) { lock.withLock { store[account] = nil } }
+        }
+
+        let driver = ReplayDriver()
+        let share = ReplayShare()
+        driver.onExecute = { share.shade &+= 60 }
+        let dictation = MockDictationBackend()
+        let audio = GatedAudio()
+        let skydiveKeychain = ReplayVault()
+        let screenControlKeychain = ReplayVault()
+        let credentials = ScreenControlCredentials(box: screenControlKeychain)
+        try credentials.save(.init(clientID: "fixture", subject: "mock", access: "mock",
+                                   refresh: "mock", expiresAt: .distantFuture))
+        let requests = Mutex<[String]>([])
+        let scripts = Mutex<[String]>([
+            #"{"type":"open_app","app_name":"Calculator"}"#,
+            #"{"type":"tap","x":0.5,"y":0.5}"#,
+            #"{"type":"answer","text":"완료"}"#,
+            #"{"type":"tap","x":0.5,"y":0.5}"#,
+            #"{"type":"answer","text":"완료"}"#
+        ])
+        let runtime = CallRuntime(
+            authStore: SkydiveAuthStore(keychain: skydiveKeychain, refresh: { $0 }),
+            transport: SpyTransport(),
+            keychain: skydiveKeychain,
+            screenShareCapture: share.start,
+            defaults: defaults,
+            isLiveCallSupported: true,
+            tunnel: driver,
+            controlDriver: driver,
+            loadProfile: { CallProfile() },
+            loadMemories: { [] },
+            dictationBackend: dictation,
+            bridgeAudioActivator: audio,
+            screenControlCredentials: credentials,
+            screenControlSend: { request in
+                if request.url?.path == "/v1/models" {
+                    return .init(status: 200, data: Data(#"{"models":[{"slug":"mock","visibility":"list"}]}"#.utf8))
+                }
+                let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+                let input = body["input"] as! [[String: Any]]
+                let content = input[0]["content"] as! [[String: String]]
+                requests.withLock { $0.append(content[0]["text"]!) }
+                let next = scripts.withLock { $0.removeFirst() }
+                let text = "{\"commands\":[\(next)]}"
+                let part = ["type": "output_text", "text": text]
+                let item: [String: Any] = ["type": "message", "content": [part]]
+                let result: [String: Any] = ["status": "completed", "output": [item]]
+                let data = try JSONSerialization.data(withJSONObject: ["type": "response.completed", "response": result])
+                return .init(status: 200, data: Data("data: ".utf8) + data + Data("\n\n".utf8))
+            },
+            loadInstalledApps: {
+                [InstalledAppEntry(bundleID: "com.apple.calculator", name: "Calculator", path: "/Applications/Calculator.app")]
+            },
+            earlyAppOpenSettleDelay: .milliseconds(40)
+        )
+        runtime.deviceCheckReplayLeadIn = .milliseconds(40)
+        runtime.deviceCheckReplayWordInterval = .milliseconds(40)
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.restoreAccount()
+        runtime.updateCallAISelection(.init(chatGPTMode: .screenControl))
+        try await runtime.startCall()
+        share.ready(ScreenVideoLayout(screenWidth: 1024, screenHeight: 768)!)
+        try await wait { dictation.startCount == 1 && runtime.activeBridgeCall?.installedApps.count == 1 }
+
+        dictation.emit(.partial("계산기 열어서"))
+        dictation.emit(.final("계산기 열어서 2 곱하기 3 계산해 줘"))
+        try await Task.sleep(for: .milliseconds(80))
+        try expect(driver.actions.isEmpty && requests.withLock { $0.isEmpty },
+                   "ambient microphone speech stays ignored in device-check ScreenControl builds")
+
+        let baselineSent = await runtime.sendText("말하듯 기준: 계산기 열어서 2 곱하기 3 계산해 줘")
+        try expect(baselineSent, "baseline replay accepted")
+        try await wait { requests.withLock { $0.count == 3 } && runtime.activeBridgeCall?.hasActiveTurn == false }
+        let baselineLine = runtime.earlyAppOpenDiagnosticLine ?? ""
+        try expect(baselineLine.range(of: #"^E off .*open=\d+ms .*next=\d+ms opens=0$"#, options: .regularExpression) != nil,
+                   "baseline diagnostic line records positive open and opens=0: \(baselineLine)")
+
+        driver.actions.removeAll()
+        let earlySent = await runtime.sendText("말하듯: 계산기 열어서 2 곱하기 3 계산해 줘")
+        try expect(earlySent, "early-open replay accepted")
+        try await wait { requests.withLock { $0.count == 5 } && runtime.activeBridgeCall?.hasActiveTurn == false }
+        let earlyLine = runtime.earlyAppOpenDiagnosticLine ?? ""
+        try expect(earlyLine.range(of: #"^E on .*open=-\d+ms .*next=\d+ms opens=1$"#, options: .regularExpression) != nil,
+                   "early-open diagnostic line records negative open and opens=1: \(earlyLine)")
+
+        let beforeAmbient = requests.withLock { $0.count }
+        driver.actions.removeAll()
+        dictation.emit(.partial("계산기 열어서"))
+        dictation.emit(.final("계산기 열어서 4 곱하기 5"))
+        try await Task.sleep(for: .milliseconds(80))
+        try expect(driver.actions.isEmpty && requests.withLock { $0.count == beforeAmbient },
+                   "ambient speech is ignored again after replay finishes")
+
         await runtime.stop()
     }
     #endif

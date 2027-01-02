@@ -444,6 +444,9 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
     func execute(_ step: ControlStep, stepID: UUID, screenRevision: Int, deadline: ContinuousClock.Instant) async -> ControlStepDelivery {
         actions.append(step)
         await duringInput?()
+        if Task.isCancelled {
+            return .init(stepID: stepID, outcome: .notSent, reason: .cancelled)
+        }
         return .init(stepID: stepID, outcome: delivery, reason: nil)
     }
     func activate(policy: CallAudioPolicy) async throws { policies.append(policy.routeMode) }
@@ -638,6 +641,7 @@ private enum CallRuntimeCheck {
         try await screenControlReasoning()
         try await screenControlMemories()
         try await screenControlReconnectContext()
+        try await screenControlEarlyAppOpen()
         try await revocationTimeout()
         try await preview()
         try await authAndMedia()
@@ -823,6 +827,11 @@ private enum CallRuntimeCheck {
         engine.loseText(nil)
         try check(await tap() == .accepted && engine.events.filter { $0 == "connect" }.count == 1,
                   "lost text keeps the control connection")
+        let loaded = await driver.loadInstalledApps(limit: deadline)
+        try check(loaded.map(\.name) == ["Safari", "Calculator"] && driver.installedApps == loaded,
+                  "loadInstalledApps reads and caches installed apps on the live driver")
+        try check(engine.events.filter { $0 == "connect" }.count == 1,
+                  "loadInstalledApps reuses the active control connection")
         await driver.close()
         await channel.disarm(grantID: grant)
     }
@@ -1327,6 +1336,256 @@ private enum CallRuntimeCheck {
         try await eventually("answer in a new call") { voice.messages.count == 2 }
         try check(!voice.messages[1].contains("go home") && !voice.messages[1].contains("already dispatched"),
                   "a new call starts without the earlier context")
+        await runtime.stop()
+    }
+
+    private static func screenControlEarlyAppOpen() async throws {
+        let apps: [InstalledAppEntry] = [
+            .init(bundleID: "com.apple.mobilesafari", name: "Safari", path: "/Applications/MobileSafari.app"),
+            .init(bundleID: "com.apple.calculator", name: "Calculator", path: "/Applications/Calculator.app"),
+            .init(bundleID: "com.apple.mobilenotes", name: "Notes", path: "/Applications/MobileNotes.app"),
+            .init(bundleID: "com.apple.MobileSMS", name: "Messages", path: "/Applications/MobileSMS.app"),
+            .init(bundleID: "com.apple.Passbook", name: "Wallet", path: "/Applications/Passbook.app"),
+            .init(bundleID: "com.apple.mobileslideshow", name: "Photos", path: "/Applications/MobileSlideShow.app"),
+            .init(bundleID: "org.example.kakaotalk", name: "KakaoTalk", path: "/Applications/KakaoTalk.app"),
+            .init(bundleID: "org.example.youtube", name: "YouTube", path: "/Applications/YouTube.app")
+        ]
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("ko", forKey: "language")
+
+        let devices = Devices()
+        let voice = ScreenControlVoice()
+        let capture = Capture()
+        let credentials = ScreenControlCredentials(box: Keychain())
+        try credentials.save(.init(clientID: "fixture", subject: "mock", access: "mock",
+                                   refresh: "mock", expiresAt: .distantFuture))
+        let runtime = CallRuntime(authStore: devices.auth, transport: devices, keychain: devices.keychain,
+                                  screenShareCapture: capture.start, defaults: defaults, isLiveCallSupported: true,
+                                  tunnel: devices, controlDriver: devices, loadProfile: { CallProfile() },
+                                  loadMemories: { [] },
+                                  dictationBackend: voice, bridgeAudioActivator: devices,
+                                  onBridgeSpeak: { voice.spoken.append($0) }, screenControlCredentials: credentials,
+                                  screenControlSend: { try await voice.respond($0) },
+                                  loadInstalledApps: { apps },
+                                  earlyAppOpenSettleDelay: .milliseconds(80))
+        runtime.enteredForeground()
+        runtime.screenUnlocked()
+        try await runtime.restoreAccount()
+        runtime.updateCallAISelection(.init(chatGPTMode: .screenControl))
+        try await runtime.startCall()
+        capture.ready(ScreenVideoLayout(screenWidth: 1024, screenHeight: 768)!)
+        try await eventually("early open dictation and apps loaded") {
+            voice.emit != nil && runtime.activeBridgeCall?.installedApps.count == apps.count
+        }
+
+        @MainActor
+        final class InputGate {
+            var continuation: CheckedContinuation<Void, Never>?
+            var cancelled = false
+            func cancel() {
+                cancelled = true
+                continuation?.resume()
+                continuation = nil
+            }
+            func release() {
+                continuation?.resume()
+                continuation = nil
+            }
+        }
+        let gate = InputGate()
+        func holdNextInput() {
+            gate.cancelled = false
+            gate.continuation = nil
+            devices.duringInput = {
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { cont in
+                        gate.continuation = cont
+                    }
+                } onCancel: {
+                    Task { @MainActor in
+                        gate.cancel()
+                    }
+                }
+            }
+        }
+        func releaseInput() {
+            devices.duringInput = nil
+            gate.release()
+        }
+
+        holdNextInput()
+        voice.emit?(.partial("사파리"))
+        try check(devices.actions.isEmpty && voice.requests == 0, "app name alone does not open")
+        voice.emit?(.partial("사파리 열어서"))
+        try await eventually("early open dispatched while speaking") {
+            devices.actions == [.openApp(name: "Safari", bundleID: "com.apple.mobilesafari")] && gate.continuation != nil
+        }
+        voice.emit?(.partial("사파리 열어서 아니 말고 계산기 열어서"))
+        voice.emit?(.partial("유튜브 켜서"))
+        try await Task.sleep(for: .milliseconds(30))
+        try check(devices.actions.count == 1 && voice.requests == 0, "at most one early open per utterance even if partials change")
+
+        voice.script = [#"{"type":"open_app","app_name":"Calculator"}"#, #"{"type":"answer","text":"계산기를 열었어요"}"#]
+        voice.emit?(.final("사파리 열어서 아니 말고 계산기 열어 줘"))
+        try await Task.sleep(for: .milliseconds(30))
+        try check(!gate.cancelled && voice.requests == 0, "final utterance awaits in-flight early open instead of cancelling it")
+        releaseInput()
+        try await eventually("mismatch recovery completes") {
+            voice.spoken.last == "계산기를 열었어요" && runtime.activeBridgeCall?.hasActiveTurn == false
+        }
+        try check(devices.actions == [
+            .openApp(name: "Safari", bundleID: "com.apple.mobilesafari"),
+            .openApp(name: "Calculator", bundleID: nil)
+        ], "mismatch recovery runs early Safari open then AI opens Calculator")
+        try check(voice.messages.first?.contains("While the user was still speaking, Safari was opened early after hearing \"사파리 열어서\".") == true,
+                  "AI is explicitly told which app was opened early")
+        runtime.bridgeSpeechPlaybackDidFinish()
+
+        devices.actions.removeAll()
+        voice.spoken.removeAll()
+        voice.messages.removeAll()
+        let requestsBeforeEmpty = voice.requests
+        voice.emit?(.partial("사파리 열어서"))
+        try await eventually("early open before empty final") { devices.actions.count == 1 }
+        voice.emit?(.final(""))
+        try await Task.sleep(for: .milliseconds(20))
+        voice.emit?(.partial("계산기 열어서"))
+        try await Task.sleep(for: .milliseconds(20))
+        try check(devices.actions.count == 1 && voice.requests == requestsBeforeEmpty,
+                  "empty final does not allow a second early open")
+        _ = await runtime.stopPCAgentCurrentTurn()
+
+        devices.actions.removeAll()
+        voice.spoken.removeAll()
+        voice.script = nil
+        let requestsBeforeWorking = voice.requests
+        let savedRequests = voice.requests
+        voice.requests = 2
+        voice.emit?(.final("late approved 홈으로 가 줘"))
+        try await eventually("AI turn held in progress") {
+            runtime.activeBridgeCall?.hasActiveTurn == true && voice.release != nil
+        }
+        voice.emit?(.partial("사파리 열어서"))
+        try await Task.sleep(for: .milliseconds(30))
+        try check(devices.actions.isEmpty, "no early app open while AI turn is already active")
+        _ = await runtime.stopPCAgentCurrentTurn()
+        voice.release?.resume()
+        voice.release = nil
+        voice.requests = savedRequests
+        try check(voice.requests == requestsBeforeWorking, "working check restored request counter")
+
+        devices.actions.removeAll()
+        voice.messages.removeAll()
+        let requestsBeforeActive = voice.requests
+        voice.script = [#"{"type":"answer","text":"완료"}"#]
+        holdNextInput()
+        let reqCount = voice.requests
+        voice.emit?(.partial("사파리 열어서"))
+        try await eventually("early open held for stop test") {
+            devices.actions == [.openApp(name: "Safari", bundleID: "com.apple.mobilesafari")] && gate.continuation != nil
+        }
+        voice.emit?(.partial("사파리 열어서 멈춰"))
+        try await eventually("stop cancels in-flight early open immediately") {
+            gate.cancelled && runtime.goalText == "중지됨" && runtime.activeBridgeCall?.earlyOpen == nil
+        }
+        voice.emit?(.final("사파리 열어서 멈춰"))
+        try await Task.sleep(for: .milliseconds(40))
+        try check(voice.requests == reqCount && runtime.activeBridgeCall?.hasActiveTurn == false,
+                  "stop during in-flight early open makes zero model calls")
+        devices.duringInput = nil
+
+        devices.actions.removeAll()
+        voice.emit?(.partial("Open Safari"))
+        try await eventually("pending settle wait scheduled") { runtime.activeBridgeCall?.earlyOpenWaitTask != nil }
+        voice.emit?(.partial("Open Safari stop"))
+        try await eventually("stop cancels pending settle wait") {
+            runtime.activeBridgeCall?.earlyOpenWaitTask == nil && runtime.goalText == "중지됨"
+        }
+        try await Task.sleep(for: .milliseconds(120))
+        voice.emit?(.final("Open Safari stop"))
+        try await Task.sleep(for: .milliseconds(30))
+        try check(devices.actions.isEmpty && voice.requests == requestsBeforeActive,
+                  "stop during pending settle wait never opens app or calls model")
+
+        devices.actions.removeAll()
+        holdNextInput()
+        voice.emit?(.partial("사파리 열어서"))
+        try await eventually("early open held for final-wait stop") {
+            devices.actions.count == 1 && gate.continuation != nil
+        }
+        voice.emit?(.final("사파리 열어서 날씨 봐 줘"))
+        try await eventually("final turn waiting on early open") { runtime.activeBridgeCall?.hasActiveTurn == true }
+        _ = await runtime.stopPCAgentCurrentTurn()
+        try await eventually("stop cancels final turn awaiting early open") {
+            gate.cancelled && runtime.activeBridgeCall?.hasActiveTurn == false && runtime.goalText == "중지됨"
+        }
+        try check(voice.requests == requestsBeforeActive, "stop while awaiting early open makes zero model calls")
+        devices.duringInput = nil
+
+        devices.actions.removeAll()
+        voice.script = [#"{"type":"answer","text":"음악 멈췄어요"}"#]
+        voice.emit?(.partial("유튜브 켜서"))
+        try await eventually("youtube early open") {
+            devices.actions == [.openApp(name: "YouTube", bundleID: "org.example.youtube")]
+        }
+        voice.emit?(.partial("유튜브 켜서 음악 멈춰 줘"))
+        try await Task.sleep(for: .milliseconds(30))
+        try check(runtime.activeBridgeCall?.partialStopInCycle == nil,
+                  "app request containing stop word after noun is not intercepted as stop")
+        voice.emit?(.final("유튜브 켜서 음악 멈춰 줘"))
+        try await eventually("music stop request reaches model") { voice.spoken.last == "음악 멈췄어요" }
+        runtime.bridgeSpeechPlaybackDidFinish()
+
+        let requestsBeforeSensitive = voice.requests
+        for (partial1, partial2, expectedApp) in [
+            ("메모 열어서", "메모 열어서 비밀번호 입력해 줘", ControlStep.openApp(name: "Notes", bundleID: "com.apple.mobilenotes")),
+            ("카카오톡 열어서", "카카오톡 열어서 친구한테 메시지 전송해 줘", ControlStep.openApp(name: "KakaoTalk", bundleID: "org.example.kakaotalk")),
+            ("지갑 열어서", "지갑 열어서 카드로 결제해 줘", ControlStep.openApp(name: "Wallet", bundleID: "com.apple.Passbook")),
+            ("사진 열어서", "사진 열어서 최근 사진 삭제해 줘", ControlStep.openApp(name: "Photos", bundleID: "com.apple.mobileslideshow"))
+        ] {
+            devices.actions.removeAll()
+            voice.emit?(.partial(partial1))
+            try await eventually("undoable open for \(partial1)") { devices.actions == [expectedApp] }
+            voice.emit?(.partial(partial2))
+            try await Task.sleep(for: .milliseconds(30))
+            try check(devices.actions == [expectedApp] && voice.requests == requestsBeforeSensitive,
+                      "only openApp runs before final for \(partial2): \(devices.actions)")
+            _ = await runtime.stopPCAgentCurrentTurn()
+            voice.emit?(.final(""))
+        }
+
+        devices.actions.removeAll()
+        for sensitiveOnly in [
+            "메모에 비밀번호 입력해 줘",
+            "카카오톡으로 안부 전송해 줘",
+            "지갑에서 카드로 결제해 줘",
+            "사진에서 최근 사진 삭제해 줘",
+            "Type my password in Notes",
+            "Send hello in Messages",
+            "Pay invoice in Wallet",
+            "Delete photo in Photos"
+        ] {
+            voice.emit?(.partial(sensitiveOnly))
+        }
+        try await Task.sleep(for: .milliseconds(120))
+        try check(devices.actions.isEmpty && voice.requests == requestsBeforeSensitive,
+                  "sensitive partials never trigger any action or model call before final")
+
+        devices.actions.removeAll()
+        holdNextInput()
+        voice.emit?(.partial("사파리 열어서"))
+        try await eventually("early open held for UI stopControl") {
+            devices.actions.count == 1 && gate.continuation != nil
+        }
+        await runtime.stopControl()
+        try await eventually("UI stopControl cancels in-flight early open") {
+            gate.cancelled && !runtime.canControl && runtime.activeBridgeCall?.earlyOpen == nil
+        }
+        try check(voice.requests == requestsBeforeSensitive, "UI stopControl makes zero model calls")
+        devices.duringInput = nil
+
         await runtime.stop()
     }
 
