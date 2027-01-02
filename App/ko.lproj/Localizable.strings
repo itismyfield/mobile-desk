@@ -726,6 +726,8 @@
 "catchUpDictationStart" = "받아쓰기 시작";
 "catchUpSend" = "보내기";
 "catchUpSelectionDone" = "선택 완료";
+"tailscaleStateChecking" = "확인 중…";
+"tailscaleMacsChecking" = "이 Tailscale 네트워크에서 Mac을 확인하는 중…";
 "taildropOpenFileAccessibility" = "%@ 열기";
 "taildropShareFileAccessibility" = "%@ 공유";
 "taildropAvailableFooter" = "받은 파일은 파일 앱의 Mobile Desk › Taildrop 폴더에 저장됩니다. 여기서 눌러 열거나 공유할 수 있습니다.";

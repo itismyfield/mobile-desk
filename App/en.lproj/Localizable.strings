@@ -726,6 +726,8 @@
 "catchUpDictationStart" = "Start dictation";
 "catchUpSend" = "Send";
 "catchUpSelectionDone" = "Done";
+"tailscaleStateChecking" = "Checking…";
+"tailscaleMacsChecking" = "Checking for Macs on this Tailscale network…";
 "taildropOpenFileAccessibility" = "Open %@";
 "taildropShareFileAccessibility" = "Share %@";
 "taildropAvailableFooter" = "Received files are saved to Mobile Desk › Taildrop in the Files app. Tap a file here to open or share it.";
