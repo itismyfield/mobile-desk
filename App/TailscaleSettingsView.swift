@@ -171,6 +171,14 @@ struct TailscaleSettingsView: View {
                 LabeledContent(t("Status", "상태"), value: proxyStatusLabel)
                     .accessibilityIdentifier("proxyRelayStatusValue")
 
+                if let lastLinkEnd = proxyStatus?.linkEnds.first {
+                    LabeledContent(
+                        t("Last Disconnect", "마지막 끊김"),
+                        value: lastLinkEnd.formattedSummary(isKorean: isKorean)
+                    )
+                    .accessibilityIdentifier("proxyLastLinkEndValue")
+                }
+
                 if shouldShowAirplaneModeHint {
                     Label(
                         t("Turn Airplane Mode on briefly, then off.", "비행기 모드를 잠깐 켰다 끄세요"),
@@ -817,6 +825,32 @@ struct TailscaleSettingsView: View {
     }
 
     private func refresh() async {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-vpn-link-demo") {
+            isEnrolled = true
+            let nowEpoch = Int64(Date().timeIntervalSince1970)
+            proxyStatus = TunnelProxyStatus(
+                innerConnected: true,
+                innerUptimeSecs: 720,
+                reconnectCount: 2,
+                clientAttached: false,
+                configured: true,
+                listenPort: 49202,
+                footprint: 12_500_000,
+                peakFootprint: 15_000_000,
+                linkEnds: [
+                    TunnelLinkEndRecord(
+                        reason: "vpn_stopped",
+                        detail: "user",
+                        openedAt: nowEpoch - 12_000,
+                        endedAt: nowEpoch - 480,
+                        lifetimeSecs: 11_520
+                    )
+                ]
+            )
+            return
+        }
+        #endif
         isEnrolled = (try? ControlTrustStore.default.load()) != nil
         #if canImport(NetworkExtension)
         guard let id = TunnelIPC.providerBundleIdentifier() else {
