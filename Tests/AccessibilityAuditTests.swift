@@ -1,14 +1,6 @@
 import XCTest
 
 final class AccessibilityAuditTests: XCTestCase {
-    private struct Look {
-        let language: String
-        let dark: Bool
-        let largestText: Bool
-
-        var name: String { "\(language)-\(dark ? "dark" : "light")-\(largestText ? "max" : "std")" }
-    }
-
     private struct TextItem: Equatable {
         let label: String
         let frame: CGRect
@@ -35,17 +27,6 @@ final class AccessibilityAuditTests: XCTestCase {
             label = element.label
             frame = "\(element.frame.integral)"
         }
-    }
-
-    private struct Pixels {
-        let width: Int
-        let height: Int
-        let colors: [UInt32]
-    }
-
-    private struct Area: Equatable {
-        let x: Range<Int>
-        let y: Range<Int>
     }
 
     private struct Accepted {
@@ -129,12 +110,6 @@ final class AccessibilityAuditTests: XCTestCase {
 
     private static let resizingAudits: XCUIAccessibilityAuditType = [.dynamicType, .textClipped]
 
-    private static let looks: [Look] = ["ko", "en"].flatMap { language in
-        [false, true].flatMap { dark in
-            [false, true].map { Look(language: language, dark: dark, largestText: $0) }
-        }
-    }
-
     override func setUp() {
         super.setUp()
         continueAfterFailure = true
@@ -177,33 +152,18 @@ final class AccessibilityAuditTests: XCTestCase {
     ) throws {
         var fixedText: [FixedText] = []
         let only = ProcessInfo.processInfo.environment["A11Y_LOOKS"]
-        for look in Self.looks {
+        for look in Look.all {
             if let only, look.name.range(of: only, options: .regularExpression) == nil { continue }
             let app = XCUIApplication()
-            app.launchArguments = arguments + [
-                "-AppleLanguages", "(\(look.language))",
-                "-AppleLocale", look.language == "ko" ? "ko_KR" : "en_US",
-                "-language", look.language,
-                "-UIPreferredContentSizeCategoryName",
-                look.largestText ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL",
-                "-appearance-demo", look.dark ? "dark" : "light"
-            ]
+            app.launchArguments = arguments + look.launchArguments
             app.launch()
             defer {
                 app.terminate()
                 if look.largestText { fixedText.removeAll() }
             }
-            if !tab.isEmpty {
-                let item = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@ OR identifier IN %@", tab, tab)).firstMatch
-                guard item.waitForExistence(timeout: 10) else {
-                    XCTFail("\(screen) \(look.name) could not find \(tab)")
-                    continue
-                }
-                let nextPage = app.buttons.matching(NSPredicate(format: "label IN %@", ["Next Page", "다음 페이지"])).firstMatch
-                if nextPage.exists, item.frame.intersects(nextPage.frame) {
-                    nextPage.tap()
-                }
-                item.tap()
+            if !tab.isEmpty, !openTab(tab, in: app) {
+                XCTFail("\(screen) \(look.name) could not find \(tab)")
+                continue
             }
             guard ready(app).waitForExistence(timeout: 10) else {
                 XCTFail("\(screen) \(look.name) did not open")
@@ -227,10 +187,7 @@ final class AccessibilityAuditTests: XCTestCase {
 
                 let place = "\(screen) \(look.name) p\(page)"
                 let screenshot = XCUIScreen.main.screenshot()
-                let attachment = XCTAttachment(screenshot: screenshot)
-                attachment.name = place
-                attachment.lifetime = .keepAlways
-                add(attachment)
+                attach(screenshot, named: place)
                 if page == 0 { XCTAssertEqual(try isDark(screenshot), look.dark, "\(place) has the wrong appearance") }
                 let window = app.windows.firstMatch.frame
                 for text in texts where text.frame.minX < window.minX - 1 || text.frame.maxX > window.maxX + 1 {
@@ -289,7 +246,7 @@ final class AccessibilityAuditTests: XCTestCase {
             let frame = text.frame.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
             guard let crop = image.cropping(to: frame) else { continue }
             let pixels = try self.pixels(of: crop)
-            let whole = Area(x: 0..<pixels.width, y: 0..<pixels.height)
+            let whole = pixels.all
             let lines = pieces(of: pixels, in: whole, scale: scale).filter {
                 let isRoundedCorner = ($0.x.lowerBound == 0 || $0.x.upperBound == pixels.width)
                     && ($0.y.lowerBound == 0 || $0.y.upperBound == pixels.height)
@@ -310,31 +267,8 @@ final class AccessibilityAuditTests: XCTestCase {
 
     @MainActor
     private func isDark(_ screenshot: XCUIScreenshot) throws -> Bool {
-        let pixels = try pixels(of: XCTUnwrap(screenshot.image.cgImage))
-        return luminance(background(of: counts(of: pixels, in: Area(x: 0..<pixels.width, y: 0..<pixels.height)))) < 0.2
-    }
-
-    private func pixels(of image: CGImage) throws -> Pixels {
-        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
-        let context = try XCTUnwrap(CGContext(
-            data: &bytes, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
-            space: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        let colors = stride(from: 0, to: bytes.count, by: 4).map {
-            UInt32(bytes[$0]) << 16 | UInt32(bytes[$0 + 1]) << 8 | UInt32(bytes[$0 + 2])
-        }
-        return Pixels(width: image.width, height: image.height, colors: colors)
-    }
-
-    private func counts(of pixels: Pixels, in area: Area) -> [UInt32: Int] {
-        var counts: [UInt32: Int] = [:]
-        for y in area.y { for x in area.x { counts[pixels.colors[y * pixels.width + x], default: 0] += 1 } }
-        return counts
-    }
-
-    private func background(of counts: [UInt32: Int]) -> UInt32 {
-        counts.max { ($0.value, $0.key) < ($1.value, $1.key) }?.key ?? 0
+        let pixels = try pixels(of: screenshot)
+        return luminance(background(of: counts(of: pixels, in: pixels.all))) < 0.2
     }
 
     private func pieces(of pixels: Pixels, in area: Area, scale: CGFloat) -> [Area] {
@@ -372,18 +306,6 @@ final class AccessibilityAuditTests: XCTestCase {
             if remaining <= 0 { return entry.ratio }
         }
         return 1
-    }
-
-    private func ratio(_ first: Double, _ second: Double) -> Double {
-        (max(first, second) + 0.05) / (min(first, second) + 0.05)
-    }
-
-    private func luminance(_ color: UInt32) -> Double {
-        let channels = [16, 8, 0].map { shift -> Double in
-            let value = Double(color >> UInt32(shift) & 0xFF) / 255
-            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
     }
 
     @MainActor

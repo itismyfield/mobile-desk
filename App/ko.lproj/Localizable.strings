@@ -726,6 +726,9 @@
 "catchUpDictationStart" = "받아쓰기 시작";
 "catchUpSend" = "보내기";
 "catchUpSelectionDone" = "선택 완료";
+"catchUpSwipeLeftHint" = "왼쪽으로 밀어도 됩니다";
+"catchUpSwipeUpHint" = "위로 밀어도 됩니다";
+"catchUpSwipeRightHint" = "오른쪽으로 밀어도 됩니다";
 "taildropOpenFileAccessibility" = "%@ 열기";
 "taildropShareFileAccessibility" = "%@ 공유";
 "taildropAvailableFooter" = "받은 파일은 파일 앱의 Mobile Desk › Taildrop 폴더에 저장됩니다. 여기서 눌러 열거나 공유할 수 있습니다.";
