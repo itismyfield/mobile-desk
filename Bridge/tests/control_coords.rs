@@ -767,6 +767,40 @@ async fn wait_timeouts_report_missing_or_present_text_and_current_screen() {
 }
 
 #[tokio::test]
+async fn waits_notice_a_change_during_the_last_rest_before_the_timeout() {
+    let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
+    for (action, frames) in [
+        (
+            json!({ "op": "wait_for_text", "text": "완료", "timeout_ms": 1000 }),
+            ["로딩 중", "로딩 중", "로딩 중", "완료"],
+        ),
+        (
+            json!({ "op": "wait_for_text_gone", "text": "로딩 중", "timeout_ms": 1000 }),
+            ["로딩 중", "로딩 중", "로딩 중", "완료"],
+        ),
+        (
+            json!({ "op": "wait_for_stable", "timeout_ms": 1000 }),
+            ["10%", "50%", "완료", "완료"],
+        ),
+    ] {
+        let mut phone = FakePhone::showing(
+            display.clone(),
+            frames
+                .iter()
+                .map(|label| screen_with_labels(&[label], None))
+                .collect(),
+        );
+        phone.state().read_time = Duration::from_millis(100);
+        let spec: BatchInput = serde_json::from_value(json!({ "actions": [action] })).unwrap();
+        let out = execute_batch_with_options(&mut phone, &spec.into_spec())
+            .await
+            .unwrap_or_else(|err| panic!("{action}: {err:?}"));
+        assert!(out.screen.unwrap().contains_text("완료", true), "{action}");
+        assert_eq!(phone.state().screen_reads, 4, "{action}");
+    }
+}
+
+#[tokio::test]
 async fn batch_attaches_trailing_screen_by_default_and_respects_opt_out() {
     let display = parse_display_info(&display_plist([1206, 2622], "rot0", "rot0", 3.0)).unwrap();
 

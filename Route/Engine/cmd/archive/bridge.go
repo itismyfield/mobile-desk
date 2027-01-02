@@ -493,11 +493,15 @@ func RouteEngineClearReceivedFile(id *C.char) C.int {
 }
 
 //export RouteEngineStop
-func RouteEngineStop() {
+func RouteEngineStop(reason *C.char) {
 	lifecycle.Lock()
 	defer lifecycle.Unlock()
 	if n := live.Swap(nil); n != nil {
-		n.shutdown()
+		var detail string
+		if reason != nil {
+			detail = C.GoString(reason)
+		}
+		n.shutdownWithReason(detail)
 	}
 }
 

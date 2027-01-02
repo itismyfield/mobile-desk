@@ -244,6 +244,7 @@ private func makeRuntime(
     monitor: MockNetworkMonitor,
     transport: MockTransport = MockTransport(),
     engine: MockControlEngine? = nil,
+    proxyInnerConnected: (@MainActor () async -> Bool)? = nil,
     prewarm: (@MainActor () async throws -> Void)? = nil,
     closePrewarm: (@MainActor () async -> Void)? = nil,
     onNotification: (@MainActor (CellularControlNotification) -> Void)? = nil,
@@ -287,6 +288,7 @@ private func makeRuntime(
         controlDriver: engine == nil ? transport : nil,
         loadContext: { (CallProfile(), []) },
         networkMonitor: monitor,
+        proxyInnerConnected: proxyInnerConnected,
         prewarmControlLink: prewarm,
         closePrewarmedLink: closePrewarm,
         onCellularNotification: onNotification,
@@ -315,6 +317,7 @@ struct CellularAnywhereCheck {
             try await testShortcutsAndAnywhereIntents()
             try await testDialogHonestyAndSetupErrors()
             try await testFailureNotificationAndTimeoutCleanup()
+            try await testCellularSkipsAirplanePromptWhenExtensionInnerConnected()
             try await testSharingPanelDismissLifecycle()
             try await testSharingPanelDismissGuardsAndInFlightPrewarm()
             print("CellularAnywhereCheck passed")
@@ -957,6 +960,46 @@ struct CellularAnywhereCheck {
                    "failed link open transitions to failed(.notEnrolled)")
         try expect(failNotices.contains(.failed(.notEnrolled)),
                    "failed link open emits user notification to turn off Airplane Mode")
+    }
+
+    @MainActor
+    private static func testCellularSkipsAirplanePromptWhenExtensionInnerConnected() async throws {
+        let openMonitor = MockNetworkMonitor(initial: .cellularOnly)
+        var openNotices = [CellularControlNotification]()
+        let (openRuntime, _, _) = try await makeRuntime(
+            monitor: openMonitor,
+            proxyInnerConnected: { true },
+            onNotification: { openNotices.append($0) }
+        )
+        openRuntime.enteredForeground()
+        openRuntime.screenUnlocked()
+
+        let openCapture = MockCapture()
+        await openRuntime.startScreenShare(capture: { try await openCapture.start($0) })
+        try expect(openCapture.startCount == 1 && openRuntime.screenSharePending,
+                   "cellular startScreenShare proceeds without Airplane Mode prompt when extension inner link is open")
+        try expect(openRuntime.cellularControlPhase == .idle && openNotices.isEmpty,
+                   "no Airplane Mode guidance when extension inner link is already open")
+        await openRuntime.stopScreenShare()
+
+        let prepared = await openRuntime.prepareControlLinkForIntent(timeout: .seconds(1))
+        try expect(prepared && openRuntime.cellularControlPhase == .idle && openNotices.isEmpty,
+                   "prepareControlLinkForIntent returns ready immediately when extension inner link is open")
+        let waited = await openRuntime.waitForControlLinkForIntent(timeout: .seconds(1))
+        try expect(waited && openRuntime.cellularControlPhase == .idle,
+                   "waitForControlLinkForIntent returns ready immediately when extension inner link is open")
+
+        let closedMonitor = MockNetworkMonitor(initial: .cellularOnly)
+        let (closedRuntime, _, _) = try await makeRuntime(
+            monitor: closedMonitor,
+            proxyInnerConnected: { false }
+        )
+        closedRuntime.enteredForeground()
+        closedRuntime.screenUnlocked()
+        let closedCapture = MockCapture()
+        await closedRuntime.startScreenShare(capture: { try await closedCapture.start($0) })
+        try expect(closedCapture.startCount == 0 && closedRuntime.cellularControlPhase == .awaitingAirplaneMode,
+                   "cellular startScreenShare still prompts for Airplane Mode when extension inner link is closed or unreadable")
     }
 
     @MainActor

@@ -92,7 +92,7 @@ func TestOfflineNode(t *testing.T) {
 		t.Fatal("non-callback store")
 	}
 	live.Store(n)
-	defer RouteEngineStop()
+	defer RouteEngineStop(nil)
 	if err = n.sys.Router.Get().Set(tailRouter()); err != nil {
 		t.Fatal("router", err)
 	}
@@ -134,7 +134,7 @@ func TestOfflineNode(t *testing.T) {
 			t.Fatal("DNS timeout")
 		}
 	}
-	RouteEngineStop()
+	RouteEngineStop(nil)
 	if live.Load() != nil || d.Push(vectors.UDP(vectors.Self4, vectors.Peer4, 53000, 53, nil), syscall.AF_INET) {
 		t.Fatal("device open")
 	}
@@ -444,5 +444,23 @@ func TestNodePeerStorePersistence(t *testing.T) {
 	st := n2.relay.Status()
 	if st.PendingClaimIPs["100.64.0.10"] != exp {
 		t.Fatalf("expected pending claim restored from callbackStore, got %+v", st.PendingClaimIPs)
+	}
+}
+
+func TestNodeLinkHistoryStoreWired(t *testing.T) {
+	var mu sync.Mutex
+	backing := map[string][]byte{
+		string(proxyLinkHistoryStateKey): []byte(`{"open_since":1700000000,"link_ends":[]}`),
+	}
+	store := memoryCallbackStore(backing, &mu)
+	d := mux.New(func(p []byte, family int) bool { return true })
+	n, err := newNode(d, store, func(networkConfig) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.shutdownWithReason("user")
+	st := n.relay.Status()
+	if len(st.LinkEnds) != 1 || st.LinkEnds[0].Reason != "extension_restarted" || !st.LinkEnds[0].Approximate {
+		t.Fatalf("expected extension_restarted loaded from callbackStore, got %+v", st.LinkEnds)
 	}
 }

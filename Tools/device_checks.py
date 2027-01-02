@@ -6,8 +6,18 @@ FOLDER = Path(__file__).resolve().parents[1] / "Tests/Device"
 APPS = {"app", "calculator", "safari"}
 PATTERNS = {"tap", "see", "gone"}
 FLAGS = {"share", "hang_up", "clear_calculator", "restart", "lock"}
-STEPS = {"open", "say", "start", "stop"} | PATTERNS | FLAGS
+STEPS = {"open", "say", "start", "stop", "batch"} | PATTERNS | FLAGS
 LIMITS = {"within", "max"}
+FIELDS = LIMITS | {"timeout_shows"}
+TEXT_WAITS = {"wait_for_text", "wait_for_text_gone"}
+ACTIONS = {
+    "open": {"app"},
+    "tap_text": {"text", "exact"},
+    "type": {"text"},
+    "wait_for_text": {"text", "exact", "timeout_ms"},
+    "wait_for_text_gone": {"text", "exact", "timeout_ms"},
+    "wait_for_stable": {"timeout_ms"},
+}
 PRODUCT = re.compile(r"\{([a-z](?:\s*\*\s*[a-z])*)\}")
 
 
@@ -42,7 +52,7 @@ def problems(plan):
 def step_problems(step, numbers, timers):
     if not isinstance(step, dict):
         return ["must be an object"]
-    found = [f"unknown step or field {name!r}" for name in sorted(set(step) - STEPS - LIMITS)]
+    found = [f"unknown step or field {name!r}" for name in sorted(set(step) - STEPS - FIELDS)]
     verbs = STEPS & set(step)
     if len(verbs) != 1:
         return found + [f"needs exactly one of {', '.join(sorted(STEPS))}"]
@@ -51,8 +61,12 @@ def step_problems(step, numbers, timers):
             found.append(f"{name} must be a number of seconds above 0")
     verb = verbs.pop()
     value = step[verb]
+    if "timeout_shows" in step and verb != "batch":
+        found.append("timeout_shows can only be used with batch")
     if verb in FLAGS:
         return found if value is True else found + [f"{verb} must be true"]
+    if verb == "batch":
+        return found + batch_problems(value, step, numbers)
     if not isinstance(value, str) or not value:
         return found + [f"{verb} must be text"]
     if verb == "open" and value not in APPS:
@@ -61,14 +75,65 @@ def step_problems(step, numbers, timers):
         timers.add(value)
     if verb == "stop" and value not in timers:
         found.append(f"timer {value!r} was not started")
-    if verb in PATTERNS | {"say"}:
-        unknown = {name for use in PRODUCT.findall(value) for name in re.findall("[a-z]", use)} - set(numbers)
-        found += [f"number {name!r} is not in numbers" for name in sorted(unknown)]
     if verb in PATTERNS:
-        try:
-            re.compile(PRODUCT.sub("1", value))
-        except re.error as error:
-            found.append(f"invalid pattern {value!r}: {error}")
+        found += pattern_problems(value, numbers)
+    if verb == "say":
+        found += number_problems(value, numbers)
+    return found
+
+
+def number_problems(text, numbers):
+    unknown = {name for use in PRODUCT.findall(text) for name in re.findall("[a-z]", use)} - set(numbers)
+    return [f"number {name!r} is not in numbers" for name in sorted(unknown)]
+
+
+def pattern_problems(pattern, numbers):
+    found = number_problems(pattern, numbers)
+    try:
+        re.compile(PRODUCT.sub("1", pattern))
+    except re.error as error:
+        found.append(f"invalid pattern {pattern!r}: {error}")
+    return found
+
+
+def batch_problems(actions, step, numbers):
+    if not isinstance(actions, list) or not actions:
+        return ["batch must be a list with at least one action"]
+    found = []
+    for number, action in enumerate(actions, 1):
+        found += [f"action {number}: {problem}" for problem in action_problems(action, numbers)]
+    if "timeout_shows" in step:
+        pattern, last = step["timeout_shows"], actions[-1]
+        if not isinstance(pattern, str) or not pattern:
+            found.append("timeout_shows must be text")
+        else:
+            found += pattern_problems(pattern, numbers)
+        if not isinstance(last, dict) or last.get("op") not in TEXT_WAITS:
+            found.append("timeout_shows needs wait_for_text or wait_for_text_gone as the last action")
+    return found
+
+
+def action_problems(action, numbers):
+    if not isinstance(action, dict):
+        return ["must be an object"]
+    op = action.get("op")
+    if not isinstance(op, str) or op not in ACTIONS:
+        return [f"op {op!r} is not allowed, use one of {', '.join(sorted(ACTIONS))}"]
+    found = [f"unknown field {name!r} for {op}" for name in sorted(set(action) - ACTIONS[op] - {"op"})]
+    if op == "open" and action.get("app") not in APPS:
+        found.append(f"app {action.get('app')!r} is not allowed, use one of {', '.join(sorted(APPS))}")
+    if "text" in ACTIONS[op]:
+        text = action.get("text")
+        if not isinstance(text, str) or not text:
+            found.append("text must be text")
+        else:
+            found += number_problems(text, numbers)
+    if op == "tap_text" and action.get("exact") is not True:
+        found.append("tap_text needs exact set to true")
+    if "exact" in action and type(action["exact"]) is not bool:
+        found.append("exact must be true or false")
+    if "timeout_ms" in action and (not whole(action["timeout_ms"]) or action["timeout_ms"] <= 0):
+        found.append("timeout_ms must be a whole number above 0")
     return found
 
 
