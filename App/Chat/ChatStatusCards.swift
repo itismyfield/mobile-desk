@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ChatOfflineBanner: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let model: ChatModel
 
     var body: some View {
@@ -13,9 +14,13 @@ struct ChatOfflineBanner: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("chatOfflineReadOnlyTitle")
                     .font(.subheadline.weight(.semibold))
-                Text("chatOfflineReadOnlyBody")
-                    .font(.caption)
-                    .foregroundStyle(.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Text("chatOfflineReadOnlyBody")
+                        .font(.caption)
+                        .foregroundStyle(.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -104,26 +109,65 @@ struct ChatNoticeBanner: View {
     let key: LocalizedStringKey
 
     var body: some View {
-        HStack(spacing: 2) {
-            Text(key)
-                .font(.footnote)
-                .foregroundStyle(.secondaryText)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                model.notice = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondaryText)
-                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                    .contentShape(Rectangle())
+        let isOffline = model.offlineCache
+        AdaptiveAccessibilityStack(horizontalSpacing: 8, verticalSpacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                if isOffline {
+                    Image(systemName: "wifi.slash")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.warningText)
+                        .padding(.top, 2)
+                        .accessibilityHidden(true)
+                }
+
+                Text(key)
+                    .font(.footnote)
+                    .foregroundStyle(isOffline ? Color.primary : Color.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("status")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("chatDismissNotice"))
+
+            HStack(spacing: 4) {
+                if isOffline {
+                    Button("chatReconnectBridge") {
+                        model.refreshAll()
+                    }
+                    .buttonStyle(TouchTargetButtonStyle(TintedButtonStyle()))
+                    .controlSize(.small)
+                    .frame(minHeight: 44)
+                    .disabled(model.busy)
+                    .accessibilityIdentifier("reconnectBridge")
+                }
+
+                Button {
+                    model.notice = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondaryText)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .center)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("chatDismissNotice"))
+                .accessibilityIdentifier("dismissNotice")
+            }
         }
-        .padding(.horizontal, 12)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-        .accessibilityIdentifier("status")
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .padding(.vertical, 6)
+        .background(
+            isOffline ? Color.orange.opacity(0.10) : Color(uiColor: .secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 12)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(
+                    isOffline ? Color.orange.opacity(0.28) : Color(uiColor: .separator).opacity(0.4),
+                    lineWidth: 1
+                )
+        )
     }
 }
 

@@ -530,6 +530,10 @@ def portable_swift_checks():
         chat_model_check()
         speech_quality_check()
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+          "App/Chat/ChatMarkdownParser.swift", "Tools/ChatMarkdownCheck.swift",
+          "-o", "build/chat-markdown-check")
+    check("build/chat-markdown-check")
+    check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
           "App/AgentCardSurface.swift", "Tools/AgentCardCheck.swift", "-o", "build/agent-card-check")
     check("build/agent-card-check")
     check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",

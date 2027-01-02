@@ -12,9 +12,12 @@ struct ChatConnectionView: View {
     let catchUpStore: CatchUpStore
     let crate: CrateDeviceSession?
 
+    private static let noticeAnchorID = "bridgeNotice"
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
                 if catchUpStore.showsBundleBanner {
                     CatchUpBundleBanner(store: catchUpStore)
                 }
@@ -58,6 +61,7 @@ struct ChatConnectionView: View {
                             .foregroundStyle(.secondaryText)
                         HStack(spacing: 12) {
                             Button(pairing.approved ? "finishPairing" : "checkApproval") {
+                                editingAddress = false
                                 if pairing.approved {
                                     model.redeem(pairing)
                                 } else {
@@ -73,6 +77,7 @@ struct ChatConnectionView: View {
                             Spacer()
 
                             Button("cancelPairing", role: .destructive) {
+                                editingAddress = false
                                 model.cancel(pairing)
                             }
                             .buttonStyle(TouchTargetButtonStyle(.automatic))
@@ -82,6 +87,7 @@ struct ChatConnectionView: View {
                         }
                     } else {
                         Button("beginPairing") {
+                            editingAddress = false
                             model.beginPairing()
                         }
                         .buttonStyle(TouchTargetButtonStyle(.borderedProminent))
@@ -92,10 +98,33 @@ struct ChatConnectionView: View {
                     }
 
                     if let notice = model.notice {
-                        Text(notice)
-                            .font(.footnote)
-                            .foregroundStyle(.secondaryText)
-                            .accessibilityIdentifier("status")
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: model.pairingError ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(model.pairingError ? Color.dangerText : Color.secondaryText)
+                                .padding(.top, 2)
+                                .accessibilityHidden(true)
+
+                            Text(notice)
+                                .font(.footnote)
+                                .foregroundStyle(model.pairingError ? Color.dangerText : Color.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("status")
+                        }
+                        .padding(12)
+                        .background(
+                            model.pairingError ? Color.red.opacity(0.08) : Color(uiColor: .tertiarySystemFill),
+                            in: RoundedRectangle(cornerRadius: 12)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(
+                                    model.pairingError ? Color.red.opacity(0.24) : Color(uiColor: .separator).opacity(0.35),
+                                    lineWidth: 1
+                                )
+                        )
+                        .id(Self.noticeAnchorID)
                     }
                 }
                 .padding(16)
@@ -111,8 +140,22 @@ struct ChatConnectionView: View {
             .padding(16)
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("connectionScroll")
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: model.working) { _, working in
+                if working {
+                    editingAddress = false
+                } else if model.notice != nil {
+                    proxy.scrollTo(Self.noticeAnchorID, anchor: .bottom)
+                }
+            }
+            .onChange(of: model.notice != nil) { _, hasNotice in
+                if hasNotice {
+                    proxy.scrollTo(Self.noticeAnchorID, anchor: .bottom)
+                }
+            }
         }
-        .scrollDismissesKeyboard(.interactively)
     }
 
     private var voiceSettingsCard: some View {

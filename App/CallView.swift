@@ -13,7 +13,7 @@ struct CallView: View {
     @State private var draft = CallTextDraft()
     @FocusState private var draftFocused: Bool
     @State private var showingInjectedMemories = false
-    @State private var showingCallAISelector = false
+    @Binding var showingCallAISelector: Bool
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
     @State private var deviceLab = false
     @State private var deviceHarness = ControlDeviceHarness()
@@ -57,6 +57,19 @@ struct CallView: View {
                             .foregroundStyle(.warningText)
                     }
                     .accessibilityIdentifier("callNotificationReplyNotice")
+                }
+                if let panelNotice = displayedScreenSharePanelNotice {
+                    Label {
+                        Text(verbatim: panelNotice)
+                            .font(.footnote)
+                            .foregroundStyle(.warningText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "rectangle.on.rectangle")
+                            .font(.footnote)
+                            .foregroundStyle(.warningText)
+                    }
+                    .accessibilityIdentifier("callScreenSharePanelNotice")
                 }
                 if let setupNotice = runtime.setupNotice, setupNotice != runtime.inkText {
                     Label {
@@ -162,11 +175,6 @@ struct CallView: View {
         }
         .sheet(isPresented: $showingCallAISelector) {
             CallAISelectorSheet(runtime: runtime)
-        }
-        .onChange(of: runtime.openCallAISelectorNonce, initial: true) { _, nonce in
-            if nonce > 0, runtime.ownerConsent == nil {
-                showingCallAISelector = true
-            }
         }
         .onChange(of: runtime.ownerConsent != nil) { _, hasConsent in
             if hasConsent {
@@ -352,6 +360,18 @@ struct CallView: View {
         }
     }
 
+    private var displayedScreenSharePanelNotice: String? {
+        if let panelNotice = runtime.screenSharePanelNotice {
+            return panelNotice
+        }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-call-panel-notice-demo") {
+            return runtime.screenSharePanelStillOpenMessage
+        }
+        #endif
+        return nil
+    }
+
     private var activeDiagnosticCode: DiagnosticErrorCode? {
         if let errorCode, !hidesAccountError { return errorCode }
         if case .ended(.connectionFailed) = runtime.state, !runtime.connecting {
@@ -478,6 +498,7 @@ struct CallView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "phone.down.fill").accessibilityHidden(true)
                                 Text("callStop")
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -535,6 +556,7 @@ struct CallView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "phone.fill").accessibilityHidden(true)
                                 Text(LocalizedStringKey(runtime.callAISelection.usesScreenControl ? "callScreenControlStart" : "callStart"))
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             .frame(maxWidth: .infinity)
                         }

@@ -137,16 +137,6 @@ final class CatchUpUITests: XCTestCase {
         rightHint.tap()
         let secondCardOption = app.buttons["catchUpChoiceOption-opt-note"]
         XCTAssertTrue(secondCardOption.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["catchUpPendingStatusCaption"].waitForExistence(timeout: 3))
-
-        let undo = app.buttons["catchUpUndoButton"]
-        XCTAssertTrue(undo.waitForExistence(timeout: 3))
-        undo.tap()
-        XCTAssertTrue(app.buttons["catchUpChoiceOption-opt-now"].waitForExistence(timeout: 5))
-
-        XCTAssertTrue(leftHint.waitForExistence(timeout: 5))
-        leftHint.tap()
-        XCTAssertTrue(secondCardOption.waitForExistence(timeout: 5))
         XCTAssertEqual(leftHint.label, "Reject all")
         XCTAssertEqual(deferHint.label, "Later")
         XCTAssertEqual(rightHint.label, "Recommended · Add to shared note")
@@ -161,6 +151,25 @@ final class CatchUpUITests: XCTestCase {
 
         rightHint.tap()
         XCTAssertTrue(app.buttons["catchUpReopenRemainingButton"].waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["catchUpCloseButton"].waitForExistence(timeout: 8))
+        XCTAssertTrue(leftHint.waitForExistence(timeout: 5))
+        XCTAssertTrue(leftHint.isHittable)
+        XCTAssertEqual(leftHint.label, "Tomorrow at 9:00")
+
+        leftHint.tap()
+        XCTAssertTrue(secondCardOption.waitForExistence(timeout: 5))
+        XCTAssertEqual(leftHint.label, "Reject all")
+
+        leftHint.tap()
+        XCTAssertTrue(secondCardOption.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(deferHint.exists)
+        XCTAssertTrue(leftHint.waitForExistence(timeout: 5))
+        XCTAssertTrue(rightHint.waitForExistence(timeout: 5))
+        XCTAssertEqual(leftHint.label, "Later")
+        XCTAssertEqual(rightHint.label, "Got it")
     }
 
     @MainActor
