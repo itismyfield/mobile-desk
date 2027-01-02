@@ -464,3 +464,91 @@ async fn stops_keyboard_wait_when_focus_leaves_the_field() {
     );
     assert!(!delayed_outcome.typing_timings[0].timings.needs_fresh_read);
 }
+
+#[tokio::test]
+async fn timeout_waiting_for_keyboard_re_reads_before_coordinate_tap() {
+    for (actions, expected_taps) in [
+        (
+            serde_json::json!([
+                { "op": "type", "text": "안녕" },
+                { "op": "tap", "x": 900.0, "y": 450.0 }
+            ]),
+            1,
+        ),
+        (
+            serde_json::json!([
+                { "op": "type", "text": "안녕" },
+                { "op": "wait", "ms": 100 },
+                { "op": "tap", "x": 900.0, "y": 450.0 }
+            ]),
+            1,
+        ),
+        (
+            serde_json::json!([
+                { "op": "type", "text": "안녕" },
+                { "op": "tap", "x": 900.0, "y": 450.0 },
+                { "op": "tap", "x": 900.0, "y": 450.0 }
+            ]),
+            2,
+        ),
+    ] {
+        let mut phone = FakePhone::with_fields(["검색", "메모"]);
+        let before = chat_screen("", true, true);
+        let attached_hidden = chat_screen("", true, false);
+        let hidden = chat_screen("안녕", true, false);
+        let returned_late = chat_screen("안녕", true, true);
+        let mut reads = vec![Read::Screen(before), Read::Screen(attached_hidden)];
+        for _ in 0..13 {
+            reads.push(Read::Screen(hidden.clone()));
+        }
+        reads.push(Read::Screen(returned_late));
+        phone.state().reads = reads.into();
+        let spec = BatchSpec {
+            actions: serde_json::from_value(actions).unwrap(),
+            return_screen: false,
+            include_screenshot: false,
+        };
+        let outcome = execute_batch_with_options(&mut phone, &spec).await.unwrap();
+        assert_eq!(outcome.executed, spec.actions.len());
+        let timing = outcome.typing_timings[0].timings;
+        assert_eq!(timing.keyboard_wait, KeyboardWaitOutcome::TimedOut);
+        assert!(timing.needs_fresh_read);
+        assert!(phone.state().reads.is_empty());
+        assert_eq!(phone.state().screen_reads, 16);
+        assert_eq!(phone.state().taps(), expected_taps);
+    }
+}
+
+#[tokio::test]
+async fn unreadable_screen_during_keyboard_wait_re_reads_before_coordinate_tap() {
+    let mut phone = FakePhone::with_fields(["검색", "메모"]);
+    let before = chat_screen("", true, true);
+    let attached_hidden = chat_screen("", true, false);
+    let hidden = chat_screen("안녕", true, false);
+    let returned = chat_screen("안녕", true, true);
+    phone.state().reads = [
+        Read::Screen(before),
+        Read::Screen(attached_hidden),
+        Read::Screen(hidden),
+        Read::Fail("ax temporarily busy"),
+        Read::Screen(returned),
+    ]
+    .into();
+    let spec = BatchSpec {
+        actions: serde_json::from_value(serde_json::json!([
+            { "op": "type", "text": "안녕" },
+            { "op": "tap", "x": 900.0, "y": 450.0 }
+        ]))
+        .unwrap(),
+        return_screen: false,
+        include_screenshot: false,
+    };
+    let outcome = execute_batch_with_options(&mut phone, &spec).await.unwrap();
+    assert_eq!(outcome.executed, 2);
+    let timing = outcome.typing_timings[0].timings;
+    assert_eq!(timing.keyboard_wait, KeyboardWaitOutcome::Unreadable);
+    assert!(timing.needs_fresh_read);
+    assert!(phone.state().reads.is_empty());
+    assert_eq!(phone.state().screen_reads, 5);
+    assert_eq!(phone.state().taps(), 1);
+}
