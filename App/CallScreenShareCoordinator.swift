@@ -250,6 +250,9 @@ extension CallRuntime {
                 await live.close()
                 await connectedTunnel.disarm(grantID: grantID)
                 if prewarmedGrantID == grantID { prewarmedGrantID = nil }
+                if let problem = ControlImageProblem(detail: live.prepareDetail) {
+                    throw problem == .missing ? CellularControlError.imageMissing : .imageMountFailed
+                }
                 switch reason {
                 case .trustRejected, .identityUnverified, .identityMismatch:
                     throw CellularControlError.notEnrolled

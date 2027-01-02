@@ -137,6 +137,8 @@ final class CallRuntime: SkydiveCommandHost {
     #endif
     var pendingSetupDestination: CallSetupDestination?
     var setupNotice: String?
+    @ObservationIgnored private var controlImageNotice: String?
+    @ObservationIgnored private var explainedImages = Set<ControlImageProblem>()
     #if os(iOS) && canImport(WebRTC)
     let peerSlot = ActivePeerSlot()
     var placeholderVideoPump: Task<Void, Never>?
@@ -1201,6 +1203,7 @@ final class CallRuntime: SkydiveCommandHost {
             }
             commands?.close()
             commands = nil
+            explainedImages.removeAll()
             liveDriver = nil
             sessionStartedConnectionID = nil
             consecutiveRemoteErrors = 0
@@ -1479,6 +1482,7 @@ final class CallRuntime: SkydiveCommandHost {
             return .rejected(error is CancellationError ? .cancelled : .routeLost)
         }
         let result = await perform(step, driver: driver)
+        if connectionID == activeConnectionID { noteControlImage(result) }
         let routeBroken: Bool
         switch result {
         case .blocked(.routeLost, _), .rejected(.routeLost):
@@ -1501,6 +1505,34 @@ final class CallRuntime: SkydiveCommandHost {
         #endif
         publish()
         return result
+    }
+
+    private func noteControlImage(_ result: ControlExecutionResult) {
+        let delivery: ControlStepDelivery?
+        switch result {
+        case .completed(let report), .blocked(_, let report): delivery = report.lastDelivery
+        }
+        guard let delivery else { return }
+        if let problem = ControlImageProblem(detail: delivery.detail) {
+            controlImageNotice = problem.notice(defaults: defaults ?? .standard)
+            setupNotice = controlImageNotice
+        } else if delivery.outcome != .notSent, let controlImageNotice {
+            if setupNotice == controlImageNotice { setupNotice = nil }
+            self.controlImageNotice = nil
+        }
+    }
+
+    private func explainControlImage(
+        in results: [SkydiveCommandResult], through transport: SkydiveTransport, connectionID: Int
+    ) async {
+        for result in results {
+            guard let problem = ControlImageProblem(detail: result.unsentDetail), !explainedImages.contains(problem),
+                  self.connectionID == connectionID, canControl else { continue }
+            let text = "[Mobile Desk] For this screen control step, nothing was sent because \(problem.modelReason)."
+            if await transport.sendText(text, connectionID: connectionID), self.connectionID == connectionID {
+                explainedImages.insert(problem)
+            }
+        }
     }
 
     func recordRejection(_ reason: SkydiveRejectionReason) {
@@ -1671,6 +1703,9 @@ final class CallRuntime: SkydiveCommandHost {
                     let sent = await transport.sendResults(results, heldModifiers: adapter.activeHeldModifiers, connectionID: connectionID)
                     if !sent, let responseToken {
                         runtime.idleMonitor.turnCompleted(connectionID: connectionID, token: responseToken)
+                    }
+                    if sent, !shouldHangup {
+                        await runtime.explainControlImage(in: results, through: transport, connectionID: connectionID)
                     }
                     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
                     if sent { runtime.testHarness.recordResultsSent(results.count) }

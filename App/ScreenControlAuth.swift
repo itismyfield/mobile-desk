@@ -9,6 +9,7 @@ enum ScreenControlError: Error, Equatable {
     case expiredGrant
     case http(Int)
     case actionFailed, dictationFailed
+    case notSent(String)
     case textUnconfirmed(sent: Bool)
 
     static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {

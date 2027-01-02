@@ -182,19 +182,21 @@ final class SkydiveCommandAdapter {
                 ? (body?["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 : nil
             let ask = command.type == "computer.confirm" || rawText?.hasPrefix(Self.askPrefix) == true
-            let result: SkydiveCommandResult
+            var result: SkydiveCommandResult
             if let prior = ledger[command.id] {
                 result = prior
             } else {
                 var success = false
+                var unsentDetail: String?
                 let stop = command.type == "computer.stop" || command.type == "computer.hangup"
                 if !closed, hangupID == nil, !Task.isCancelled, !batchFailed || stop, let body {
                     let pending = makeResult(command.id, succeeded: false)
                     ledger[command.id] = pending
                     onLedgerUpdate?(command.id, pending)
-                    success = await perform(command, body: body, ask: ask, revision: revision)
+                    success = await perform(command, body: body, ask: ask, revision: revision, unsentDetail: &unsentDetail)
                 }
                 result = makeResult(command.id, succeeded: success)
+                result.unsentDetail = unsentDetail
                 ledger[command.id] = result
                 onLedgerUpdate?(command.id, result)
             }
@@ -241,7 +243,9 @@ final class SkydiveCommandAdapter {
         return flattened
     }
 
-    private func perform(_ command: SkydiveCommand, body: Object, ask: Bool, revision: Int) async -> Bool {
+    private func perform(
+        _ command: SkydiveCommand, body: Object, ask: Bool, revision: Int, unsentDetail: inout String?
+    ) async -> Bool {
         guard let host else { return false }
         func fail(_ reason: SkydiveRejectionReason) -> Bool {
             host.recordRejection(reason)
@@ -444,6 +448,9 @@ final class SkydiveCommandAdapter {
         let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         if let message = feedback.message, !message.isEmpty {
             await showFeedback(message, host: host)
+        }
+        if case .blocked(_, let report) = result, report.lastDelivery?.outcome == .notSent {
+            unsentDetail = report.lastDelivery?.detail
         }
         guard Self.delivered(result) else { return fail(.deliveryFailed) }
         return true
