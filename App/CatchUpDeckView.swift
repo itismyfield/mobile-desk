@@ -446,7 +446,7 @@ struct CatchUpDeckOverlay: View {
                         if !dynamicTypeSize.isAccessibilitySize {
                             progressDots
                         }
-                        Text(verbatim: "\(store.engine.progressCurrentPosition)/\(max(1, store.engine.passTotal))")
+                        Text(verbatim: "\(store.engine.progressCurrentPosition)/\(max(1, store.engine.progressTotal))")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondaryText)
                             .monospacedDigit()
@@ -472,25 +472,23 @@ struct CatchUpDeckOverlay: View {
     }
 
     private var progressDots: some View {
-        let visibleCards = Array(store.engine.cards.prefix(12))
-        let currentID = store.engine.currentCard?.id
+        let visibleDots = store.engine.visibleProgressDots()
         return HStack(spacing: 4) {
-            ForEach(visibleCards) { card in
-                let isCurrent = card.id == currentID
+            ForEach(visibleDots) { dot in
                 Capsule(style: .continuous)
-                    .fill(dotColor(for: card, isCurrent: isCurrent))
-                    .frame(width: isCurrent ? 16 : 6, height: 6)
+                    .fill(dotColor(for: dot))
+                    .frame(width: dot.isCurrent ? 16 : 6, height: 6)
             }
         }
-        .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: currentID)
+        .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: visibleDots)
         .accessibilityHidden(true)
     }
 
-    private func dotColor(for card: CatchUpCard, isCurrent: Bool) -> Color {
-        if isCurrent {
+    private func dotColor(for dot: CatchUpProgressDot) -> Color {
+        if dot.isCurrent {
             return .primary
         }
-        switch card.triage {
+        switch dot.triage {
         case .acknowledged, .answered:
             return .green
         case .awaitingAgentReply, .agentReplyArrived:
@@ -584,53 +582,34 @@ struct CatchUpDeckOverlay: View {
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 2) {
                 if let leftAction {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.left")
-                            .font(.system(size: 14, weight: .semibold))
-                            .accessibilityHidden(true)
-                        Text(verbatim: leftAction.hintLabel)
-                            .font(.caption2.weight(.semibold))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .foregroundStyle(.warningText)
-                    .opacity(hintOpacity(direction: .left, active: activeDirection))
+                    swipeHintButton(
+                        card: card,
+                        action: leftAction,
+                        activeDirection: activeDirection,
+                        isAccessibilitySize: true,
+                        referenceWidth: referenceWidth,
+                        screenHeight: screenHeight
+                    )
                 }
                 if let upAction {
-                    Button {
-                        triggerDeferAction(
-                            card: card,
-                            action: upAction,
-                            referenceWidth: referenceWidth,
-                            screenHeight: screenHeight
-                        )
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 14, weight: .semibold))
-                                .accessibilityHidden(true)
-                            Text(verbatim: upAction.hintLabel)
-                                .font(.caption2.weight(.semibold))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .foregroundStyle(.accentText)
-                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .opacity(hintOpacity(direction: .up, active: activeDirection))
-                    .accessibilityIdentifier("catchUpDeferButton")
+                    swipeHintButton(
+                        card: card,
+                        action: upAction,
+                        activeDirection: activeDirection,
+                        isAccessibilitySize: true,
+                        referenceWidth: referenceWidth,
+                        screenHeight: screenHeight
+                    )
                 }
                 if let rightAction {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .accessibilityHidden(true)
-                        Text(verbatim: rightAction.hintLabel)
-                            .font(.caption2.weight(.semibold))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .foregroundStyle(.successText)
-                    .opacity(hintOpacity(direction: .right, active: activeDirection))
+                    swipeHintButton(
+                        card: card,
+                        action: rightAction,
+                        activeDirection: activeDirection,
+                        isAccessibilitySize: true,
+                        referenceWidth: referenceWidth,
+                        screenHeight: screenHeight
+                    )
                 }
             }
             .padding(.horizontal, 18)
@@ -641,60 +620,39 @@ struct CatchUpDeckOverlay: View {
             HStack(spacing: 8) {
                 Group {
                     if let leftAction {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.left")
-                                .font(.caption.weight(.semibold))
-                                .accessibilityHidden(true)
-                            Text(verbatim: leftAction.hintLabel)
-                                .font(.caption.weight(.semibold))
-                        }
-                        .foregroundStyle(.warningText)
-                        .opacity(hintOpacity(direction: .left, active: activeDirection))
-                        .scaleEffect(activeDirection == .left && !reduceMotion ? 1.06 : 1.0)
+                        swipeHintButton(
+                            card: card,
+                            action: leftAction,
+                            activeDirection: activeDirection,
+                            isAccessibilitySize: false,
+                            referenceWidth: referenceWidth,
+                            screenHeight: screenHeight
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 if let upAction {
-                    Button {
-                        triggerDeferAction(
-                            card: card,
-                            action: upAction,
-                            referenceWidth: referenceWidth,
-                            screenHeight: screenHeight
-                        )
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.up")
-                                .font(.caption.weight(.semibold))
-                                .accessibilityHidden(true)
-                            Text(verbatim: upAction.hintLabel)
-                                .font(.caption.weight(.semibold))
-                        }
-                        .foregroundStyle(.accentText)
-                        .padding(.horizontal, 12)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .opacity(hintOpacity(direction: .up, active: activeDirection))
-                    .scaleEffect(activeDirection == .up && !reduceMotion ? 1.06 : 1.0)
-                    .accessibilityIdentifier("catchUpDeferButton")
+                    swipeHintButton(
+                        card: card,
+                        action: upAction,
+                        activeDirection: activeDirection,
+                        isAccessibilitySize: false,
+                        referenceWidth: referenceWidth,
+                        screenHeight: screenHeight
+                    )
                 }
 
                 Group {
                     if let rightAction {
-                        HStack(spacing: 4) {
-                            Text(verbatim: rightAction.hintLabel)
-                                .font(.caption.weight(.semibold))
-                                .multilineTextAlignment(.trailing)
-                            Image(systemName: "arrow.right")
-                                .font(.caption.weight(.semibold))
-                                .accessibilityHidden(true)
-                        }
-                        .foregroundStyle(.successText)
-                        .opacity(hintOpacity(direction: .right, active: activeDirection))
-                        .scaleEffect(activeDirection == .right && !reduceMotion ? 1.06 : 1.0)
+                        swipeHintButton(
+                            card: card,
+                            action: rightAction,
+                            activeDirection: activeDirection,
+                            isAccessibilitySize: false,
+                            referenceWidth: referenceWidth,
+                            screenHeight: screenHeight
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -705,6 +663,89 @@ struct CatchUpDeckOverlay: View {
             .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: activeDirection)
             .animation(AppMotion.resolve(AppMotion.morph, reduceMotion: reduceMotion), value: hintPulseActive)
         }
+    }
+
+    private func swipeHintButton(
+        card: CatchUpCard,
+        action: CatchUpSwipeAction,
+        activeDirection: CatchUpSwipeDirection?,
+        isAccessibilitySize: Bool,
+        referenceWidth: Double,
+        screenHeight: Double
+    ) -> some View {
+        let iconName: String
+        let tint: Color
+        let identifier: String
+        let alignment: Alignment
+        let textAlignment: TextAlignment
+        switch action.direction {
+        case .left:
+            iconName = "arrow.left"
+            tint = .warningText
+            identifier = "catchUpSwipeLeftButton"
+            alignment = .leading
+            textAlignment = .leading
+        case .up:
+            iconName = "arrow.up"
+            tint = .accentText
+            identifier = "catchUpDeferButton"
+            alignment = isAccessibilitySize ? .leading : .center
+            textAlignment = isAccessibilitySize ? .leading : .center
+        case .right:
+            iconName = "arrow.right"
+            tint = .successText
+            identifier = "catchUpSwipeRightButton"
+            alignment = isAccessibilitySize ? .leading : .trailing
+            textAlignment = isAccessibilitySize ? .leading : .trailing
+        }
+
+        return Button {
+            if action.direction == .up {
+                triggerDeferAction(
+                    card: card,
+                    action: action,
+                    referenceWidth: referenceWidth,
+                    screenHeight: screenHeight
+                )
+            } else {
+                triggerDirectCommit(
+                    card: card,
+                    action: action,
+                    referenceWidth: referenceWidth,
+                    screenHeight: screenHeight
+                )
+            }
+        } label: {
+            HStack(spacing: isAccessibilitySize ? 6 : 4) {
+                if action.direction == .right && !isAccessibilitySize {
+                    Text(verbatim: action.hintLabel)
+                        .font(.caption.weight(.semibold))
+                        .multilineTextAlignment(textAlignment)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: iconName)
+                        .font(.caption.weight(.semibold))
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: iconName)
+                        .font(isAccessibilitySize ? .system(size: 14, weight: .semibold) : .caption.weight(.semibold))
+                        .accessibilityHidden(true)
+                    Text(verbatim: action.hintLabel)
+                        .font((isAccessibilitySize ? Font.caption2 : Font.caption).weight(.semibold))
+                        .multilineTextAlignment(textAlignment)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, (!isAccessibilitySize && action.direction == .up) ? 12 : 0)
+            .frame(minWidth: 44, minHeight: 44, alignment: alignment)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(hintOpacity(direction: action.direction, active: activeDirection))
+        .scaleEffect(!isAccessibilitySize && activeDirection == action.direction && !reduceMotion ? 1.06 : 1.0)
+        .accessibilityLabel(Text(verbatim: action.badgeTitle))
+        .accessibilityHint(Text(verbatim: action.accessibilityHintText))
+        .accessibilityIdentifier(identifier)
     }
 
     private func hintOpacity(direction: CatchUpSwipeDirection, active: CatchUpSwipeDirection?) -> Double {
