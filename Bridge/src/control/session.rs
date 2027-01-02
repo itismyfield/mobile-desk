@@ -18,7 +18,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 pub const IDLE_CLOSE: Duration = Duration::from_secs(30);
 const RELEASE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
-const ALIVE_TIMEOUT: Duration = Duration::from_secs(5);
+const ALIVE_TIMEOUT: Duration = Duration::from_secs(2);
 const SAVED_RESULTS: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -390,7 +390,10 @@ impl<L: DeviceLine> Keeper<L> {
         let lost = match self.device.as_mut() {
             Some(device) => match timeout(ALIVE_TIMEOUT, device.refresh_display()).await {
                 Ok(alive) => alive.err(),
-                Err(_) => Some(BatchError::Driver("the phone did not answer".into())),
+                Err(_) => {
+                    self.device = None;
+                    None
+                }
             },
             None => None,
         };

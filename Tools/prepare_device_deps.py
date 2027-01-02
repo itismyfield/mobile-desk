@@ -72,7 +72,7 @@ def validate_spec(path=SPEC):
         "_remotepairing-pairable-host._tcp", "_remotepairing._tcp",
         "TunnelProtocol.swift", "DecisionNotification.swift", "ControlLiveActivity.swift",
         "AppStrings.swift", "CellularControlStart.swift", "CallAppIntents.swift",
-        "RouteLab.a", "RouteLab.h", WEBRTC, "Linkage.yml",
+        "RouteLab.a", "RouteLab.h", WEBRTC, "Linkage.yml", "GoalAlert.yml",
         CONTROL_LIB, CONTROL_HEADER,
     }
     names = re.findall(r"[\w-]+(?:\.[\w-]+)+", text)

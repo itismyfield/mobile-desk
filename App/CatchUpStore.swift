@@ -145,6 +145,9 @@ final class CatchUpStore {
                 CatchUpSampleData.doneCard()
             ])
             self.isDeckPresented = true
+        case .manyCards:
+            self.engine = CatchUpDeckEngine(cards: CatchUpSampleData.twelveCardDeck())
+            self.isDeckPresented = true
         case .swiping:
             self.engine = CatchUpDeckEngine(cards: [
                 CatchUpSampleData.twoOptionReplyCard(),
