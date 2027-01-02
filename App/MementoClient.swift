@@ -93,6 +93,9 @@ struct MementoSettings: Sendable, Equatable {
     }
 
     static func load(defaults: UserDefaults = .standard, tokens: any MementoTokenStore = MementoKeychain()) throws -> Self {
+        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
+        if MementoSample.isOn { return MementoSample.settings }
+        #endif
         var settings = Self()
         settings.endpoint = defaults.string(forKey: "mementoEndpoint") ?? ""
         var workspace = normalizedWorkspace(defaults.string(forKey: "mementoWorkspace"))
@@ -122,6 +125,9 @@ struct MementoSettings: Sendable, Equatable {
     }
 
     func save(defaults: UserDefaults = .standard, tokens: any MementoTokenStore = MementoKeychain()) throws {
+        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
+        if MementoSample.isOn { return }
+        #endif
         let normalizedWorkspace = Self.normalizedWorkspace(workspace)
         let normalizedAgentId = Self.normalizedAgentId(agentId)
         if !endpoint.isEmpty {
@@ -232,6 +238,9 @@ struct MementoClient: Sendable {
     }()
 
     static func sendRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
+        if MementoSample.isOn { return try await MementoSample.shared.answer(request) }
+        #endif
         #if os(iOS)
         let (bytes, response) = try await Self.session.bytes(for: request)
         defer { bytes.task.cancel() }
@@ -529,3 +538,72 @@ struct MementoClient: Sendable {
         return result
     }
 }
+
+#if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
+actor MementoSample {
+    static let isOn: Bool = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-memory-demo") else { return false }
+        return arguments.dropFirst(index + 1).first == "sample"
+    }()
+    static let settings = MementoSettings(endpoint: "https://memory.example/mcp")
+    static let shared = MementoSample()
+
+    private struct Note {
+        let id: String
+        let type: String
+        let topic: String
+        let content: String
+        let workspace: String
+
+        var fields: [String: Any] {
+            ["id": id, "type": type, "topic": topic, "content": content, "workspace": workspace]
+        }
+    }
+
+    private var notes = [Note(id: "sample", type: "fact", topic: "Bike rack", content: "My bike rack number is 731",
+                              workspace: MementoSettings.defaultWorkspace)]
+
+    func answer(_ request: URLRequest) throws -> (Data, URLResponse) {
+        guard let url = request.url, let body = request.httpBody,
+              let message = try JSONSerialization.jsonObject(with: body) as? [String: Any] else { throw MementoError.invalidResponse }
+        func reply(_ status: Int, _ result: [String: Any]? = nil) throws -> (Data, URLResponse) {
+            let data = try result.map {
+                try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": message["id"] ?? "", "result": $0])
+            }
+            guard let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+                                                 headerFields: ["Content-Type": "application/json"]) else { throw MementoError.invalidResponse }
+            return (data ?? Data(), response)
+        }
+        let params = message["params"] as? [String: Any] ?? [:]
+        switch message["method"] as? String {
+        case "initialize":
+            return try reply(200, ["protocolVersion": params["protocolVersion"] ?? "", "capabilities": ["tools": [String: Any]()]])
+        case "tools/call":
+            return try reply(200, ["structuredContent": use(params["name"] as? String, params["arguments"] as? [String: Any] ?? [:])])
+        default:
+            return try reply(202)
+        }
+    }
+
+    private func use(_ tool: String?, _ arguments: [String: Any]) -> [String: Any] {
+        func text(_ key: String) -> String { arguments[key] as? String ?? "" }
+        switch tool {
+        case "recall":
+            let words = text("text").split(separator: " ")
+            let found = notes.filter { note in
+                words.isEmpty || words.contains { (note.topic + " " + note.content).localizedCaseInsensitiveContains($0) }
+            }
+            return ["success": true, "fragments": found.map(\.fields), "hasMore": false]
+        case "remember":
+            notes.append(Note(id: UUID().uuidString, type: text("type"), topic: text("topic"), content: text("content"),
+                              workspace: text("workspace")))
+        case "forget":
+            notes.removeAll { $0.id == text("id") }
+        default:
+            return ["success": false]
+        }
+        return ["success": true]
+    }
+}
+#endif

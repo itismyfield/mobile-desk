@@ -27,7 +27,7 @@ Each JSON file here is one check that a runner plays on a test iPad before a cha
 | `numbers` | Random whole numbers, picked again each time the steps are played. Each name is one lowercase letter with its lowest and highest value: `{"a": [12, 31]}`. |
 | `repeat` | How many times to play all the steps, from 1 to 5. The default is 1. |
 
-Write `{a}` in `tap`, `see`, `gone` or `say` to use a number, and `{a*b}` to use a product. A product has no thousands separator, but Calculator shows one, so pick numbers with a product below 1000 or use text that does not depend on it.
+Write `{a}` in `tap`, `see`, `gone`, `type` or `say` to use a number, and `{a*b}` to use a product. A product has no thousands separator, but Calculator shows one, so pick numbers with a product below 1000 or use text that does not depend on it.
 
 ## Steps
 
@@ -35,8 +35,10 @@ A step is an object with exactly one of these:
 
 | Step | Value | What it does |
 | --- | --- | --- |
+| `sample` | `"memory"` | Only as the first step. Starts the app with made-up memories, skills and personal instructions that last until the app closes. The saved ones are not read or changed. Calls are real. When the check ends, the runner starts the app normally. |
+| `type` | text | Types the text into the empty field named by `into`. Only in a sample. |
 | `open` | `"app"`, `"calculator"` or `"safari"` | Opens Mobile Desk or that app. No other app is allowed. |
-| `tap` | pattern | Scrolls until a label matches, then taps it. The runner refuses labels that sign out, delete, pay, approve, reject, enroll or reset. |
+| `tap` | pattern | Scrolls until a label matches, then taps it. The runner refuses labels that sign out, delete, pay, approve, reject, enroll or reset. The only exception is `^견본 기억 삭제$` in the memory sample. |
 | `see` | pattern | Waits until the text is on the screen. It does not scroll. |
 | `gone` | pattern | Waits until the text is no longer on the screen. |
 | `share` | `true` | Opens the call tab, starts a screen-sharing call and returns to Mobile Desk. Fails if a call is already on. |
@@ -51,10 +53,13 @@ These fields can be added to a step:
 
 | Field | Used by | Meaning |
 | --- | --- | --- |
+| `into` | `type` | The exact label of the field. |
 | `within` | `see`, `gone` | Seconds to wait. The default is 15. |
 | `max` | `stop` | The check fails if the timer shows more seconds than this. Without it, the time is only recorded. |
 
 A pattern is a Python regular expression that can match part of a label. Use `^` and `$` to match a whole label or line. In JSON, write a backslash twice.
+
+In the memory sample, use only `tap`, `type`, `see`, `gone`, `share`, `say`, `hang_up`, `start` and `stop`.
 
 After the last step, or when a step fails, the runner ends the call and goes to the Home Screen.
 

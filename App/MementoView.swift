@@ -8,6 +8,8 @@ struct MementoView: View {
         case failed(LocalizedStringKey)
     }
 
+    let memoriesChanged: () -> Void
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @State private var settings = MementoSettings()
@@ -26,42 +28,52 @@ struct MementoView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                callStartSection
+            ScrollViewReader { proxy in
+                Form {
+                    callStartSection
 
-                Section {
-                    Picker("mementoTitle", selection: $composing) {
-                        Text("mementoSearch").tag(false)
-                        Text("mementoNew").tag(true)
+                    Section {
+                        Picker("mementoTitle", selection: $composing) {
+                            Text("mementoSearch").tag(false)
+                            Text("mementoNew").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: composing) {
+                            status = nil
+                            success = nil
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    .onChange(of: composing) {
-                        status = nil
-                        success = nil
+
+                    if !composing {
+                        querySection
+                    } else {
+                        compose
                     }
-                }
 
-                if !composing {
-                    querySection
-                } else {
-                    compose
-                }
+                    if work != nil { ProgressView("mementoWorking") }
+                    if let success {
+                        Label(success, systemImage: "checkmark")
+                            .id("mementoSucceeded")
+                    }
+                    if let status {
+                        Text(status)
+                            .foregroundStyle(.dangerText)
+                            .accessibilityIdentifier("mementoStatus")
+                            .id("mementoFailed")
+                    }
 
-                if work != nil { ProgressView("mementoWorking") }
-                if let success {
-                    Label(success, systemImage: "checkmark")
+                    connectionSection
                 }
-                if let status {
-                    Text(status)
-                        .foregroundStyle(.dangerText)
-                        .accessibilityIdentifier("mementoStatus")
+                .modifier(ProfilePrivacy())
+                .disabled(work != nil)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: status) {
+                    if status != nil { proxy.scrollTo("mementoFailed", anchor: .top) }
                 }
-
-                connectionSection
+                .onChange(of: success) {
+                    if success == "mementoSaved" { proxy.scrollTo("mementoSucceeded", anchor: .top) }
+                }
             }
-            .modifier(ProfilePrivacy())
-            .disabled(work != nil)
-            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("mementoTitle")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -78,7 +90,7 @@ struct MementoView: View {
             ),
             presenting: pendingDelete
         ) { note in
-            Button(profileText("영구 삭제", "Delete permanently", locale: locale), role: .destructive) {
+            Button(deleteTitle("영구 삭제", "Delete permanently"), role: .destructive) {
                 delete(note)
             }
             Button("cancel", role: .cancel) {
@@ -235,7 +247,7 @@ struct MementoView: View {
                         pendingDelete = item
                     } label: {
                         Label {
-                            Text(verbatim: profileText("삭제", "Delete", locale: locale))
+                            Text(verbatim: deleteTitle("삭제", "Delete"))
                         } icon: {
                             Image(systemName: "trash").foregroundStyle(.dangerText)
                         }
@@ -255,6 +267,13 @@ struct MementoView: View {
                 .foregroundStyle(.secondaryText)
             }
         }
+    }
+
+    private func deleteTitle(_ korean: String, _ english: String) -> String {
+        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
+        if MementoSample.isOn { return profileText("견본 기억 삭제", "Delete sample memory", locale: locale) }
+        #endif
+        return profileText(korean, english, locale: locale)
     }
 
     private var connectionSection: some View {
@@ -292,6 +311,7 @@ struct MementoView: View {
                     settings.workspace = MementoSettings.normalizedWorkspace(settings.workspace)
                     settings.agentId = MementoSettings.normalizedAgentId(settings.agentId)
                     try settings.save()
+                    memoriesChanged()
                     status = nil
                     success = "\(profileText("연결 설정을 저장했습니다.", "Connection settings saved.", locale: locale))"
                     AppHaptics.shared.replySent()
@@ -344,6 +364,7 @@ struct MementoView: View {
                 .accessibilityIdentifier("mementoTopic")
             TextField("mementoContent", text: $draft.content, axis: .vertical)
                 .lineLimit(4...10)
+                .accessibilityLabel("mementoContent")
                 .accessibilityIdentifier("mementoContent")
             let count = draft.content.utf16.count
             let tooLong = count > draft.type.limit
@@ -428,7 +449,10 @@ struct MementoView: View {
         success = nil
         let snapshot = settings
         work = Task {
-            defer { work = nil }
+            defer {
+                work = nil
+                memoriesChanged()
+            }
             do {
                 let client = try snapshot.client()
                 do { try snapshot.save() }
@@ -453,7 +477,10 @@ struct MementoView: View {
         success = nil
         let snapshot = settings
         work = Task {
-            defer { work = nil }
+            defer {
+                work = nil
+                memoriesChanged()
+            }
             do {
                 let client = try snapshot.client()
                 try await client.forget(note)

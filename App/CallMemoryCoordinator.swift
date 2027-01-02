@@ -10,8 +10,10 @@ final class CallMemoryPrefetch: @unchecked Sendable {
     private var result: Outcome?
     private var waiters = [CheckedContinuation<Outcome?, Never>]()
     private var task: Task<Void, Never>?
+    let revision: Int
 
-    init(_ load: @escaping @Sendable () async -> [CallInstructionAssembler.MemoryNote]?) {
+    init(revision: Int, _ load: @escaping @Sendable () async -> [CallInstructionAssembler.MemoryNote]?) {
+        self.revision = revision
         self.task = nil
         self.task = Task { [weak self] in
             let loaded = await load()
@@ -378,7 +380,7 @@ extension CallRuntime {
                 }
                 return
             }
-            self.cachedMemories = memories
+            self.cacheMemories(memories, from: prefetch)
             let approved = memories.filter(\.approved)
             guard self.coordinator.connectionID == expected else { return }
             if approved.isEmpty {

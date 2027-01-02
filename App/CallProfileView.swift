@@ -2,6 +2,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct CallProfileView: View {
+    let memoriesChanged: () -> Void
+
     @Environment(\.locale) private var locale
     @State private var profile = CallProfile()
     @State private var loadFailed = false
@@ -37,7 +39,7 @@ struct CallProfileView: View {
         .sheet(item: $editor) { edit in
             ProfileEditor(profile: $profile, edit: edit)
         }
-        .sheet(isPresented: $showingMemento) { MementoView() }
+        .sheet(isPresented: $showingMemento) { MementoView(memoriesChanged: memoriesChanged) }
         .fileImporter(isPresented: $importing, allowedContentTypes: SkillFileDocument.readableContentTypes) { result in
             Task { @MainActor in
                 reading = true
