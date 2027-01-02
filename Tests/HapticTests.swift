@@ -38,6 +38,7 @@ final class HapticTests: XCTestCase {
         let app = launch(["-selectedBackend", "pc_agent", "-selectedPCAgentID", "alpha"])
         tap(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Call")).firstMatch)
         XCTAssertTrue(app.buttons["callStartButton"].waitForExistence(timeout: 10))
+        NotificationPrompt.dismissAfterOpeningCall()
         expect([], "opening the call screen checks the Mac without feedback")
         tap(app.buttons["callStartButton"])
         expect(["replyFailed"], "a call that cannot start")

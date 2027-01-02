@@ -9,6 +9,7 @@ struct ChatMessageList: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var openMessages: Set<String> = []
+    @State private var position = ScrollPosition(idType: String.self)
 
     let model: ChatModel
     let voice: Voice
@@ -23,6 +24,7 @@ struct ChatMessageList: View {
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             ScrollViewReader { proxy in
+                let conversationKey = model.currentConversationKey
                 ScrollView {
                     if dynamicTypeSize.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: 14) {
@@ -35,6 +37,7 @@ struct ChatMessageList: View {
                         .onGeometryChange(for: CGFloat.self) { geo in
                             geo.frame(in: .named(Self.scrollSpaceName)).maxY
                         } action: { maxY in
+                            guard conversationKey == model.currentConversationKey else { return }
                             if model.scroll.updateContentMaxY(maxY) {
                                 handleReachedBottom()
                             }
@@ -50,6 +53,7 @@ struct ChatMessageList: View {
                         .onGeometryChange(for: CGFloat.self) { geo in
                             geo.frame(in: .named(Self.scrollSpaceName)).maxY
                         } action: { maxY in
+                            guard conversationKey == model.currentConversationKey else { return }
                             if model.scroll.updateContentMaxY(maxY) {
                                 handleReachedBottom()
                             }
@@ -69,6 +73,7 @@ struct ChatMessageList: View {
                         handleReachedBottom()
                     }
                 }
+                .scrollPosition($position)
                 .defaultScrollAnchor(.bottom)
                 .defaultScrollAnchor(openMessages.isEmpty ? .bottom : .top, for: .sizeChanges)
                 .onChange(of: model.currentConversationKey) { openMessages = [] }
@@ -84,7 +89,7 @@ struct ChatMessageList: View {
                 .onChange(of: model.scroll.requestToken) { _, _ in
                     performPendingScroll(using: proxy)
                 }
-                .id(model.currentConversationKey)
+                .id(conversationKey)
                 .onDisappear {
                     model.scroll.stopSettling()
                 }
@@ -214,14 +219,16 @@ struct ChatMessageList: View {
         model.scroll.stopSettling()
 
         if target == ChatScroll.bottomID {
-            guard let resolvedID = lastRowID else {
+            guard lastRowID != nil else {
                 model.scroll.finishPinning()
                 return
             }
             if animated {
                 withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-                    proxy.scrollTo(resolvedID, anchor: .bottom)
+                    position.scrollTo(edge: .bottom)
                 }
+            } else {
+                position.scrollTo(edge: .bottom)
             }
             model.scroll.settle {
                 defer {
@@ -241,7 +248,7 @@ struct ChatMessageList: View {
                         ? !model.scroll.isSettledAtBottom
                         : !model.scroll.isNearBottom
                     if needsScroll || model.scroll.visibleMessageMidY[latestID] == nil {
-                        proxy.scrollTo(latestID, anchor: .bottom)
+                        position.scrollTo(edge: .bottom)
                     } else if !model.scroll.pinningToBottom {
                         return
                     }
