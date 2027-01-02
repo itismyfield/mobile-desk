@@ -471,6 +471,8 @@ final class ControlLiveActivityManager {
     }
 }
 
+#endif
+
 struct ActivityPushTokenSnapshot: Equatable, Sendable, CustomStringConvertible {
     let environment: String
     let bundleID: String
@@ -483,15 +485,64 @@ struct ActivityPushTokenSnapshot: Equatable, Sendable, CustomStringConvertible {
 
 @MainActor
 final class ActivityPushTokenObserver {
-    static let shared = ActivityPushTokenObserver()
-    private static let seenActivityKey = "goalActivitySeenID"
-    private var startTask: Task<Void, Never>?
-    private var activitiesTask: Task<Void, Never>?
-    private var tokenTasks = [String: Task<Void, Never>]()
+    private var tokenTask: Task<Void, Never>?
+    private var stateTask: Task<Void, Never>?
+    private let environment: String
+    private let bundleID: String
     private var pushToStartToken = ""
     private var activityPushToken = ""
     private var activityID = ""
-    private var onUpdate: (@Sendable (ActivityPushTokenSnapshot) async -> Void)?
+    private var lastEmitted: ActivityPushTokenSnapshot?
+    private var delivery: Task<Void, Never>?
+    private var onUpdate: (@MainActor (ActivityPushTokenSnapshot) async -> Void)?
+
+    init(environment: String, bundleID: String, onUpdate: (@MainActor (ActivityPushTokenSnapshot) async -> Void)? = nil) {
+        self.environment = environment
+        self.bundleID = bundleID
+        self.onUpdate = onUpdate
+    }
+
+    func pushCurrentIfAvailable(force: Bool = false) {
+        guard let onUpdate, !bundleID.isEmpty,
+              !pushToStartToken.isEmpty || !activityPushToken.isEmpty || lastEmitted != nil else { return }
+        let snapshot = ActivityPushTokenSnapshot(
+            environment: environment,
+            bundleID: bundleID,
+            pushToStartToken: pushToStartToken,
+            activityPushToken: activityPushToken,
+            activityID: activityID
+        )
+        guard force || snapshot != lastEmitted else { return }
+        lastEmitted = snapshot
+        delivery = Task { [delivery] in
+            await delivery?.value
+            await onUpdate(snapshot)
+        }
+    }
+
+    func observeGoal(id: String, token: String) {
+        activityID = id
+        activityPushToken = token
+        pushCurrentIfAvailable()
+    }
+
+    func updateToken(_ token: String, for id: String) {
+        guard id == activityID else { return }
+        observeGoal(id: id, token: token)
+    }
+
+    func endGoal(id: String) {
+        guard id == activityID else { return }
+        tokenTask?.cancel()
+        stateTask?.cancel()
+        observeGoal(id: "", token: "")
+    }
+
+    #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
+    static let shared = ActivityPushTokenObserver(
+        environment: detectedAPNsEnvironment(), bundleID: Bundle.main.bundleIdentifier ?? ""
+    )
+    private static let seenActivityKey = "goalActivitySeenID"
 
     private static func hex(_ data: Data) -> String {
         data.map { String(format: "%02x", $0) }.joined()
@@ -518,61 +569,37 @@ final class ActivityPushTokenObserver {
         #endif
     }
 
-    var currentSnapshot: ActivityPushTokenSnapshot {
-        ActivityPushTokenSnapshot(
-            environment: Self.detectedAPNsEnvironment(),
-            bundleID: Bundle.main.bundleIdentifier ?? "",
-            pushToStartToken: pushToStartToken,
-            activityPushToken: activityPushToken,
-            activityID: activityID
-        )
-    }
-
-    func start(onUpdate: @escaping @Sendable (ActivityPushTokenSnapshot) async -> Void) {
+    func start(onUpdate: @escaping @MainActor (ActivityPushTokenSnapshot) async -> Void) {
         self.onUpdate = onUpdate
-        if startTask != nil || activitiesTask != nil {
-            pushCurrentIfAvailable(force: true)
-            return
+        typealias GoalActivity = Activity<ControlActivityAttributes>
+        if let existing = GoalActivity.pushToStartToken {
+            pushToStartToken = Self.hex(existing)
         }
-        if let existing = Activity<ControlActivityAttributes>.pushToStartToken {
-            self.pushToStartToken = Self.hex(existing)
-            Task { [weak self] in
-                await self?.emit()
-            }
-        }
-        startTask = Task { [weak self] in
-            for await data in Activity<ControlActivityAttributes>.pushToStartTokenUpdates {
-                guard let self, !Task.isCancelled else { break }
-                self.pushToStartToken = Self.hex(data)
-                await self.emit()
-            }
-        }
-        for existing in Activity<ControlActivityAttributes>.activities {
+        for existing in GoalActivity.activities {
             observe(activity: existing)
         }
-        activitiesTask = Task { [weak self] in
-            for await activity in Activity<ControlActivityAttributes>.activityUpdates {
-                guard let self, !Task.isCancelled else { break }
-                self.observe(activity: activity)
+        pushCurrentIfAvailable()
+        Task {
+            for await data in GoalActivity.pushToStartTokenUpdates {
+                pushToStartToken = Self.hex(data)
+                pushCurrentIfAvailable()
             }
         }
-    }
-
-    private var lastEmitted: ActivityPushTokenSnapshot?
-
-    func pushCurrentIfAvailable(force: Bool = false) {
-        let snapshot = currentSnapshot
-        guard !snapshot.bundleID.isEmpty,
-              !snapshot.pushToStartToken.isEmpty || !snapshot.activityPushToken.isEmpty else { return }
-        guard force || snapshot != lastEmitted else { return }
-        Task { [weak self] in
-            await self?.emit()
+        Task {
+            for await activity in GoalActivity.activityUpdates {
+                observe(activity: activity)
+            }
         }
     }
 
     private func observe(activity: Activity<ControlActivityAttributes>) {
         guard activity.content.state.source == .homeAgent else { return }
         let id = activity.id
+        let states = activity.activityStateUpdates
+        guard activity.activityState != .ended, activity.activityState != .dismissed else {
+            endGoal(id: id)
+            return
+        }
         guard !LateGoalActivity.isLate(
             id: id,
             showBefore: activity.attributes.showBefore,
@@ -583,37 +610,26 @@ final class ActivityPushTokenObserver {
             return
         }
         UserDefaults.standard.set(id, forKey: Self.seenActivityKey)
-        if let existing = activity.pushToken {
-            self.activityID = id
-            self.activityPushToken = Self.hex(existing)
-            Task { [weak self] in
-                await self?.emit()
+        guard id != activityID else { return }
+        tokenTask?.cancel()
+        stateTask?.cancel()
+        let updates = activity.pushTokenUpdates
+        observeGoal(id: id, token: activity.pushToken.map { Self.hex($0) } ?? "")
+        tokenTask = Task {
+            for await data in updates {
+                guard !Task.isCancelled else { return }
+                updateToken(Self.hex(data), for: id)
             }
         }
-        guard tokenTasks[id] == nil else { return }
-        tokenTasks[id] = Task { [weak self] in
-            for await data in activity.pushTokenUpdates {
-                guard let self, !Task.isCancelled else { break }
-                self.activityID = id
-                self.activityPushToken = Self.hex(data)
-                await self.emit()
-            }
-            guard let self else { return }
-            self.tokenTasks[id] = nil
-            if self.activityID == id {
-                self.activityID = ""
-                self.activityPushToken = ""
-                await self.emit()
+        stateTask = Task {
+            for await state in states {
+                guard !Task.isCancelled else { return }
+                if state == .ended || state == .dismissed {
+                    endGoal(id: id)
+                    return
+                }
             }
         }
     }
-
-    private func emit() async {
-        guard let onUpdate else { return }
-        let snapshot = currentSnapshot
-        guard !snapshot.bundleID.isEmpty else { return }
-        lastEmitted = snapshot
-        await onUpdate(snapshot)
-    }
+    #endif
 }
-#endif

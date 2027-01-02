@@ -915,19 +915,6 @@ final class ConnectedTunnel: TunnelControlMessenger {
         #endif
     }
 
-    func setActivityPushTokens(_ tokens: ActivityPushTokens) async {
-        if let channel {
-            try? await channel.setActivityPushTokens(tokens)
-            return
-        }
-        #if os(iOS) && canImport(NetworkExtension)
-        guard let id = TunnelIPC.providerBundleIdentifier(),
-              let manager = try? await TunnelIPC.existing(providerBundleIdentifier: id),
-              manager.connection.status == .connected else { return }
-        try? await TunnelIPC(manager: manager, ports: { _ in nil }).setActivityPushTokens(tokens)
-        #endif
-    }
-
     private func openChannel() async throws -> TunnelIPC {
         try await makeChannel { [weak self] id in
             guard let window = self?.window, window.id == id else { return nil }

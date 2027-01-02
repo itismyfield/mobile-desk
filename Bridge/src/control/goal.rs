@@ -548,9 +548,10 @@ impl fmt::Debug for ProxyActivityTokensResponse {
     }
 }
 
-pub async fn fetch_proxy_activity_tokens(
+pub(crate) async fn fetch_proxy_activity_tokens(
     proxy_addr: &str,
     token: &str,
+    ended_hash: &str,
 ) -> Result<ProxyActivityTokensResponse, GoalError> {
     let trimmed = proxy_addr.trim();
     if trimmed.is_empty()
@@ -574,8 +575,13 @@ pub async fn fetch_proxy_activity_tokens(
         .await
         .map_err(|_| GoalError::Transport("connection timed out".to_owned()))?
         .map_err(|e| GoalError::Transport(e.to_string()))?;
+    let ended = if ended_hash.is_empty() {
+        String::new()
+    } else {
+        format!("X-Ended-Activity: {ended_hash}\r\n")
+    };
     let wire = format!(
-        "GET /proxy/activity-tokens HTTP/1.1\r\nHost: {trimmed}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        "GET /proxy/activity-tokens HTTP/1.1\r\nHost: {trimmed}\r\nAuthorization: Bearer {token}\r\n{ended}Connection: close\r\n\r\n"
     );
     tokio::time::timeout(GOAL_IO_TIMEOUT, stream.write_all(wire.as_bytes()))
         .await
