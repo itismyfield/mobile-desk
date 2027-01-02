@@ -16,6 +16,7 @@
     {"open": "app"},
     {"share": true},
     {"see": "^화면 조작 가능$", "within": 40},
+    {"open": "app"},
     {"say": "계산기 앱을 열어서 {a} 곱하기 {b} 계산해 줘. 결과는 화면에 그대로 둬."},
     {"start": "multiply"},
     {"see": "^(모두 지우기|지우기)$", "within": 60},
