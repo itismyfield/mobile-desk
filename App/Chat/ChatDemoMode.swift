@@ -26,6 +26,10 @@ enum ChatDemoMode {
         isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-origins")
     }
 
+    static var failsSendOffline: Bool {
+        isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-offline-send")
+    }
+
     static var showsMarkdownTables: Bool {
         isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-markdown-tables")
     }
