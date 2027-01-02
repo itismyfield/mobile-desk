@@ -857,6 +857,7 @@ final class CallRuntime: SkydiveCommandHost {
             (callAISelection.backend == .pcAgent || callAISelection.unknownBackendRawValue != nil) {
             if pcBridgeProbe != nil {
                 await refreshPCBridgeStatus()
+                try Task.checkCancellation()
             }
             switch CallAISelectionStore.evaluateStart(selection: callAISelection, bridgeStatus: pcBridgeStatus) {
             case .blockedUnsupportedBackend:
