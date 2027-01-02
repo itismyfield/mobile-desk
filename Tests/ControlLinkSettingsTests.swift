@@ -54,7 +54,7 @@ final class ControlLinkSettingsTests: XCTestCase {
 
     @MainActor
     func testLastDisconnectRowInKoreanAndEnglish() {
-        openVPNSettings(language: "ko", locale: "ko_KR", expectedStatus: "연결됨", expectedLastEnd: "VPN 꺼짐")
-        openVPNSettings(language: "en", locale: "en_US", expectedStatus: "Connected", expectedLastEnd: "VPN stopped")
+        openVPNSettings(language: "ko", locale: "ko_KR", expectedStatus: "Mac 조작 가능", expectedLastEnd: "VPN 꺼짐")
+        openVPNSettings(language: "en", locale: "en_US", expectedStatus: "Mac control ready", expectedLastEnd: "VPN stopped")
     }
 }

@@ -1,0 +1,26 @@
+{
+  "steps": [
+    {"open": "app"},
+    {"share": true},
+    {"see": "^화면 조작 가능$", "within": 40},
+    {"tap": "^기기 조작 중지$"},
+    {"gone": "^기기 조작 중지$", "within": 15},
+    {"hang_up": true},
+    {"tap": "^설정$"},
+    {"tap": "^Mobile Desk VPN$"},
+    {"tap": "^상태\\W+Mac 조작 멈춤"},
+    {"see": "^상태\\W+Mac 조작 멈춤"},
+    {"tap": "^Mac 조작 재개$"},
+    {"see": "^상태\\W+Mac 조작 가능", "within": 15},
+    {"tap": "^VPN 중지$"},
+    {"tap": "^VPN 상태"},
+    {"see": "^VPN 상태\\W+연결 안 됨"},
+    {"tap": "^상태\\W+연결 아직 안 열림"},
+    {"see": "^상태\\W+연결 아직 안 열림"},
+    {"tap": "^VPN 시작$"},
+    {"tap": "^Tailscale 상태"},
+    {"see": "^Tailscale 상태\\W+연결됨", "within": 60},
+    {"tap": "^통화$"},
+    {"see": "^화면 공유하고 통화 시작$"}
+  ]
+}
