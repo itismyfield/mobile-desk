@@ -87,7 +87,14 @@ final class AutomationsUITests: XCTestCase {
 
     @MainActor
     func testDeleteActionsUseDestructiveRedStyling() throws {
-        let app = launchList(language: "en")
+        try verifyDeleteActionsAreRed(appearance: "light")
+        try verifyDeleteActionsAreRed(appearance: "dark")
+    }
+
+    @MainActor
+    private func verifyDeleteActionsAreRed(appearance: String) throws {
+        let app = launchList(language: "en", appearance: appearance)
+        defer { app.terminate() }
         let row = app.descendants(matching: .any)["automationRow-demo-rtn-1"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 8))
 
@@ -96,41 +103,58 @@ final class AutomationsUITests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: end)
 
         let swipeDelete = app.buttons["swipeDelete-demo-rtn-1"].firstMatch
-        XCTAssertTrue(swipeDelete.waitForExistence(timeout: 5), "swipe-to-delete button should appear")
+        XCTAssertTrue(swipeDelete.waitForExistence(timeout: 5), "swipe-to-delete button should appear (\(appearance))")
         Thread.sleep(forTimeInterval: 0.5)
 
         let swipeShot = XCUIScreen.main.screenshot()
-        attach(swipeShot, name: "swipe-delete-color")
+        attach(swipeShot, name: "swipe-delete-color-\(appearance)")
         let swipePixels = try pixels(in: swipeDelete.frame.insetBy(dx: 4, dy: 4), of: swipeShot, app: app)
         let swipeRed = swipePixels.filter { isDestructiveRed($0) }.count
         let swipeBlue = swipePixels.filter { isAccentBlue($0) }.count
-        XCTAssertGreaterThan(swipeRed, 50, "swipe-to-delete should use red fill (red=\(swipeRed), blue=\(swipeBlue))")
-        XCTAssertEqual(swipeBlue, 0, "swipe-to-delete should not use blue accent color (red=\(swipeRed), blue=\(swipeBlue))")
+        XCTAssertGreaterThan(swipeRed, 50, "swipe-to-delete should use red fill (\(appearance), red=\(swipeRed), blue=\(swipeBlue))")
+        XCTAssertEqual(swipeBlue, 0, "swipe-to-delete should not use blue accent color (\(appearance), red=\(swipeRed), blue=\(swipeBlue))")
 
         let rowResetStart = row.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5))
         let rowResetEnd = row.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
         rowResetStart.press(forDuration: 0.05, thenDragTo: rowResetEnd)
         Thread.sleep(forTimeInterval: 0.4)
 
+        row.press(forDuration: 1.3)
+        let menuDelete = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(menuDelete.waitForExistence(timeout: 5), "context menu delete button should appear (\(appearance))")
+        Thread.sleep(forTimeInterval: 0.4)
+
+        let menuShot = XCUIScreen.main.screenshot()
+        attach(menuShot, name: "context-menu-delete-color-\(appearance)")
+        let menuPixels = try pixels(in: menuDelete.frame, of: menuShot, app: app)
+        let menuRed = menuPixels.filter { isDestructiveRed($0) }.count
+        let menuBlue = menuPixels.filter { isAccentBlue($0) }.count
+        XCTAssertGreaterThan(menuRed, 20, "context menu delete button should render in red (\(appearance), red=\(menuRed), blue=\(menuBlue))")
+        XCTAssertEqual(menuBlue, 0, "context menu delete icon and text should not render in blue (\(appearance), red=\(menuRed), blue=\(menuBlue))")
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+        XCTAssertTrue(menuDelete.waitForNonExistence(timeout: 5), "context menu should dismiss before opening detail")
+        Thread.sleep(forTimeInterval: 0.4)
+
         row.tap()
         let done = app.buttons["Done"].firstMatch
-        XCTAssertTrue(done.waitForExistence(timeout: 5), "detail sheet should open")
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "detail sheet should open (\(appearance))")
 
         let deleteButton = app.buttons.matching(NSPredicate(format: "identifier == 'automationDetailDelete' OR label == 'Delete'")).firstMatch
         for _ in 0..<6 where !(deleteButton.exists && deleteButton.isHittable) {
             app.swipeUp()
             Thread.sleep(forTimeInterval: 0.3)
         }
-        XCTAssertTrue(deleteButton.exists && deleteButton.isHittable, "detail delete button should be visible")
+        XCTAssertTrue(deleteButton.exists && deleteButton.isHittable, "detail delete button should be visible (\(appearance))")
         Thread.sleep(forTimeInterval: 0.4)
 
         let detailShot = XCUIScreen.main.screenshot()
-        attach(detailShot, name: "detail-delete-color")
+        attach(detailShot, name: "detail-delete-color-\(appearance)")
         let detailPixels = try pixels(in: deleteButton.frame, of: detailShot, app: app)
         let detailRed = detailPixels.filter { isDestructiveRed($0) }.count
         let detailBlue = detailPixels.filter { isAccentBlue($0) }.count
-        XCTAssertGreaterThan(detailRed, 20, "detail delete button should render in red (red=\(detailRed), blue=\(detailBlue))")
-        XCTAssertEqual(detailBlue, 0, "detail delete icon and text should not render in blue (red=\(detailRed), blue=\(detailBlue))")
+        XCTAssertGreaterThan(detailRed, 20, "detail delete button should render in red (\(appearance), red=\(detailRed), blue=\(detailBlue))")
+        XCTAssertEqual(detailBlue, 0, "detail delete icon and text should not render in blue (\(appearance), red=\(detailRed), blue=\(detailBlue))")
     }
 
     @MainActor
@@ -246,18 +270,18 @@ final class AutomationsUITests: XCTestCase {
     }
 
     @MainActor
-    private func launchList(language: String) -> XCUIApplication {
-        launchAutomations(mode: "list", language: language)
+    private func launchList(language: String, appearance: String = "light") -> XCUIApplication {
+        launchAutomations(mode: "list", language: language, appearance: appearance)
     }
 
     @MainActor
-    private func launchAutomations(mode: String, language: String) -> XCUIApplication {
+    private func launchAutomations(mode: String, language: String, appearance: String = "light") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-AppleLanguages", "(\(language))",
             "-AppleLocale", language == "ko" ? "ko_KR" : "en_US",
             "-language", language,
-            "-appearance-demo", "light",
+            "-appearance-demo", appearance,
             "-automations-demo", mode
         ]
         app.launch()
