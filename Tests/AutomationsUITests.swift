@@ -57,7 +57,7 @@ final class AutomationsUITests: XCTestCase {
     @MainActor
     func testDiscardConfirmationOffersKeepEditingAndPreservesDraft() throws {
         let app = launchEditor(language: "en")
-        let nameField = app.descendants(matching: .any)["editorNameField"].firstMatch
+        let nameField = app.textFields["editorNameField"].firstMatch
         XCTAssertTrue(nameField.waitForExistence(timeout: 8))
         nameField.tap()
         nameField.typeText("Morning check")
@@ -210,7 +210,7 @@ final class AutomationsUITests: XCTestCase {
         XCTAssertTrue(webRow.waitForExistence(timeout: 8), "web trigger row should appear (\(language))")
         webRow.tap()
 
-        let promptField = app.descendants(matching: .any)["editorPromptField"].firstMatch
+        let promptField = app.textFields["editorPromptField"].firstMatch
         XCTAssertTrue(promptField.waitForExistence(timeout: 8), "prompt field should appear after selecting web trigger (\(language))")
         promptField.tap()
         promptField.typeText("Notify me on updates")
