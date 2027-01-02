@@ -28,42 +28,52 @@ struct MementoView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                callStartSection
+            ScrollViewReader { proxy in
+                Form {
+                    callStartSection
 
-                Section {
-                    Picker("mementoTitle", selection: $composing) {
-                        Text("mementoSearch").tag(false)
-                        Text("mementoNew").tag(true)
+                    Section {
+                        Picker("mementoTitle", selection: $composing) {
+                            Text("mementoSearch").tag(false)
+                            Text("mementoNew").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: composing) {
+                            status = nil
+                            success = nil
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    .onChange(of: composing) {
-                        status = nil
-                        success = nil
+
+                    if !composing {
+                        querySection
+                    } else {
+                        compose
                     }
-                }
 
-                if !composing {
-                    querySection
-                } else {
-                    compose
-                }
+                    if work != nil { ProgressView("mementoWorking") }
+                    if let success {
+                        Label(success, systemImage: "checkmark")
+                            .id("mementoSucceeded")
+                    }
+                    if let status {
+                        Text(status)
+                            .foregroundStyle(.dangerText)
+                            .accessibilityIdentifier("mementoStatus")
+                            .id("mementoFailed")
+                    }
 
-                if work != nil { ProgressView("mementoWorking") }
-                if let success {
-                    Label(success, systemImage: "checkmark")
+                    connectionSection
                 }
-                if let status {
-                    Text(status)
-                        .foregroundStyle(.dangerText)
-                        .accessibilityIdentifier("mementoStatus")
+                .modifier(ProfilePrivacy())
+                .disabled(work != nil)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: status) {
+                    if status != nil { proxy.scrollTo("mementoFailed", anchor: .top) }
                 }
-
-                connectionSection
+                .onChange(of: success) {
+                    if success == "mementoSaved" { proxy.scrollTo("mementoSucceeded", anchor: .top) }
+                }
             }
-            .modifier(ProfilePrivacy())
-            .disabled(work != nil)
-            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("mementoTitle")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -342,6 +352,7 @@ struct MementoView: View {
                 .accessibilityIdentifier("mementoTopic")
             TextField("mementoContent", text: $draft.content, axis: .vertical)
                 .lineLimit(4...10)
+                .accessibilityLabel("mementoContent")
                 .accessibilityIdentifier("mementoContent")
             let count = draft.content.utf16.count
             let tooLong = count > draft.type.limit

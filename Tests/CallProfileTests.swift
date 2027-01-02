@@ -78,6 +78,9 @@ final class CallProfileTests: XCTestCase {
         let content = app.descendants(matching: .any)["mementoContent"]
         let status = app.staticTexts["mementoStatus"]
         for secret in ["password is test1234", "verification code 482913", "card 4111 1111 1111 1111"] {
+            for _ in 0..<5 where !content.exists || content.frame.minY < app.buttons["mementoClose"].frame.maxY {
+                app.swipeDown(velocity: .slow)
+            }
             content.tap()
             if let old = content.value as? String, old != content.placeholderValue {
                 content.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
@@ -88,11 +91,14 @@ final class CallProfileTests: XCTestCase {
             app.buttons["mementoRemember"].tap()
             XCTAssertTrue(status.waitForExistence(timeout: 5), secret)
             XCTAssertTrue(status.label.hasPrefix("Sensitive information"), secret)
+            XCTAssertTrue(status.isHittable, secret)
+            if app.keyboards.firstMatch.exists {
+                XCTAssertLessThanOrEqual(status.frame.maxY, app.keyboards.firstMatch.frame.minY, secret)
+            }
         }
 
-        app.swipeDown()
-        app.swipeDown()
-        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        for _ in 0..<5 where !(saved.exists && saved.isHittable) { app.swipeDown() }
+        XCTAssertTrue(saved.exists && saved.isHittable)
         XCTAssertFalse(app.staticTexts["Note"].exists)
         saved.tap()
         let delete = app.buttons["mementoDelete-sample"]
