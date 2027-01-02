@@ -1,4 +1,5 @@
 use mobile_call_bridge::control::batch::{BatchError, BatchInput};
+use mobile_call_bridge::control::device::LiveDeviceSession;
 use mobile_call_bridge::control::goal_daemon::{GoalDaemon, GoalTimings};
 use mobile_call_bridge::control::session::{
     CommandResult, DeviceCommand, DeviceHandle, DeviceRequest,
@@ -9,7 +10,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UnixStream};
 
 #[path = "support/phone.rs"]
@@ -71,6 +72,47 @@ impl Resident {
         let phone = self.phone.lock().unwrap();
         (phone.taps(), phone.connections, phone.goodbyes)
     }
+}
+
+#[tokio::test]
+async fn a_retried_attachment_keeps_the_call_turn_and_reports_the_holder() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let expected = wire("attach_in_call");
+    let claim: TurnClaim = serde_json::from_value(expected.clone()).unwrap();
+    let relay = async {
+        for attempt in 1..=2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), expected);
+            if attempt == 2 {
+                let reply = format!("{}\n", wire("busy"));
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+        }
+    };
+    let connect = LiveDeviceSession::connect_proxy(&addr, "session", &claim);
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(connect, relay)
+    })
+    .await
+    .expect("both connection attempts should finish");
+    assert_eq!(result.err(), Some(refused("busy")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacing_a_silent_connection_reuses_the_same_named_turn() {
+    let resident = Resident::start();
+    let turn = claim("a", false);
+    resident.tap(Some(turn.clone())).await.unwrap();
+    resident.phone.lock().unwrap().silent = true;
+    resident.tap(Some(turn.clone())).await.unwrap();
+    assert_eq!(resident.phone.lock().unwrap().claims, [turn.clone(), turn]);
+    assert_eq!(resident.counts(), (2, 2, 0));
 }
 
 #[tokio::test]

@@ -238,6 +238,7 @@
 "bridgeNoMessages" = "No messages yet.";
 "bridgePairToChat" = "Connect Mac Bridge to chat with your agents.";
 "bridgeInvalidAddress" = "Enter an HTTPS Mac Bridge address.";
+"bridgeServerUnreachable" = "Could not reach the Mac Bridge server. Check the address and make sure the bridge is running.";
 "bridgeRateLimited" = "Too many pairing requests. Try again in a minute.";
 "bridgeSendFailed" = "Couldn’t send your message. Your draft is still here—check the connection and try again.";
 "bridgeSendInvalid" = "Couldn’t process this message. Check the text and your Mac Bridge settings.";
@@ -731,6 +732,9 @@
 "catchUpDictationStart" = "Start dictation";
 "catchUpSend" = "Send";
 "catchUpSelectionDone" = "Done";
+"catchUpSwipeLeftHint" = "You can also swipe left";
+"catchUpSwipeUpHint" = "You can also swipe up";
+"catchUpSwipeRightHint" = "You can also swipe right";
 "taildropOpenFileAccessibility" = "Open %@";
 "taildropShareFileAccessibility" = "Share %@";
 "taildropAvailableFooter" = "Received files are saved to Mobile Desk › Taildrop in the Files app. Tap a file here to open or share it.";
@@ -767,3 +771,4 @@
 "chatModelChangedDeferred" = "Model saved. It will apply on the next turn.";
 "chatModelUnchanged" = "This conversation already uses that model.";
 "chatModelChangeFailed" = "Couldn’t change the model. Try again.";
+"callScreenSharePanelStillOpen" = "The sharing panel is still open. Tap outside it to close it and continue the call.";

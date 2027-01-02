@@ -13,6 +13,7 @@ extension ShapeStyle where Self == Color {
     static var warningFill: Color { .desk(light: 0x9A4F00, dark: 0x9A4F00) }
     static var dangerFill: Color { .desk(light: 0xC4161C, dark: 0xC4161C) }
     static var activeFill: Color { .desk(light: 0x006E75, dark: 0x006E75) }
+    static var selectedSegmentFill: Color { .desk(light: 0xFFFFFF, dark: 0x6C6C70) }
 }
 
 private extension Color {

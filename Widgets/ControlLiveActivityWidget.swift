@@ -115,7 +115,7 @@ private struct StopControlButton: View {
             Text("goalStop")
                 .font(.subheadline.weight(.semibold))
                 .frame(minWidth: 44, minHeight: 44)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 15)
                 .background(.red.opacity(0.18), in: Capsule())
                 .contentShape(Capsule())
         }

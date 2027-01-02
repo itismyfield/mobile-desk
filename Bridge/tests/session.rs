@@ -97,6 +97,20 @@ async fn a_lost_connection_is_reopened_and_the_tap_runs_once() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_does_not_answer_is_replaced_after_two_seconds() {
+    let resident = Resident::start(LONG);
+    resident.batch("a", tap(100.0)).await.unwrap();
+    resident.with(|phone| phone.silent = true);
+    let started = tokio::time::Instant::now();
+    resident.batch("b", tap(700.0)).await.unwrap();
+    assert!(started.elapsed() < Duration::from_millis(2500));
+    assert_eq!(
+        resident.with(|phone| (phone.taps(), phone.connections)),
+        (2, 2)
+    );
+}
+
 #[tokio::test]
 async fn a_device_turned_between_commands_is_tapped_in_the_right_place() {
     let resident = Resident::start(LONG);

@@ -353,6 +353,8 @@ final class LiveControlDriver: ControlActionDriver {
     private func resolveStep(_ step: ControlStep, limit: ContinuousClock.Instant) async -> (step: ControlStep, failure: ControlBlockReason?) {
         let query: String
         switch step {
+        case .openApp(_, let bundleID?) where !bundleID.isEmpty:
+            return (step, nil)
         case .openApp(let name, _): query = name
         case .openURL(_, let name, _): query = name
         default: return (step, nil)

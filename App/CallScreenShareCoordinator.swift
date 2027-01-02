@@ -232,7 +232,10 @@ extension CallRuntime {
         }
     }
 
-    func openPrewarmedControlLink() async throws {
+    func openPrewarmedControlLink(awaitCleanup: Bool = true) async throws {
+        if awaitCleanup, let cleanup = screenSharePrewarmCleanupTask {
+            await cleanup.value
+        }
         if hasPrewarmedControlLink { return }
         if let customPrewarmControlLink {
             try await customPrewarmControlLink()
@@ -303,6 +306,18 @@ extension CallRuntime {
     }
 
     func closePrewarmedControlLink() async {
+        let task = screenSharePrewarmTask
+        screenSharePrewarmTask = nil
+        screenShareOwnedPrewarm = false
+        task?.cancel()
+        await task?.value
+        if let cleanup = screenSharePrewarmCleanupTask {
+            await cleanup.value
+        }
+        await closePrewarmedControlLinkBody()
+    }
+
+    private func closePrewarmedControlLinkBody() async {
         let hadExternal = prewarmedExternalLink
         prewarmedExternalLink = false
         let driver = prewarmedDriver
@@ -326,12 +341,160 @@ extension CallRuntime {
             liveDriver = driver
             prewarmedGrantID = nil
             prewarmedDriver = nil
+            screenShareOwnedPrewarm = false
             cellularMachine?.consumeReadyLink()
             syncCellularPhase()
         } else if prewarmedExternalLink {
             prewarmedExternalLink = false
+            screenShareOwnedPrewarm = false
             cellularMachine?.consumeReadyLink()
             syncCellularPhase()
+        }
+    }
+
+    func waitForScreenSharePrewarm() async {
+        if let cleanup = screenSharePrewarmCleanupTask {
+            await cleanup.value
+        }
+        if let task = screenSharePrewarmTask {
+            await task.value
+        }
+    }
+
+    func currentApplicationState() -> CallApplicationState {
+        if let customApplicationState { return customApplicationState() }
+        #if os(iOS)
+        switch UIApplication.shared.applicationState {
+        case .active: return .active
+        case .inactive: return .inactive
+        case .background: return .background
+        @unknown default: return .inactive
+        }
+        #else
+        return coordinator.isForeground ? .active : .inactive
+        #endif
+    }
+
+    private var isControlPausedForPanelDismiss: Bool {
+        screenShareControlStopped || (hasSession && coordinator.controlStopped)
+    }
+
+    var screenSharePanelStillOpenMessage: String {
+        let fallback = CallLocalization.text(
+            ko: "공유 창이 아직 열려 있습니다. 창 바깥을 누르면 닫히고 통화가 이어집니다.",
+            en: "The sharing panel is still open. Tap outside it to close it and continue the call.",
+            defaults: defaults
+        )
+        return AppStrings.text(
+            "callScreenSharePanelStillOpen",
+            defaultValue: fallback,
+            defaults: defaults ?? .standard
+        )
+    }
+
+    func cancelScreenSharePanelDismiss(clearNotice: Bool) {
+        screenSharePanelDismissTask?.cancel()
+        screenSharePanelDismissTask = nil
+        if clearNotice {
+            screenSharePanelNotice = nil
+        }
+    }
+
+    private func startScreenSharePrewarmIfNeeded(id: UUID) {
+        guard screenShareDismissEligible, !hasPrewarmedControlLink,
+              screenSharePrewarmTask == nil, isDeviceEnrolled() else { return }
+        let previousCleanup = screenSharePrewarmCleanupTask
+        screenSharePrewarmTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.screenShareID == id { self.screenSharePrewarmTask = nil }
+            }
+            await previousCleanup?.value
+            guard !Task.isCancelled, self.screenShareID == id, !self.hasPrewarmedControlLink else { return }
+            guard await self.connectedTunnel.isVPNConnected() else { return }
+            guard !Task.isCancelled, self.screenShareID == id, !self.hasPrewarmedControlLink else { return }
+            self.screenShareOwnedPrewarm = true
+            do {
+                try await self.openPrewarmedControlLink(awaitCleanup: false)
+            } catch {
+                if self.screenShareID == id, !self.hasPrewarmedControlLink {
+                    self.screenShareOwnedPrewarm = false
+                }
+            }
+        }
+    }
+
+    private func panelDismissDriver() -> (any ControlActionDriver)? {
+        if let prewarmedDriver, prewarmedDriver.isConnected { return prewarmedDriver }
+        if let liveDriver, liveDriver.isConnected { return liveDriver }
+        if let controlDriver, prewarmedExternalLink || hasSession { return controlDriver }
+        return nil
+    }
+
+    func handleScreenShareChosen(id: UUID) {
+        guard screenShareID == id, screenShareDismissEligible, !screenSharePanelDismissStarted else { return }
+        screenSharePanelDismissStarted = true
+        let stateAtChoice = currentApplicationState()
+        let connectedAtChoice = hasPrewarmedControlLink
+        #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+        testHarness.recordSharePanel(
+            "chosen fg=\(coordinator.isForeground ? 1 : 0) state=\(stateAtChoice.rawValue) link=\(connectedAtChoice ? 1 : 0)"
+        )
+        #endif
+        guard connectedAtChoice, !coordinator.isForeground, coordinator.isUnlocked,
+              !isControlPausedForPanelDismiss else { return }
+        screenShareForegroundReturnedAfterChoice = false
+        let timings = screenSharePanelDismissTimings
+        let deadline = ContinuousClock.now + timings.deadline
+        screenSharePanelDismissTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.screenShareID == id { self.screenSharePanelDismissTask = nil }
+            }
+            @MainActor func canStillDismiss() -> Bool {
+                !Task.isCancelled
+                    && self.screenShareID == id
+                    && !self.screenShareForegroundReturnedAfterChoice
+                    && !self.coordinator.isForeground
+                    && self.currentApplicationState() == stateAtChoice
+                    && self.coordinator.isUnlocked
+                    && !self.isControlPausedForPanelDismiss
+            }
+            @MainActor func sleepFor(_ duration: Duration) async -> Bool {
+                guard duration > .zero else { return !Task.isCancelled }
+                do {
+                    try await Task.sleep(for: duration, clock: .continuous)
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            @MainActor func attemptDismiss(_ index: Int) async {
+                guard canStillDismiss(), ContinuousClock.now < deadline,
+                      let driver = self.panelDismissDriver() else { return }
+                let step = ControlStep.openApp(name: "Mobile Desk", bundleID: self.ownBundleID)
+                let delivery = await driver.execute(step, stepID: UUID(), screenRevision: 0, deadline: deadline)
+                #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+                self.testHarness.recordSharePanel(
+                    "attempt=\(index) outcome=\(delivery.outcome.rawValue) state=\(self.currentApplicationState().rawValue)"
+                )
+                #else
+                _ = (index, delivery)
+                #endif
+            }
+            guard await sleepFor(timings.initialDelay), canStillDismiss() else { return }
+            await attemptDismiss(1)
+            let beforeRetry = min(timings.retryDelay, max(.zero, ContinuousClock.now.duration(to: deadline)))
+            guard await sleepFor(beforeRetry), canStillDismiss() else { return }
+            await attemptDismiss(2)
+            let remaining = max(.zero, ContinuousClock.now.duration(to: deadline))
+            guard await sleepFor(remaining), canStillDismiss() else { return }
+            let notice = self.screenSharePanelStillOpenMessage
+            self.screenSharePanelNotice = notice
+            self.postBackgroundFailureNotice(notice)
+            #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+            self.testHarness.recordSharePanel("notice_shown state=\(self.currentApplicationState().rawValue)")
+            #endif
         }
     }
 
@@ -561,10 +724,24 @@ extension CallRuntime {
             beginScreenShareBackgroundTask()
         }
         let id = UUID()
+        let startedInForeground = requiresForeground && coordinator.isForeground
         screenShareID = id
         screenShareError = nil
         screenShareDetail = nil
-        let callbacks = ScreenShareCapture.Callbacks(ready: { [weak self] layout in
+        screenSharePanelNotice = nil
+        screenShareControlStopped = false
+        screenShareDismissEligible = startedInForeground
+        screenSharePanelDismissStarted = false
+        screenShareForegroundReturnedAfterChoice = false
+        cancelScreenSharePanelDismiss(clearNotice: true)
+        #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+        testHarness.recordSharePanel(
+            "start fg=\(startedInForeground ? 1 : 0) state=\(currentApplicationState().rawValue)"
+        )
+        #endif
+        let callbacks = ScreenShareCapture.Callbacks(chosen: { [weak self] in
+            self?.handleScreenShareChosen(id: id)
+        }, ready: { [weak self] layout in
             guard let self, self.screenShareID == id, !self.isScreenSharing else { return }
             self.isScreenSharing = true
             #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
@@ -638,6 +815,7 @@ extension CallRuntime {
                 return
             }
             screenShareSession = session
+            startScreenSharePrewarmIfNeeded(id: id)
         } catch {
             guard screenShareID == id else { return }
             let ns = error as NSError
@@ -672,7 +850,7 @@ extension CallRuntime {
                     self.idleMonitor.recordMicrophoneActivity(rms: rms, connectionID: self.connectionID)
                 }
             }
-        }, onReady: callbacks.ready, onEnd: callbacks.ended, onDiagnostic: callbacks.diagnostic)
+        }, onChosen: callbacks.chosen, onReady: callbacks.ready, onEnd: callbacks.ended, onDiagnostic: callbacks.diagnostic)
         #else
         throw ScreenShareError.unsupportedOS
         #endif
@@ -683,6 +861,32 @@ extension CallRuntime {
         screenShareID = nil
         isScreenSharing = false
         lastScreenFrameSentAt = nil
+        screenShareDismissEligible = false
+        screenSharePanelDismissStarted = false
+        screenShareForegroundReturnedAfterChoice = false
+        screenShareControlStopped = false
+        cancelScreenSharePanelDismiss(clearNotice: true)
+        let prewarmTask = screenSharePrewarmTask
+        screenSharePrewarmTask = nil
+        let ownedPrewarm = screenShareOwnedPrewarm
+        screenShareOwnedPrewarm = false
+        prewarmTask?.cancel()
+        if prewarmTask != nil || ownedPrewarm {
+            let previousCleanup = screenSharePrewarmCleanupTask
+            let cleanupID = UUID()
+            screenSharePrewarmCleanupID = cleanupID
+            screenSharePrewarmCleanupTask = Task { @MainActor [weak self] in
+                await previousCleanup?.value
+                await prewarmTask?.value
+                guard let self else { return }
+                if ownedPrewarm {
+                    await self.closePrewarmedControlLinkBody()
+                }
+                if self.screenSharePrewarmCleanupID == cleanupID {
+                    self.screenSharePrewarmCleanupTask = nil
+                }
+            }
+        }
         reconnect.cancel()
         screenDial?.cancel()
         screenDial = nil
@@ -813,6 +1017,7 @@ final class ConnectedTunnel: TunnelControlMessenger {
     private let makeChannel: ChannelFactory
     private let discover: LiveControlDriver.Discover
     private let bind: ControlEngineSocket.Bind
+    var vpnConnectedOverride: (@MainActor () async -> Bool)?
     private var channel: TunnelIPC?
     private var seed: ControlEngineSocket?
     private var window: (id: UUID, ports: TunnelPorts)?
@@ -824,6 +1029,23 @@ final class ConnectedTunnel: TunnelControlMessenger {
         self.bind = bind
         self.discover = discover
         self.makeChannel = makeChannel
+    }
+
+    func isVPNConnected() async -> Bool {
+        if let vpnConnectedOverride {
+            return await vpnConnectedOverride()
+        }
+        if let channel {
+            return (try? await channel.status().ready) == true
+        }
+        #if os(iOS) && canImport(NetworkExtension)
+        guard let id = TunnelIPC.providerBundleIdentifier(),
+              let manager = try? await TunnelIPC.existing(providerBundleIdentifier: id),
+              manager.connection.status == .connected else { return false }
+        return (try? await TunnelIPC(manager: manager, ports: { _ in nil }).status().ready) == true
+        #else
+        return false
+        #endif
     }
 
     private static func connectedChannel(ports: @escaping (UUID) -> TunnelPorts?) async throws -> TunnelIPC {
