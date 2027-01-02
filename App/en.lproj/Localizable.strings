@@ -767,3 +767,5 @@
 "chatModelUnchanged" = "This conversation already uses that model.";
 "chatModelChangeFailed" = "Couldn’t change the model. Try again.";
 "callScreenSharePanelStillOpen" = "The sharing panel is still open. Tap outside it to close it and continue the call.";
+"tailscaleStateChecking" = "Checking…";
+"tailscaleMacsChecking" = "Checking for Macs on this Tailscale network…";
