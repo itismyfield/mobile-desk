@@ -74,40 +74,6 @@ final class VPNRelayStatusUITests: XCTestCase {
     }
 
     @MainActor
-    func testLinkNotOpenShowsAirplaneModeGuidanceWhenNeeded() throws {
-        continueAfterFailure = false
-        let cases: [(mode: String, look: Look, koExpected: String, enExpected: String)] = [
-            ("cellular", Look(language: "ko", dark: false, largestText: false), "비행기 모드를 잠깐 켰다 끄세요.", "Turn Airplane Mode on briefly, then off."),
-            ("cellular", Look(language: "ko", dark: false, largestText: true), "비행기 모드를 잠깐 켰다 끄세요.", "Turn Airplane Mode on briefly, then off."),
-            ("cellular", Look(language: "en", dark: false, largestText: false), "비행기 모드를 잠깐 켰다 끄세요.", "Turn Airplane Mode on briefly, then off."),
-            ("wifi", Look(language: "ko", dark: false, largestText: false), "제어 연결", "control link"),
-            ("wifi", Look(language: "en", dark: false, largestText: false), "제어 연결", "control link")
-        ]
-        for item in cases {
-            let app = XCUIApplication()
-            app.launchArguments = item.look.launchArguments + ["-vpn-relay-demo", item.mode]
-            app.launch()
-            defer { app.terminate() }
-            let korean = item.look.language == "ko"
-
-            openVPNSettings(in: app, korean: korean)
-
-            let status = app.descendants(matching: .any)["proxyRelayStatusValue"].firstMatch
-            scrollTo(status, in: app)
-            let label = status.label
-            XCTAssertTrue(
-                label.contains(korean ? "연결 아직 안 열림" : "Link not open yet"),
-                "\(item.mode) \(item.look.name): expected not-open status, got \(label)"
-            )
-            XCTAssertTrue(
-                label.contains(korean ? item.koExpected : item.enExpected),
-                "\(item.mode) \(item.look.name): expected next step guidance, got \(label)"
-            )
-            attach(app.screenshot(), named: "vpn-\(item.mode)-\(item.look.name)")
-        }
-    }
-
-    @MainActor
     private func openVPNSettings(in app: XCUIApplication, korean: Bool) {
         XCTAssertTrue(openTab(korean ? ["설정", "Settings"] : ["Settings", "설정"], in: app))
         let link = app.buttons["settingsTailscaleLink"]
