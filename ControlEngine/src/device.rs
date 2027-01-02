@@ -659,9 +659,11 @@ impl Session {
         self.deadline.check(&self.revoked)?;
         let screen = deadline
             .run(stop, async {
-                self.ask_screen(PRESS_READ_LIMIT, async |session| session.read().await)
-                    .await
-                    .ok_or(NameNotUnique)
+                self.ask_screen(PRESS_READ_LIMIT, async |session| {
+                    session.read(PRESS_READ_LIMIT).await
+                })
+                .await
+                .ok_or(NameNotUnique)
             })
             .await?;
         let center = screen.only_control(names).ok_or(NameNotUnique)?;

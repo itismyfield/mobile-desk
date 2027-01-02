@@ -575,7 +575,7 @@ async fn marks_screen_incomplete_past_item_limit() {
     });
     tokio::spawn(phone.serve());
     let mut session = Session::open(host).await.unwrap();
-    let screen = session.read().await.unwrap();
+    let screen = session.read(READ_TIMEOUT).await.unwrap();
     assert!(!screen.complete);
     assert_eq!(screen.only_control(&["btn0".into()]), None);
 }
