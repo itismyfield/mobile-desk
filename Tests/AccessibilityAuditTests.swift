@@ -209,8 +209,7 @@ final class AccessibilityAuditTests: XCTestCase {
                 XCTFail("\(screen) \(look.name) did not open")
                 continue
             }
-            let permission = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
-            if screen == "call", permission.waitForExistence(timeout: 2) { permission.buttons.firstMatch.tap() }
+            if screen == "call" { NotificationPrompt.dismissAfterOpeningCall() }
             Thread.sleep(forTimeInterval: 1)
 
             var previous: [TextItem] = []

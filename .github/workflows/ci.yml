@@ -72,16 +72,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        device: [iPhone-SE-3rd-generation, iPad-A16]
+        part: [call, rest]
         include:
-          - device: iPhone-SE-3rd-generation
-            part: call
-            tests: -only-testing:MobileDeskUITests/CallProfileTests -only-testing:MobileDeskUITests/CallViewTests
-          - device: iPhone-SE-3rd-generation
-            part: rest
-            tests: -skip-testing:MobileDeskUITests/CallProfileTests -skip-testing:MobileDeskUITests/CallViewTests -skip-testing:MobileDeskUITests/AccessibilityAuditTests
-          - device: iPad-A16
-            part: all
-            tests: -skip-testing:MobileDeskUITests/AccessibilityAuditTests
+          - part: call
+            tests: -only-testing:MobileDeskUITests/CallProfileTests -only-testing:MobileDeskUITests/CallViewTests -only-testing:MobileDeskUITests/LanguageTests
+          - part: rest
+            tests: -skip-testing:MobileDeskUITests/CallProfileTests -skip-testing:MobileDeskUITests/CallViewTests -skip-testing:MobileDeskUITests/LanguageTests -skip-testing:MobileDeskUITests/AccessibilityAuditTests
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
