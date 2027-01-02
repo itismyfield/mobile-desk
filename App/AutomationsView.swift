@@ -1109,6 +1109,7 @@ struct AutomationsView: View {
 private struct AutomationRowView: View {
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
     let automation: BridgeAutomation
     let agentName: String
     let canWrite: Bool
@@ -1253,8 +1254,33 @@ private struct AutomationRowView: View {
         Button("autoCopyPrompt", systemImage: "doc.on.doc", action: onCopy)
         if canWrite {
             Divider()
-            Button("autoDelete", systemImage: "trash", role: .destructive, action: onDeleteRequest)
+            Button(role: .destructive, action: onDeleteRequest) {
+                Label {
+                    Text("autoDelete")
+                } icon: {
+                    destructiveTrashIcon
+                }
+            }
+            .tint(.dangerText)
         }
+    }
+
+    @ViewBuilder
+    private var destructiveTrashIcon: some View {
+        #if canImport(UIKit)
+        if let image = UIImage(systemName: "trash")?.withTintColor(
+            UIColor(Color.dangerText).resolvedColor(
+                with: UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
+            ),
+            renderingMode: .alwaysOriginal
+        ) {
+            Image(uiImage: image).renderingMode(.original)
+        } else {
+            Image(systemName: "trash").foregroundStyle(.dangerText)
+        }
+        #else
+        Image(systemName: "trash").foregroundStyle(.dangerText)
+        #endif
     }
 }
 
