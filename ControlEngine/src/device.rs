@@ -656,6 +656,7 @@ impl Session {
     ) -> Result<()> {
         let deadline = self.deadline.min(limit);
         deadline.check(stop)?;
+        self.deadline.check(&self.revoked)?;
         let screen = deadline
             .run(stop, async {
                 self.ask_screen(PRESS_READ_LIMIT, async |session| session.read().await)

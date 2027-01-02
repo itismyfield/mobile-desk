@@ -401,11 +401,48 @@ pub struct Screen {
     pub elements: Vec<Element>,
 }
 
+fn is_trailing_punctuation(c: char) -> bool {
+    matches!(c, '.' | '?' | '!' | ',' | '。' | '？' | '！' | '…')
+}
+
+fn ends_with_word(text: &str) -> bool {
+    let mut chars = text.chars().rev();
+    let Some(last) = chars.next() else {
+        return false;
+    };
+    if !last.is_alphabetic() {
+        return false;
+    }
+    !last.is_ascii_alphabetic() || chars.next().is_some_and(char::is_alphabetic)
+}
+
 fn normalize_name(text: &str) -> String {
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    let trimmed = text.trim();
+    let stem = trimmed.trim_end_matches(|c: char| is_trailing_punctuation(c) || c.is_whitespace());
+    let trimmed = if ends_with_word(stem) { stem } else { trimmed };
+    let mut out = String::with_capacity(trimmed.len());
+    let mut saw_space = false;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            saw_space = true;
+            continue;
+        }
+        if saw_space && out.chars().next_back().is_some_and(char::is_numeric) && ch.is_numeric() {
+            out.push(' ');
+        }
+        saw_space = false;
+        let ch = match ch {
+            '’' | '‘' => '\'',
+            '“' | '”' => '"',
+            '−' | '‑' => '-',
+            other => other,
+        };
+        out.extend(ch.to_lowercase());
+    }
+    if out.chars().all(is_trailing_punctuation) {
+        return String::new();
+    }
+    out
 }
 
 fn is_pressable(element: &Element) -> bool {

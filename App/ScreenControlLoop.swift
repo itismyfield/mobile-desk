@@ -276,8 +276,8 @@ actor ScreenControlCallLoop {
                 lastAction = .init(before: before, opensApp: false, completed: .now)
                 try Task.checkCancellation()
                 endWork(id)
-                onSent()
                 await finished("press")
+                onSent()
                 return
             } catch is CancellationError {
                 throw CancellationError()

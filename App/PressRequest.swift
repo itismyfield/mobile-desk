@@ -15,7 +15,7 @@ enum PressRequest {
     private static let koreanControlSuffixes = ["버튼", "단추", "키"]
     private static let englishControlSuffixes = [" button", " key"]
     private static let trailingPunctuation = CharacterSet(charactersIn: ".?!,。？！…")
-    private static let disallowedInnerPunctuation = CharacterSet(charactersIn: ",.?!。？！")
+    private static let disallowedInnerPunctuation = CharacterSet(charactersIn: ",.?!。？！…")
 
     static func names(in raw: String) -> [String]? {
         let normalized = raw.precomposedStringWithCanonicalMapping

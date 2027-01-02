@@ -213,3 +213,103 @@ fn cancelling_during_screen_read_sends_nothing() {
         assert!(taps.lock().unwrap().is_empty());
     });
 }
+
+#[test]
+fn does_not_tap_when_symbols_or_signs_differ() {
+    with_paused_clock(|| async {
+        let stop = Cancel::default();
+        for (label, spoken) in [
+            ("+1", "1"),
+            ("1.5×", "15"),
+            ("$1.00", "100"),
+            ("C++", "C"),
+            ("-1", "1"),
+            ("50%", "50"),
+        ] {
+            let owned = label.to_owned();
+            let (mut session, peer, taps) = setup(PORTRAIT, false, move || {
+                vec![Shown {
+                    kind: BUTTON,
+                    label: owned.clone(),
+                    y: 120,
+                    ..Shown::default()
+                }]
+            });
+            assert_eq!(
+                run_press(&mut session, &[spoken], &stop).await,
+                (Err(NameNotUnique), Delivery::NotSent, None),
+                "{spoken} vs {label}"
+            );
+            peer.take().await;
+            assert!(taps.lock().unwrap().is_empty(), "{spoken} vs {label}");
+        }
+    });
+}
+
+#[test]
+fn timeout_and_revocation_preserve_subsequent_behavior() {
+    with_paused_clock(|| async {
+        let stop = Cancel::default();
+        let (mut session, peer, taps) = setup(PORTRAIT, true, Vec::new);
+        let (fresh_wire, fresh_phone) = phone_showing(PORTRAIT, || {
+            vec![Shown {
+                kind: BUTTON,
+                label: "확인".into(),
+                y: 180,
+                ..Shown::default()
+            }]
+        });
+        tokio::spawn(fresh_phone.serve());
+        session
+            .test
+            .as_ref()
+            .unwrap()
+            .state
+            .lock()
+            .unwrap()
+            .screen_text
+            .push_back(fresh_wire);
+
+        assert_eq!(
+            run_press(&mut session, &["확인"], &stop).await,
+            (Err(NameNotUnique), Delivery::NotSent, None)
+        );
+        let tap_run = Run {
+            step: Step::Tap {
+                id: Uuid::new_v4().to_string(),
+                x: 0.25,
+                y: 0.75,
+            },
+            resolved_bundle_id: None,
+            panel: PANEL,
+        };
+        let (mut delivery, mut detail) = (Delivery::NotSent, None);
+        assert_eq!(
+            session
+                .run(
+                    &tap_run,
+                    &stop,
+                    Deadline::after(60_000_000_000),
+                    &mut delivery,
+                    &mut detail,
+                )
+                .await,
+            Ok(())
+        );
+        assert_eq!(delivery, Delivery::Submitted);
+        assert_eq!(
+            run_press(&mut session, &["확인"], &stop).await,
+            (Ok(()), Delivery::Submitted, None)
+        );
+        session.revoked.cancel();
+        assert_eq!(
+            run_press(&mut session, &["확인"], &stop).await,
+            (Err(Cancelled), Delivery::NotSent, None)
+        );
+        peer.take().await;
+        let recorded = taps.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0], PANEL.point(0.25, 0.75).unwrap());
+        assert_eq!(recorded[1], PANEL.point(0.5, 200.0 / 400.0).unwrap());
+    });
+}

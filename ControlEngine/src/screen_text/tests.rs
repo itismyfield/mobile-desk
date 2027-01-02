@@ -698,7 +698,8 @@ fn only_control_enforces_kind_uniqueness_and_normalization() {
         true,
         vec![elem("Button", "Wi-Fi…", Some((25.0, 35.0)), true, false)],
     );
-    assert_eq!(spaced.only_control(&["wifi".into()]), Some((25.0, 35.0)));
+    assert_eq!(spaced.only_control(&["Wi-Fi".into()]), Some((25.0, 35.0)));
+    assert_eq!(spaced.only_control(&["wifi".into()]), None);
     assert_eq!(spaced.only_control(&["...".into()]), None);
 
     let incomplete = screen(
@@ -706,4 +707,113 @@ fn only_control_enforces_kind_uniqueness_and_normalization() {
         vec![elem("Button", "확인", Some((10.0, 20.0)), true, false)],
     );
     assert_eq!(incomplete.only_control(&["확인".into()]), None);
+}
+
+#[test]
+fn only_control_preserves_signs_decimals_and_operators() {
+    let screen_with = |label: &str| Screen {
+        app: APP,
+        width: 390.0,
+        height: 844.0,
+        complete: true,
+        elements: vec![Element {
+            kind: "Button",
+            label: label.into(),
+            value: None,
+            center: Some((25.0, 35.0)),
+            enabled: true,
+            focused: false,
+            foreign: false,
+        }],
+    };
+
+    for (label, spoken) in [
+        ("+1", "1"),
+        ("-1", "1"),
+        ("−1", "1"),
+        ("1.", "1"),
+        ("1%", "1"),
+        ("1×", "1"),
+        ("1.5×", "15"),
+        ("1.5", "15"),
+        ("1 5", "15"),
+        ("1-5", "15"),
+        ("1/5", "15"),
+        ("1:5", "15"),
+        ("1,5", "15"),
+        ("$1.00", "100"),
+        ("₩100", "100"),
+        ("100%", "100"),
+        ("C++", "C"),
+        ("C#", "C"),
+        ("A+", "A"),
+        ("A-", "A"),
+        ("5!", "5"),
+        ("x!", "x"),
+        ("A-B", "AB"),
+        ("A/B", "AB"),
+        ("A+B", "AB"),
+        ("A&B", "AB"),
+        ("(1)", "1"),
+        ("1...", "1"),
+    ] {
+        assert_eq!(
+            screen_with(label).only_control(&[spoken.into()]),
+            None,
+            "{spoken} must not match {label}"
+        );
+    }
+
+    for (label, spoken) in [
+        ("+1", "+1"),
+        ("-1", "-1"),
+        ("−1", "-1"),
+        ("C++", "c++"),
+        ("100%", "100%"),
+        ("+", "+"),
+        ("OK!", "ok"),
+        ("OK?!", "ok"),
+        ("Done.", "done"),
+        ("More...", "more"),
+        ("확인…", "확인"),
+        ("확인!", "확인"),
+        ("Don’t Allow", "Don't Allow"),
+        ("비밀 버튼", "비밀버튼"),
+        ("1 5", "1  5"),
+    ] {
+        assert_eq!(
+            screen_with(label).only_control(&[spoken.into()]),
+            Some((25.0, 35.0)),
+            "{spoken} must match {label}"
+        );
+    }
+
+    let both = Screen {
+        app: APP,
+        width: 390.0,
+        height: 844.0,
+        complete: true,
+        elements: vec![
+            Element {
+                kind: "Button",
+                label: "+1".into(),
+                value: None,
+                center: Some((10.0, 20.0)),
+                enabled: true,
+                focused: false,
+                foreign: false,
+            },
+            Element {
+                kind: "Button",
+                label: "1".into(),
+                value: None,
+                center: Some((30.0, 40.0)),
+                enabled: true,
+                focused: false,
+                foreign: false,
+            },
+        ],
+    };
+    assert_eq!(both.only_control(&["1".into()]), Some((30.0, 40.0)));
+    assert_eq!(both.only_control(&["+1".into()]), Some((10.0, 20.0)));
 }

@@ -783,6 +783,14 @@ struct CallView: View {
     private var testDiagnosticsSection: some View {
         let diag = runtime.diagnostics
         return Section("통화 진단") {
+            if diag.screenControlStatus != "idle" || !diag.screenControlSteps.isEmpty || !diag.screenControlError.isEmpty {
+                Text("sc=\(diag.screenControlStatus)\(diag.screenControlError.isEmpty ? "" : " err=\(diag.screenControlError)")")
+                    .font(.caption.monospaced())
+                ForEach(Array(diag.screenControlSteps.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.caption2.monospaced())
+                }
+            }
             Picker("영상 시험 모드", selection: Binding(
                 get: { diag.videoMode },
                 set: { diag.videoMode = $0 }
@@ -828,14 +836,6 @@ struct CallView: View {
                     Button("2번 버튼") { Task { _ = await runtime.sendText("Mobile Desk 화면에 어떤 버튼들이 보이는지 먼저 짧게 말해 주고, Mobile Desk의 2번 버튼을 눌러 줘.") } }
                         .buttonStyle(.bordered)
                         .disabled(!interactive)
-                }
-            }
-            if diag.screenControlStatus != "idle" || !diag.screenControlSteps.isEmpty || !diag.screenControlError.isEmpty {
-                Text("sc=\(diag.screenControlStatus)\(diag.screenControlError.isEmpty ? "" : " err=\(diag.screenControlError)")")
-                    .font(.caption.monospaced())
-                ForEach(Array(diag.screenControlSteps.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.caption2.monospaced())
                 }
             }
             if diag.suiteStatus != "idle" || !diag.suiteRecords.isEmpty {

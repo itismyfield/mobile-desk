@@ -1397,7 +1397,12 @@ struct ScreenControlCheck {
             ("Please press the OK button!", ["OK button", "OK"]),
             ("please tap the 7 key please", ["7 key", "7"]),
             ("press Monkey", ["Monkey"]),
-            ("tap Cancel", ["Cancel"])
+            ("tap Cancel", ["Cancel"]),
+            ("Press +1", ["+1"]),
+            ("Press -1", ["-1"]),
+            ("Press C++", ["C++"]),
+            ("Press 100%", ["100%"]),
+            ("tap Wi-Fi", ["Wi-Fi"])
         ]
         for (phrase, expected) in matches {
             check(PressRequest.names(in: phrase) == expected)
@@ -1424,6 +1429,9 @@ struct ScreenControlCheck {
             "확인 눌러 줘. 그리고 저장해",
             "Tap OK, please",
             "Press OK? Now!",
+            "Press 1.5",
+            "… 눌러 줘",
+            "확인… 그리고 저장 눌러 줘",
             "확인\n눌러 줘",
             "확인 눌러 보고 알려 줘",
             "지금 화면에 보이는 설정 탭을 한 번만 눌러 줄 수 있어?",
@@ -1460,8 +1468,14 @@ struct ScreenControlCheck {
         }, goal: { _ in }, act: { _ in .init(succeeded: true, lines: []) }, hardStop: {}, teardown: {},
            onFinish: { outcome, turns, _ in finished.withLock { $0.append((outcome, turns)) } })
         let loop = ScreenControlCallLoop(model: model, instructions: "", hooks: hooks)
-        try await loop.receive(.final("확인 눌러 줘")) { sentCount.withLock { $0 += 1 } }
-        try await loop.receive(.final("tap Done")) { sentCount.withLock { $0 += 1 } }
+        try await loop.receive(.final("확인 눌러 줘")) {
+            check(finished.withLock { $0.count == 1 && $0[0].0 == "press" })
+            sentCount.withLock { $0 += 1 }
+        }
+        try await loop.receive(.final("tap Done")) {
+            check(finished.withLock { $0.count == 2 && $0[1].0 == "press" })
+            sentCount.withLock { $0 += 1 }
+        }
         check(dispatched.withLock { $0 } == [.press(names: ["확인"]), .press(names: ["Done"])])
         check(captures.withLock { $0.isEmpty } && spoken.withLock { $0.isEmpty } && sentCount.withLock { $0 == 2 })
         check(finished.withLock { $0.map(\.0) } == ["press", "press"] && finished.withLock { $0.map(\.1) } == [0, 0])
