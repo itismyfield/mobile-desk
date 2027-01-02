@@ -88,3 +88,22 @@ extension NetworkPlan {
         return settings
     }
 }
+
+extension NEProviderStopReason {
+    var linkEndDetail: String {
+        switch self {
+        case .userInitiated:
+            "user"
+        case .superceded:
+            "other_vpn"
+        case .appUpdate:
+            "app_update"
+        case .configurationDisabled, .configurationRemoved, .configurationFailed, .providerDisabled, .authenticationCanceled:
+            "configuration"
+        case .noNetworkAvailable, .unrecoverableNetworkChange:
+            "no_network"
+        default:
+            "other"
+        }
+    }
+}

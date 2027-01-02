@@ -335,10 +335,13 @@ final class FlowBridge: @unchecked Sendable {
         RouteEngineClearProxy()
     }
 
-    func stop() {
+    func stop(reason: String = "other") {
         RouteEngineSetProxyGoalHandler(nil)
         RouteEngineSetProxyNotifyHandler(nil, nil)
         Self.current.withLock { $0 = nil }
-        RouteEngineStop()
+        var reasonChars = Array(reason.utf8CString)
+        reasonChars.withUnsafeMutableBufferPointer { buf in
+            RouteEngineStop(buf.baseAddress)
+        }
     }
 }

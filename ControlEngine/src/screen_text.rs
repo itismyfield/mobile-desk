@@ -598,7 +598,7 @@ fn flatten(items: &[Item], bounds: Frame) -> Vec<Element> {
 const HOST_API_VERSION: u64 = 7;
 const MAX_ITEMS: usize = 600;
 const MAX_IN_FLIGHT: usize = 64;
-pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(10);
+pub const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 
 struct Header {
@@ -617,6 +617,10 @@ impl Header {
             expects_reply: word(28) == 1,
         }
     }
+}
+
+async fn within<T>(limit: Duration, step: impl Future<Output = Result<T>>) -> Result<T> {
+    timeout(limit, step).await.map_err(|_| Status::Expired)?
 }
 
 pub struct Session<S> {
@@ -643,8 +647,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
         Ok(session)
     }
 
-    pub async fn read(&mut self) -> Result<Screen> {
-        timeout(READ_TIMEOUT, self.walk())
+    pub async fn read(&mut self, silence: Duration) -> Result<Screen> {
+        timeout(READ_TIMEOUT, self.walk(silence))
             .await
             .map_err(|_| Status::Expired)?
     }
@@ -677,8 +681,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             .ok_or(Status::Protocol)
     }
 
-    async fn walk(&mut self) -> Result<Screen> {
-        let app = self.front().await?;
+    async fn walk(&mut self, silence: Duration) -> Result<Screen> {
+        let app = within(silence, self.front()).await?;
         let mut items = Vec::new();
         let mut waiting = VecDeque::from([(None, app)]);
         let mut asked: VecDeque<(Option<usize>, i64)> = VecDeque::new();
@@ -687,14 +691,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
                 let Some((parent, target)) = waiting.pop_front() else {
                     break;
                 };
-                self.send(&request(5, &attribute::ALL, Some(&target))?)
-                    .await?;
+                let request = request(5, &attribute::ALL, Some(&target))?;
+                within(silence, self.send(&request)).await?;
                 asked.push_back((parent, target.pid));
             }
             let Some((parent, pid)) = asked.pop_front() else {
                 break;
             };
-            let Some(answer) = self.answer(5).await? else {
+            let Some(answer) = within(silence, self.answer(5)).await? else {
                 continue;
             };
             let index = items.len();

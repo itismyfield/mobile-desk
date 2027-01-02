@@ -1,5 +1,6 @@
 import PhotosUI
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct Chat: View {
@@ -187,7 +188,8 @@ struct Chat: View {
                     model.showDemo(
                         ChatDemoMode.makeSnapshot(),
                         card: ChatDemoMode.makeCard(),
-                        showsWorkingStatus: ChatDemoMode.showsWorkingStatus
+                        showsWorkingStatus: ChatDemoMode.showsWorkingStatus,
+                        failsSendOffline: ChatDemoMode.failsSendOffline
                     )
                     if ChatDemoMode.showsModelPicker {
                         showingModelPicker = true
@@ -249,6 +251,7 @@ struct Chat: View {
             voice.stop()
         case .endEditing:
             editing = false
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         case .sent:
             AppHaptics.shared.replySent()
         case .sendFailed:
