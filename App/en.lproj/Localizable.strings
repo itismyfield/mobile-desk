@@ -234,9 +234,9 @@
 "bridgeNoMessages" = "No messages yet.";
 "bridgePairToChat" = "Connect Mac Bridge to chat with your agents.";
 "bridgeInvalidAddress" = "Enter an HTTPS Mac Bridge address.";
-"bridgeServerUnreachable" = "Could not reach the Mac Bridge server. Check the address and make sure the bridge is running.";
+"bridgeServerUnreachable" = "Could not reach the server.\nCheck the address and retry.";
 "bridgeRateLimited" = "Too many pairing requests. Try again in a minute.";
-"bridgeSendFailed" = "Couldn’t send your message. Your draft is still here—check the connection and try again.";
+"bridgeSendFailed" = "Couldn’t send your message.";
 "bridgeSendInvalid" = "Couldn’t process this message. Check the text and your Mac Bridge settings.";
 "bridgeSendUnconfirmed" = "Couldn’t confirm delivery. Sending again reuses the same request ID to prevent duplicates.";
 "bridgePostSendRefreshFailed" = "Your message was sent, but recent messages couldn’t refresh. Refresh again in a moment.";

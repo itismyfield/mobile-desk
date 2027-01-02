@@ -234,9 +234,9 @@
 "bridgeNoMessages" = "표시할 대화가 없습니다.";
 "bridgePairToChat" = "Mac 브리지를 연결하면 에이전트와 대화할 수 있습니다.";
 "bridgeInvalidAddress" = "HTTPS Mac 브리지 주소를 입력하세요.";
-"bridgeServerUnreachable" = "Mac 브리지 서버에 연결할 수 없습니다. 주소와 브리지 실행 상태를 확인하세요.";
+"bridgeServerUnreachable" = "서버에 연결할 수 없습니다.\n주소를 확인하고 다시 시도하세요.";
 "bridgeRateLimited" = "요청이 너무 많습니다. 1분 뒤 다시 시도하세요.";
-"bridgeSendFailed" = "보내지 못했습니다. 초안은 그대로 남아 있으니 연결을 확인한 뒤 다시 보내세요.";
+"bridgeSendFailed" = "메시지를 보내지 못했습니다.";
 "bridgeSendInvalid" = "메시지를 처리하지 못했습니다. 내용이나 Mac 브리지 설정을 확인하세요.";
 "bridgeSendUnconfirmed" = "전달됐는지 확인하지 못했습니다. 다시 보내면 같은 식별자로 중복 전달을 막습니다.";
 "bridgePostSendRefreshFailed" = "메시지는 보냈지만 최신 대화를 불러오지 못했습니다. 잠시 후 새로고침해 확인하세요.";
