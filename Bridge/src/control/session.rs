@@ -155,6 +155,9 @@ pub async fn run_command<D: Device>(
                     if let Some(error) = done.screen_error {
                         body["screen_error"] = json!(error);
                     }
+                    if !done.typing_timings.is_empty() {
+                        body["timings"] = json!({ "typing": done.typing_timings });
+                    }
                     Ok(body)
                 }
                 Err(err) => {

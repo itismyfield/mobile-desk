@@ -5,7 +5,7 @@ use crate::{
     proxy::ProxyTunnelInfo,
     route::CheckedStream,
     screen_text,
-    typing::{self, Stopped, Typist},
+    typing::{self, Stopped, TypingTimings, Typist},
 };
 use idevice::{
     ReadWrite, RsdService,
@@ -138,6 +138,9 @@ pub(crate) struct Session {
     keyboard: Option<PreparedKeyboard>,
     screen_text: Option<screen_text::Session<Wire>>,
     screen_failures: u8,
+    after_tap: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
+    last_typing_timings: Option<TypingTimings>,
     #[cfg(test)]
     test: Option<tests::TestDevice>,
 }
@@ -230,6 +233,8 @@ impl Session {
             keyboard: None,
             screen_text: None,
             screen_failures: 0,
+            after_tap: false,
+            last_typing_timings: None,
             #[cfg(test)]
             test: None,
         })
@@ -615,8 +620,18 @@ impl Session {
         error_detail: &mut Option<String>,
     ) -> Result<()> {
         let Step::TypeText { text, .. } = &run.step else {
-            return self.send(run, stop, limit, delivery, error_detail).await;
+            let outcome = self.send(run, stop, limit, delivery, error_detail).await;
+            if outcome.is_ok() {
+                match &run.step {
+                    Step::Tap { .. } => self.after_tap = true,
+                    Step::Wait { .. } => {}
+                    _ => self.after_tap = false,
+                }
+            }
+            return outcome;
         };
+        let expect_keyboard = self.after_tap;
+        self.after_tap = false;
         let deadline = self.deadline.min(limit);
         let mut typist = StepTypist {
             session: self,
@@ -626,12 +641,17 @@ impl Session {
             delivery,
             error_detail,
         };
-        let stopped = typing::type_text(&mut typist, text).await;
+        let stopped = typing::type_text(&mut typist, text, expect_keyboard).await;
         match stopped {
-            Ok(()) => Ok(()),
+            Ok(typed) => {
+                self.last_typing_timings = Some(typed.timings);
+                deadline.check(stop)?;
+                Ok(())
+            }
             Err(Stopped::BeforeSending(error) | Stopped::AfterSending(error)) => Err(error),
             Err(Stopped::FocusLost) => Err(TextUnconfirmed),
-            Err(Stopped::Unconfirmed(_)) => {
+            Err(Stopped::Unconfirmed { timings, .. }) => {
+                self.last_typing_timings = Some(timings);
                 *delivery = Delivery::Failed;
                 Err(TextUnconfirmed)
             }

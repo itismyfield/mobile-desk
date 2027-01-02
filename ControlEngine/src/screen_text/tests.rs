@@ -295,6 +295,7 @@ pub(crate) struct Shown {
     pub(crate) y: i32,
 }
 
+pub(crate) const KEY: i64 = 20;
 pub(crate) const TEXT_FIELD: i64 = 49;
 pub(crate) const IMAGE: i64 = 43;
 
