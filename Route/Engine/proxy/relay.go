@@ -310,6 +310,7 @@ type Relay struct {
 	goalPresented    bool
 	callActive       bool
 	activityTokens   ActivityPushTokens
+	endedActivity    string
 	notifyDedup      notifyDedupRing
 	notifyInflight   map[string]struct{}
 	trust            *Trust
@@ -1073,6 +1074,7 @@ func (r *Relay) Clear() {
 	client := r.attached
 	r.attached = nil
 	r.activityTokens = ActivityPushTokens{}
+	r.endedActivity = ""
 	clearSeq, clearGoal := r.clearGoalLocked()
 	r.mu.Unlock()
 	if client != nil {
@@ -1477,6 +1479,7 @@ func (r *Relay) CloseWithReason(detail string) {
 
 	r.notifyHandler = nil
 	r.activityTokens = ActivityPushTokens{}
+	r.endedActivity = ""
 	clearSeq, clearGoal := r.clearGoalLocked()
 	r.notifyDedup.reset()
 	r.notifyInflight = nil

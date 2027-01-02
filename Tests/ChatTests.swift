@@ -210,6 +210,16 @@ final class ChatTests: XCTestCase {
 
     @MainActor
     func testOfflineSendShowsNoticeNearComposerWithoutScrolling() {
+        checkOfflineSend()
+    }
+
+    @MainActor
+    func testOfflineSendKeepsDraftVisibleAtLargestTextSize() {
+        checkOfflineSend(largestText: true)
+    }
+
+    @MainActor
+    private func checkOfflineSend(largestText: Bool = false) {
         let app = XCUIApplication()
         app.launchArguments = [
             "-AppleLanguages", "(en)",
@@ -217,7 +227,7 @@ final class ChatTests: XCTestCase {
             "-chat-demo",
             "-chat-demo-offline-send"
         ]
-        app.launch()
+        launch(app, largestText: largestText)
 
         let selectAgent = app.buttons["selectAgent"]
         XCTAssertTrue(selectAgent.waitForExistence(timeout: 8))
@@ -240,7 +250,7 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(notice.waitForExistence(timeout: 5), "offline send failure notice must appear")
         XCTAssertGreaterThanOrEqual(
             notice.frame.minY,
-            scrollView.frame.minY,
+            max(scrollView.frame.minY, app.navigationBars.firstMatch.frame.maxY),
             "failure notice must be visible on screen without scrolling to the top (notice: \(notice.frame), scrollView: \(scrollView.frame))"
         )
         XCTAssertLessThanOrEqual(
@@ -253,14 +263,36 @@ final class ChatTests: XCTestCase {
             120,
             "failure notice must be near the composer (notice: \(notice.frame), composer: \(composer.frame))"
         )
+        attach(XCUIScreen.main.screenshot(), named: "Offline send failure")
+        let tabs = app.tabBars.firstMatch
+        let bottom = tabs.exists && tabs.frame.minY > app.frame.midY ? tabs.frame.minY : app.frame.maxY
+        XCTAssertLessThanOrEqual(max(composer.frame.maxY, sendButton.frame.maxY), bottom, "the draft and send button must stay above the tab bar")
         XCTAssertEqual(composer.value as? String, "Offline draft check", "draft must stay in composer after failed send")
     }
 
     @MainActor
-    func testTappingMessageInputNearBottomKeepsLatestReplyAboveKeyboard() throws {
+    private func launch(_ app: XCUIApplication, largestText: Bool) {
+        if largestText {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        }
+        app.launch()
+    }
+
+    @MainActor
+    func testTappingMessageInputNearBottomKeepsLatestReplyAboveKeyboard() {
+        checkKeyboardAtBottom()
+    }
+
+    @MainActor
+    func testLatestReplyAboveKeyboardAtLargestTextSize() {
+        checkKeyboardAtBottom(largestText: true)
+    }
+
+    @MainActor
+    private func checkKeyboardAtBottom(largestText: Bool = false) {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR", "-chat-demo", "-chat-demo-origins"]
-        app.launch()
+        launch(app, largestText: largestText)
 
         let selectAgent = app.buttons["selectAgent"]
         XCTAssertTrue(selectAgent.waitForExistence(timeout: 8))
@@ -300,6 +332,7 @@ final class ChatTests: XCTestCase {
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
+        attach(XCUIScreen.main.screenshot(), named: "Latest reply above keyboard")
         XCTAssertTrue(
             visibleAboveComposer,
             "latest reply must stay visible above the keyboard and composer (latest: \(latestMessage.frame), composer: \(composer.frame), navBarMaxY: \(navBarMaxY))"
@@ -331,12 +364,29 @@ final class ChatTests: XCTestCase {
 
     @MainActor
     func testUnreachableBridgeAddressShowsClearUnclippedError() {
+        checkUnreachableBridge()
+    }
+
+    @MainActor
+    func testUnreachableBridgeAtLargestTextSize() {
+        checkUnreachableBridge(largestText: true)
+    }
+
+    @MainActor
+    private func checkUnreachableBridge(largestText: Bool = false) {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launch()
+        launch(app, largestText: largestText)
 
         let addressField = app.descendants(matching: .any)["bridgeAddress"].firstMatch
         XCTAssertTrue(addressField.waitForExistence(timeout: 8))
+        let scrollView = app.scrollViews["connectionScroll"].firstMatch
+        let composer = app.descendants(matching: .any)["draft"].firstMatch
+        XCTAssertTrue(composer.exists && scrollView.exists)
+        let restingComposerY = composer.frame.minY
+        if addressField.frame.maxY > restingComposerY || !addressField.isHittable {
+            scrollView.swipeUp(velocity: .slow)
+        }
         addressField.tap()
         addressField.typeText("https://nope.invalid:8446")
 
@@ -356,12 +406,10 @@ final class ChatTests: XCTestCase {
             "error must not show the generic pairing status-check message, got: \(status.label)"
         )
 
-        let composer = app.descendants(matching: .any)["draft"].firstMatch
-        let scrollView = app.scrollViews["connectionScroll"].firstMatch
-        XCTAssertTrue(composer.exists && scrollView.exists)
+        attach(XCUIScreen.main.screenshot(), named: "Bridge address error")
         XCTAssertGreaterThanOrEqual(
             status.frame.minY,
-            scrollView.frame.minY,
+            max(scrollView.frame.minY, app.navigationBars.firstMatch.frame.maxY),
             "error text must not be clipped at the top (status: \(status.frame), scrollView: \(scrollView.frame))"
         )
         XCTAssertLessThanOrEqual(
@@ -375,11 +423,11 @@ final class ChatTests: XCTestCase {
             "multi-line error text must not be clipped to a single line (status: \(status.frame))"
         )
         XCTAssertTrue(status.isHittable, "error text must be unobstructed and visible")
-        let window = app.windows.firstMatch
-        XCTAssertGreaterThanOrEqual(
+        XCTAssertEqual(
             composer.frame.minY,
-            window.frame.maxY - 180,
-            "requesting a pairing code should dismiss the address keyboard (composer: \(composer.frame), window: \(window.frame))"
+            restingComposerY,
+            accuracy: 1,
+            "requesting a pairing code should dismiss the address keyboard"
         )
     }
 

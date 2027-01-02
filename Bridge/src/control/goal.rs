@@ -595,6 +595,7 @@ async fn fetch_proxy_get(
     proxy_addr: &str,
     token: &str,
     path: &str,
+    extra_headers: &str,
 ) -> Result<(u16, String), GoalError> {
     let trimmed = proxy_addr.trim();
     if trimmed.is_empty()
@@ -619,7 +620,7 @@ async fn fetch_proxy_get(
         .map_err(|_| GoalError::Transport("connection timed out".to_owned()))?
         .map_err(|e| GoalError::Transport(e.to_string()))?;
     let wire = format!(
-        "GET {path} HTTP/1.1\r\nHost: {trimmed}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {trimmed}\r\nAuthorization: Bearer {token}\r\n{extra_headers}Connection: close\r\n\r\n"
     );
     tokio::time::timeout(GOAL_IO_TIMEOUT, stream.write_all(wire.as_bytes()))
         .await
@@ -658,11 +659,18 @@ async fn fetch_proxy_get(
     }
 }
 
-pub async fn fetch_proxy_activity_tokens(
+pub(crate) async fn fetch_proxy_activity_tokens(
     proxy_addr: &str,
     token: &str,
+    ended_hash: &str,
 ) -> Result<ProxyActivityTokensResponse, GoalError> {
-    let (status_code, body) = fetch_proxy_get(proxy_addr, token, "/proxy/activity-tokens").await?;
+    let extra_headers = if ended_hash.is_empty() {
+        String::new()
+    } else {
+        format!("X-Ended-Activity: {ended_hash}\r\n")
+    };
+    let (status_code, body) =
+        fetch_proxy_get(proxy_addr, token, "/proxy/activity-tokens", &extra_headers).await?;
     match status_code {
         200 | 409 => serde_json::from_str::<ProxyActivityTokensResponse>(&body)
             .map_err(|e| GoalError::Protocol(format!("invalid activity tokens JSON: {e}"))),
@@ -676,7 +684,7 @@ pub async fn fetch_proxy_health(
     proxy_addr: &str,
     token: &str,
 ) -> Result<ProxyHealthResponse, GoalError> {
-    let (status_code, body) = fetch_proxy_get(proxy_addr, token, "/proxy/health").await?;
+    let (status_code, body) = fetch_proxy_get(proxy_addr, token, "/proxy/health", "").await?;
     match status_code {
         200 => serde_json::from_str::<ProxyHealthResponse>(&body)
             .map_err(|e| GoalError::Protocol(format!("invalid health JSON: {e}"))),

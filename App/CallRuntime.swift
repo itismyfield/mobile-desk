@@ -584,16 +584,6 @@ final class CallRuntime: SkydiveCommandHost {
         ControlActivityStopBus.shared.register { [weak self] in
             await self?.stopControlAndPauseMac()
         }
-        let tokenTunnel = connectedTunnel
-        pushTokenObserver.start { snapshot in
-            await tokenTunnel.setActivityPushTokens(ActivityPushTokens(
-                environment: snapshot.environment,
-                bundleID: snapshot.bundleID,
-                pushToStartToken: snapshot.pushToStartToken,
-                activityPushToken: snapshot.activityPushToken,
-                activityID: snapshot.activityID
-            ))
-        }
         #endif
         let machine = CellularControlStartMachine(
             openControlLink: { [weak self] in
