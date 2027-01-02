@@ -111,6 +111,7 @@ class DeviceProjectTests(unittest.TestCase):
         self.assertIn("path: ../Route/Extension", sources)
         self.assertIn("path: ../App/TunnelProtocol.swift", sources)
         self.assertIn("path: ../App/SharedWidgetStore.swift", sources)
+        self.assertIn("path: ../App/DecisionNotification.swift", sources)
         base = block(block(self.route, "settings"), "base")
         self.assertIn("APPLICATION_EXTENSION_API_ONLY: YES", base)
         self.assertIn("SKIP_INSTALL: YES", base)

@@ -1,3 +1,4 @@
+import AppIntents
 import AVFAudio
 import BackgroundTasks
 #if canImport(NetworkExtension)
@@ -331,6 +332,17 @@ struct MobileDesk: App {
             let language = UserDefaults.standard.string(forKey: "language") ?? "auto"
             await sharedInbox.publish(catchUp: catchUp, client: .shared, locale: Self.locale(for: language))
         }
+        let shortcuts = AgentShortcuts(
+            host: runtime, catchUp: catchUp, client: .shared,
+            post: { notification in
+                await withCheckedContinuation { continuation in
+                    notification.post { _ in continuation.resume() }
+                }
+            },
+            show: { [weak runtime] in runtime?.notifications.deliverRoute(.catchUp(decisionID: $0)) }
+        )
+        runtime.notifications.shortcuts = shortcuts
+        AppDependencyManager.shared.add(dependency: shortcuts)
         _catchUpStore = State(initialValue: catchUp)
         _conversations = State(initialValue: conversations)
         _sharedInbox = State(initialValue: sharedInbox)
@@ -511,8 +523,12 @@ struct MobileDesk: App {
                     switch route {
                     case .chat(let agentID, let channelID):
                         chatNavigationRouter.open(agentID: agentID, channelID: channelID)
-                    case .catchUp:
-                        catchUpStore.openDeck(reduceMotion: reduceMotion)
+                    case .catchUp(let decisionID):
+                        if let decisionID {
+                            Task { await catchUpStore.openDecision(decisionID, reduceMotion: reduceMotion) }
+                        } else {
+                            catchUpStore.openDeck(reduceMotion: reduceMotion)
+                        }
                     }
                 }
                 #endif
@@ -540,6 +556,9 @@ struct MobileDesk: App {
             }
             .onChange(of: reduceMotion) { _, newValue in
                 catchUpStore.reduceMotion = newValue
+            }
+            .onChange(of: conversations.agents, initial: true) {
+                MobileDeskAppShortcuts.updateAppShortcutParameters()
             }
             .onChange(of: callRuntime.pendingSetupDestination) { _, _ in
                 handlePendingSetupIfReady()

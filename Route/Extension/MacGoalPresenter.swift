@@ -131,7 +131,6 @@ final class NotificationMacGoalPresenter: MacGoalPresenting {
 #if canImport(UserNotifications) && canImport(os)
 final class SystemMacGoalNotificationSink: MacGoalNotificationSink {
     func ensureStopCategory(categoryIdentifier: String, stopActionIdentifier: String, stopTitle: String) {
-        let center = UNUserNotificationCenter.current()
         let semaphore = DispatchSemaphore(value: 0)
         let stopAction = UNNotificationAction(
             identifier: stopActionIdentifier,
@@ -144,12 +143,7 @@ final class SystemMacGoalNotificationSink: MacGoalNotificationSink {
             intentIdentifiers: [],
             options: []
         )
-        center.getNotificationCategories { existing in
-            var merged = existing.filter { $0.identifier != categoryIdentifier }
-            merged.insert(goalCategory)
-            UNUserNotificationCenter.current().setNotificationCategories(merged)
-            semaphore.signal()
-        }
+        NotificationCategories.register([goalCategory]) { semaphore.signal() }
         _ = semaphore.wait(timeout: .now() + .seconds(2))
     }
 

@@ -570,6 +570,7 @@ async fn run(mut cli: Cli) -> Result<String, CliError> {
                 channel_id,
                 title,
                 body,
+                options: Vec::new(),
             };
             let resp = send_proxy_notification(addr, &token, &payload)
                 .await
