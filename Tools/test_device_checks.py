@@ -16,7 +16,7 @@ class DeviceCheckTests(unittest.TestCase):
         self.assertEqual(self.problems(
             {"open": "app"}, {"open": "calculator"}, {"open": "safari"}, {"tap": "^통화$"},
             {"see": r"^{a * b}\d{2}$", "within": 2.5}, {"gone": "x", "within": 1}, {"share": True}, {"say": "{a}"},
-            {"start": "t"}, {"stop": "t", "max": 9}, {"hang_up": True}, {"clear_calculator": True}, {"restart": True},
+            {"start": "t"}, {"stop": "t", "max": 9}, {"lock": True}, {"hang_up": True}, {"clear_calculator": True}, {"restart": True},
             {"batch": [{"op": "open", "app": "safari"}, {"op": "tap_text", "text": "{a}", "exact": True},
                        {"op": "type", "text": "{a*b}"}, {"op": "wait_for_stable", "timeout_ms": 2000},
                        {"op": "wait_for_text_gone", "text": "x"}]},

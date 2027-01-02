@@ -5,7 +5,7 @@ from pathlib import Path
 FOLDER = Path(__file__).resolve().parents[1] / "Tests/Device"
 APPS = {"app", "calculator", "safari"}
 PATTERNS = {"tap", "see", "gone"}
-FLAGS = {"share", "hang_up", "clear_calculator", "restart"}
+FLAGS = {"share", "hang_up", "clear_calculator", "restart", "lock"}
 STEPS = {"open", "say", "start", "stop", "batch"} | PATTERNS | FLAGS
 LIMITS = {"within", "max"}
 FIELDS = LIMITS | {"timeout_shows"}

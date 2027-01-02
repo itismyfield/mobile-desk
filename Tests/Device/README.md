@@ -10,7 +10,7 @@ Each JSON file here is one check that a runner plays on a test iPad before a cha
 ## Before a check can run
 
 - The iPad and the app use Korean, because steps find things by the text on the screen.
-- The app is signed in to ChatGPT, **ChatGPT** with **화면 조작** (Screen control) is chosen for calls, and device control is set up. `share` cannot start a call in Skydive mode.
+- The app is signed in to ChatGPT, **ChatGPT** with **화면 조작** (Screen control) is chosen for calls, and device control is set up. `screen-sharing-control.json` also needs a Skydive sign-in. It switches to Skydive and restores Screen control afterward.
 - The app is built with the `MOBILE_DESK_DEVICE_CHECK` compilation condition, so nearby voices do not reach the call and the check makes no noise. Typed text works in every call type. Other builds do not change.
 
 | Call type | Microphone | Voice |
@@ -39,7 +39,8 @@ A step is an object with exactly one of these:
 | `tap` | pattern | Scrolls until a label matches, then taps it. The runner refuses labels that sign out, delete, pay, approve, reject, enroll or reset. |
 | `see` | pattern | Waits until the text is on the screen. It does not scroll. |
 | `gone` | pattern | Waits until the text is no longer on the screen. |
-| `share` | `true` | Opens the call tab, starts a screen-sharing call and returns to Mobile Desk. Fails if a call is already on. |
+| `share` | `true` | Opens the call tab and shares the screen. Starts a call or adds sharing to a voice-only call. Fails if the screen is already shared. |
+| `lock` | `true` | Locks the iPad, verifies that it requires a passcode, waits 20 seconds and unlocks it. |
 | `say` | text | Types the text in the call and sends it. Mobile Desk must be open on the call tab. |
 | `hang_up` | `true` | Opens Mobile Desk and ends the call. |
 | `start` | name | Starts a timer. |
@@ -61,6 +62,8 @@ A pattern is a Python regular expression that can match part of a label. Use `^`
 The actions in `batch` are `open`, `tap_text`, `type`, `wait_for_text`, `wait_for_text_gone` and `wait_for_stable`, written as `control-ctl` takes them. `open` takes `"app"` with one of the names above instead of a bundle ID, and `tap_text` needs `"exact": true`. The other steps use a fixed copy of `control-ctl`, so only `batch` checks changes to it.
 
 After the last step, or when a step fails, the runner ends the call and goes to the Home Screen.
+
+In `screen-sharing-control.json`, the runner looks for the paste permission prompt during the `korean` timer. Each `paste_prompt` result reports how many screen samples it checked and whether any showed the prompt. A prompt that appears and disappears between samples can go unnoticed. If the runner identifies a Safari request to paste from the test clipboard, it records the prompt before allowing the paste. The check still requires the exact Korean text and number in Safari. It never submits the text.
 
 ## Example
 
