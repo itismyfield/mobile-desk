@@ -76,11 +76,11 @@ jobs:
         part: [call, chat, rest]
         include:
           - part: call
-            tests: -only-testing:MobileDeskUITests/CallProfileTests -only-testing:MobileDeskUITests/CallViewTests
+            tests: -only-testing:MobileDeskUITests/CallProfileTests -only-testing:MobileDeskUITests/CallViewTests -only-testing:MobileDeskUITests/AutomationsUITests
           - part: chat
-            tests: -only-testing:MobileDeskUITests/ChatTests -only-testing:MobileDeskUITests/LanguageTests
+            tests: -only-testing:MobileDeskUITests/ChatTests -only-testing:MobileDeskUITests/HapticTests
           - part: rest
-            tests: -skip-testing:MobileDeskUITests/CallProfileTests -skip-testing:MobileDeskUITests/CallViewTests -skip-testing:MobileDeskUITests/ChatTests -skip-testing:MobileDeskUITests/LanguageTests -skip-testing:MobileDeskUITests/AccessibilityAuditTests
+            tests: -skip-testing:MobileDeskUITests/CallProfileTests -skip-testing:MobileDeskUITests/CallViewTests -skip-testing:MobileDeskUITests/AutomationsUITests -skip-testing:MobileDeskUITests/ChatTests -skip-testing:MobileDeskUITests/HapticTests -skip-testing:MobileDeskUITests/AccessibilityAuditTests
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:

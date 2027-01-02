@@ -58,6 +58,19 @@ struct CallView: View {
                     }
                     .accessibilityIdentifier("callNotificationReplyNotice")
                 }
+                if let panelNotice = displayedScreenSharePanelNotice {
+                    Label {
+                        Text(verbatim: panelNotice)
+                            .font(.footnote)
+                            .foregroundStyle(.warningText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "rectangle.on.rectangle")
+                            .font(.footnote)
+                            .foregroundStyle(.warningText)
+                    }
+                    .accessibilityIdentifier("callScreenSharePanelNotice")
+                }
                 if let setupNotice = runtime.setupNotice, setupNotice != runtime.inkText {
                     Label {
                         Text(verbatim: setupNotice)
@@ -350,6 +363,18 @@ struct CallView: View {
             return runtime.endedAfterReconnectTimeout ? "callConnectionLost" : "callFailed"
         case .ended: return runtime.connecting ? "callConnecting" : "callEnded"
         }
+    }
+
+    private var displayedScreenSharePanelNotice: String? {
+        if let panelNotice = runtime.screenSharePanelNotice {
+            return panelNotice
+        }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-call-panel-notice-demo") {
+            return runtime.screenSharePanelStillOpenMessage
+        }
+        #endif
+        return nil
     }
 
     private var activeDiagnosticCode: DiagnosticErrorCode? {

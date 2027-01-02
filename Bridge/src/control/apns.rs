@@ -301,7 +301,7 @@ impl std::error::Error for ApnsError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveActivityEventKind {
     Start,
-    Update,
+    Update { goal_changed: bool },
     End,
 }
 
@@ -408,67 +408,45 @@ pub fn build_live_activity_payload(
     title: &str,
     timestamp: u64,
 ) -> Value {
+    let mut aps = json!({
+        "timestamp": timestamp,
+        "content-state": {
+            "active": event != LiveActivityEventKind::End,
+            "goalText": goal,
+            "compactGoal": goal,
+            "source": "homeAgent",
+        }
+    });
     match event {
         LiveActivityEventKind::Start => {
-            let alert = if title == APNS_AGENT_TITLE_LOC_KEY {
-                json!({
-                    "title": {"loc-key": title},
-                    "body": goal,
-                })
-            } else {
-                json!({
-                    "title": title,
-                    "body": goal,
-                })
-            };
-            json!({
-                "aps": {
-                    "timestamp": timestamp,
-                    "event": "start",
-                    "input-push-token": 1,
-                    "stale-date": timestamp.saturating_add(APNS_STALE_AFTER_SECS),
-                    "attributes-type": "ControlActivityAttributes",
-                    "attributes": {
-                        "title": title,
-                        "showBefore": timestamp.saturating_add(APNS_SHOW_WITHIN_SECS),
-                    },
-                    "content-state": {
-                        "active": true,
-                        "goalText": goal,
-                        "compactGoal": goal,
-                        "source": "homeAgent",
-                    },
-                    "alert": alert
-                }
-            })
+            aps["event"] = json!("start");
+            aps["input-push-token"] = json!(1);
+            aps["attributes-type"] = json!("ControlActivityAttributes");
+            aps["attributes"] = json!({
+                "title": title,
+                "showBefore": timestamp.saturating_add(APNS_SHOW_WITHIN_SECS),
+            });
         }
-        LiveActivityEventKind::Update => json!({
-            "aps": {
-                "timestamp": timestamp,
-                "event": "update",
-                "stale-date": timestamp.saturating_add(APNS_STALE_AFTER_SECS),
-                "content-state": {
-                    "active": true,
-                    "goalText": goal,
-                    "compactGoal": goal,
-                    "source": "homeAgent",
-                }
-            }
-        }),
-        LiveActivityEventKind::End => json!({
-            "aps": {
-                "timestamp": timestamp,
-                "event": "end",
-                "dismissal-date": timestamp,
-                "content-state": {
-                    "active": false,
-                    "goalText": goal,
-                    "compactGoal": goal,
-                    "source": "homeAgent",
-                }
-            }
-        }),
+        LiveActivityEventKind::Update { .. } => aps["event"] = json!("update"),
+        LiveActivityEventKind::End => {
+            aps["event"] = json!("end");
+            aps["dismissal-date"] = json!(timestamp);
+            return json!({"aps": aps});
+        }
     }
+    aps["stale-date"] = json!(timestamp.saturating_add(APNS_STALE_AFTER_SECS));
+    if matches!(
+        event,
+        LiveActivityEventKind::Start | LiveActivityEventKind::Update { goal_changed: true }
+    ) {
+        let title = if title == APNS_AGENT_TITLE_LOC_KEY {
+            json!({"loc-key": title})
+        } else {
+            json!(title)
+        };
+        aps["alert"] = json!({"title": title, "body": goal});
+    }
+    json!({"aps": aps})
 }
 
 fn curl_escape_quoted(raw: &str) -> String {
@@ -588,7 +566,7 @@ impl ApnsClient {
         let topic = format!("{effective_bundle}.push-type.liveactivity");
         let priority = match event {
             LiveActivityEventKind::Start
-            | LiveActivityEventKind::Update
+            | LiveActivityEventKind::Update { .. }
             | LiveActivityEventKind::End => "10",
         };
         let curl_cfg = format!(
@@ -666,7 +644,7 @@ impl ApnsClient {
         });
         let event_name = match event {
             LiveActivityEventKind::Start => "start",
-            LiveActivityEventKind::Update => "update",
+            LiveActivityEventKind::Update { .. } => "update",
             LiveActivityEventKind::End => "end",
         };
         if status == 200 {
@@ -849,7 +827,7 @@ mod tests {
             .send_live_activity(
                 &act_tok,
                 "org.example.mobiledesk",
-                LiveActivityEventKind::Update,
+                LiveActivityEventKind::Update { goal_changed: true },
                 "Read forecast",
                 "집 에이전트",
             )
@@ -913,6 +891,19 @@ mod tests {
         assert_eq!(
             localized_start["aps"]["alert"],
             json!({"title": {"loc-key": APNS_AGENT_TITLE_LOC_KEY}, "body": "Check weather"})
+        );
+        let repeated = build_live_activity_payload(
+            LiveActivityEventKind::Update {
+                goal_changed: false,
+            },
+            "Check weather",
+            APNS_AGENT_TITLE_LOC_KEY,
+            1_700_000_001,
+        );
+        assert!(repeated["aps"].get("alert").is_none());
+        assert_eq!(
+            repeated["aps"]["content-state"],
+            localized_start["aps"]["content-state"]
         );
         let localized_end = build_live_activity_payload(
             LiveActivityEventKind::End,
