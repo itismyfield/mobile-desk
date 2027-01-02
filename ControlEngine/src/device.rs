@@ -46,6 +46,7 @@ const DVT: &str = "com.apple.instruments.dtservicehub";
 const GET_DISPLAY: &str = "com.apple.coredevice.feature.getdisplayinfo";
 const LAUNCH: &str = "com.apple.coredevice.feature.launchapplication";
 const FRONT_APP_LIMIT: Duration = Duration::from_millis(300);
+const PRESS_READ_LIMIT: Duration = Duration::from_secs(1);
 const SCREEN_OPEN_LIMIT: Duration = Duration::from_secs(1);
 const SCREEN_ATTEMPTS: u8 = 3;
 
@@ -614,28 +615,63 @@ impl Session {
         delivery: &mut Delivery,
         error_detail: &mut Option<String>,
     ) -> Result<()> {
-        let Step::TypeText { text, .. } = &run.step else {
-            return self.send(run, stop, limit, delivery, error_detail).await;
-        };
-        let deadline = self.deadline.min(limit);
-        let mut typist = StepTypist {
-            session: self,
-            run,
-            stop,
-            deadline,
-            delivery,
-            error_detail,
-        };
-        let stopped = typing::type_text(&mut typist, text).await;
-        match stopped {
-            Ok(()) => Ok(()),
-            Err(Stopped::BeforeSending(error) | Stopped::AfterSending(error)) => Err(error),
-            Err(Stopped::FocusLost) => Err(TextUnconfirmed),
-            Err(Stopped::Unconfirmed(_)) => {
-                *delivery = Delivery::Failed;
-                Err(TextUnconfirmed)
+        match &run.step {
+            Step::PressNamed { names, .. } => {
+                self.press_named(run, names, stop, limit, delivery, error_detail)
+                    .await
             }
+            Step::TypeText { text, .. } => {
+                let deadline = self.deadline.min(limit);
+                let mut typist = StepTypist {
+                    session: self,
+                    run,
+                    stop,
+                    deadline,
+                    delivery,
+                    error_detail,
+                };
+                let stopped = typing::type_text(&mut typist, text).await;
+                match stopped {
+                    Ok(()) => Ok(()),
+                    Err(Stopped::BeforeSending(error) | Stopped::AfterSending(error)) => Err(error),
+                    Err(Stopped::FocusLost) => Err(TextUnconfirmed),
+                    Err(Stopped::Unconfirmed(_)) => {
+                        *delivery = Delivery::Failed;
+                        Err(TextUnconfirmed)
+                    }
+                }
+            }
+            _ => self.send(run, stop, limit, delivery, error_detail).await,
         }
+    }
+
+    async fn press_named(
+        &mut self,
+        run: &Run,
+        names: &[String],
+        stop: &Cancel,
+        limit: Deadline,
+        delivery: &mut Delivery,
+        error_detail: &mut Option<String>,
+    ) -> Result<()> {
+        let deadline = self.deadline.min(limit);
+        deadline.check(stop)?;
+        self.deadline.check(&self.revoked)?;
+        let screen = deadline
+            .run(stop, async {
+                self.ask_screen(PRESS_READ_LIMIT, async |session| {
+                    session.read(PRESS_READ_LIMIT).await
+                })
+                .await
+                .ok_or(NameNotUnique)
+            })
+            .await?;
+        let center = screen.only_control(names).ok_or(NameNotUnique)?;
+        let display = deadline.run(stop, self.display()).await?;
+        let tap = tap_for_screen(&screen, center, display.panel, run.panel, run.step.id()?)?
+            .ok_or(NameNotUnique)?;
+        self.send(&tap, stop, deadline, delivery, error_detail)
+            .await
     }
 
     async fn send(
@@ -726,20 +762,16 @@ impl Typist for StepTypist<'_> {
         Ok(true)
     }
 
-    async fn tap(&mut self, screen: &screen_text::Screen, (x, y): (f64, f64)) -> Result<()> {
+    async fn tap(&mut self, screen: &screen_text::Screen, center: (f64, f64)) -> Result<()> {
         let display = self.deadline.run(self.stop, self.session.display()).await?;
-        if !fills_panel(screen, display.panel)? {
-            return Err(TextUnconfirmed);
-        }
-        let tap = Run {
-            step: Step::Tap {
-                id: Uuid::new_v4().to_string(),
-                x: x / screen.width,
-                y: y / screen.height,
-            },
-            resolved_bundle_id: None,
-            panel: self.run.panel,
-        };
+        let tap = tap_for_screen(
+            screen,
+            center,
+            display.panel,
+            self.run.panel,
+            Uuid::new_v4(),
+        )?
+        .ok_or(TextUnconfirmed)?;
         self.session
             .send(
                 &tap,
@@ -771,6 +803,27 @@ impl Typist for StepTypist<'_> {
             })
             .await
     }
+}
+
+fn tap_for_screen(
+    screen: &screen_text::Screen,
+    (x, y): (f64, f64),
+    display: Panel,
+    panel: Panel,
+    id: Uuid,
+) -> Result<Option<Run>> {
+    if !fills_panel(screen, display)? {
+        return Ok(None);
+    }
+    Ok(Some(Run {
+        step: Step::Tap {
+            id: id.to_string(),
+            x: x / screen.width,
+            y: y / screen.height,
+        },
+        resolved_bundle_id: None,
+        panel,
+    }))
 }
 
 fn fills_panel(screen: &screen_text::Screen, panel: Panel) -> Result<bool> {

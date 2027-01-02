@@ -99,6 +99,7 @@ extension ControlStep {
         switch self {
         case .typeText: "type"
         case .openURL: "open_url"
+        case .press: "press"
         default: String(describing: self)
         }
     }
@@ -122,6 +123,8 @@ extension ControlExecutionResult {
     func deliveredToScreen() throws -> Bool {
         switch self {
         case .completed: return true
+        case .blocked(.nameNotUnique, _):
+            throw ScreenControlError.nameNotUnique
         case .blocked(.textUnconfirmed, let report):
             throw ScreenControlError.textUnconfirmed(sent: report.lastDelivery?.outcome != .notSent)
         case .blocked: return false

@@ -389,6 +389,7 @@ pub struct Element {
     pub center: Option<(f64, f64)>,
     pub enabled: bool,
     pub focused: bool,
+    pub foreign: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -396,7 +397,100 @@ pub struct Screen {
     pub app: i64,
     pub width: f64,
     pub height: f64,
+    pub complete: bool,
     pub elements: Vec<Element>,
+}
+
+fn is_trailing_punctuation(c: char) -> bool {
+    matches!(c, '.' | '?' | '!' | ',' | '。' | '？' | '！' | '…')
+}
+
+fn ends_with_word(text: &str) -> bool {
+    let mut chars = text.chars().rev();
+    let Some(last) = chars.next() else {
+        return false;
+    };
+    if !last.is_alphabetic() {
+        return false;
+    }
+    !last.is_ascii_alphabetic() || chars.next().is_some_and(char::is_alphabetic)
+}
+
+fn normalize_name(text: &str) -> String {
+    let trimmed = text.trim();
+    let stem = trimmed.trim_end_matches(|c: char| is_trailing_punctuation(c) || c.is_whitespace());
+    let trimmed = if ends_with_word(stem) { stem } else { trimmed };
+    let mut out = String::with_capacity(trimmed.len());
+    let mut saw_space = false;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            saw_space = true;
+            continue;
+        }
+        if saw_space && out.chars().next_back().is_some_and(char::is_numeric) && ch.is_numeric() {
+            out.push(' ');
+        }
+        saw_space = false;
+        let ch = match ch {
+            '’' | '‘' => '\'',
+            '“' | '”' => '"',
+            '−' | '‑' => '-',
+            other => other,
+        };
+        out.extend(ch.to_lowercase());
+    }
+    if out.chars().all(is_trailing_punctuation) {
+        return String::new();
+    }
+    out
+}
+
+fn is_pressable(element: &Element) -> bool {
+    element.enabled
+        && (matches!(
+            element.kind,
+            "Button"
+                | "Checkbox"
+                | "Switch"
+                | "Toggle"
+                | "Link"
+                | "Icon"
+                | "MenuItem"
+                | "Cell"
+                | "Tab"
+        ) || takes_text(element.kind)
+            || (element.kind == "Key" && !element.foreign))
+}
+
+impl Screen {
+    pub fn only_control(&self, names: &[String]) -> Option<(f64, f64)> {
+        if !self.complete {
+            return None;
+        }
+        let wanted: Vec<String> = names
+            .iter()
+            .map(|name| normalize_name(name))
+            .filter(|name| !name.is_empty())
+            .collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        let mut matched: Option<Option<(f64, f64)>> = None;
+        for element in &self.elements {
+            if !is_pressable(element) {
+                continue;
+            }
+            let label = normalize_name(&element.label);
+            if label.is_empty() || !wanted.iter().any(|name| name == &label) {
+                continue;
+            }
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(element.center);
+        }
+        matched.flatten()
+    }
 }
 
 struct Item {
@@ -425,7 +519,7 @@ impl Item {
         self.answer.entry(key)?.int().map(|v| v != 0)
     }
 
-    fn element(&self, frame: Option<Frame>, bounds: Frame) -> Option<Element> {
+    fn element(&self, frame: Option<Frame>, bounds: Frame, foreign: bool) -> Option<Element> {
         if self.flag(attribute::VISIBLE) == Some(false) {
             return None;
         }
@@ -469,6 +563,7 @@ impl Item {
             enabled: self.flag(attribute::ENABLED) != Some(false)
                 && traits & traits::NOT_ENABLED == 0,
             focused: self.flag(attribute::FOCUSED) == Some(true),
+            foreign,
         })
     }
 }
@@ -494,7 +589,7 @@ fn flatten(items: &[Item], bounds: Frame) -> Vec<Element> {
                 ..own
             })
         };
-        out.extend(item.element(frame, bounds));
+        out.extend(item.element(frame, bounds, item.pid != app));
         stack.extend(item.children.iter().rev());
     }
     out
@@ -632,6 +727,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             app: items[0].pid,
             width: bounds.width,
             height: bounds.height,
+            complete: waiting.is_empty(),
             elements: flatten(&items, bounds),
         })
     }

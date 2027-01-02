@@ -29,7 +29,7 @@ struct ControlEngineBridge: Sendable {
     enum Status: Int32, Error {
         case ok, invalidRequest, unsupported, blocked, cancelled, expired, transportError
         case trustRejected, identityUnverified, identityMismatch, protocolError, internalError
-        case textUnconfirmed
+        case textUnconfirmed, nameNotUnique
 
         var reason: ControlBlockReason {
             switch self {
@@ -42,6 +42,7 @@ struct ControlEngineBridge: Sendable {
             case .identityUnverified: .identityUnverified
             case .identityMismatch: .identityMismatch
             case .textUnconfirmed: .textUnconfirmed
+            case .nameNotUnique: .nameNotUnique
             default: .driverFailed
             }
         }
@@ -805,6 +806,7 @@ final class ControlEngineWireTransport: ControlWireTransport, @unchecked Sendabl
         case .openURL(let url, let name, _): fields = ["type": "open_url", "url": url, "receiver_name": name]
         case .openSetting(let screen): fields = ["type": "open_setting", "name": screen.rawValue]
         case .wait(let ms): fields = ["type": "wait", "milliseconds": ms]
+        case .press(let names): fields = ["type": "press_named", "names": names]
         }
         fields["id"] = stepID.uuidString
         let input: [String: Any] = [

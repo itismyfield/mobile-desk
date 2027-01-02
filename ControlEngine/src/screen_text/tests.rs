@@ -286,15 +286,32 @@ impl Phone {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Shown {
     pub(crate) kind: i64,
     pub(crate) label: String,
     pub(crate) value: String,
     pub(crate) focused: bool,
+    pub(crate) enabled: bool,
+    pub(crate) foreign: bool,
     pub(crate) y: i32,
 }
 
+impl Default for Shown {
+    fn default() -> Self {
+        Self {
+            kind: 0,
+            label: String::new(),
+            value: String::new(),
+            focused: false,
+            enabled: true,
+            foreign: false,
+            y: 0,
+        }
+    }
+}
+
+pub(crate) const BUTTON: i64 = 9;
+pub(crate) const KEY: i64 = 20;
 pub(crate) const TEXT_FIELD: i64 = 49;
 pub(crate) const IMAGE: i64 = 43;
 
@@ -305,19 +322,37 @@ pub(crate) fn phone_showing(
     let (host, mut phone) = phone();
     phone.tree = Box::new(move || {
         let shown = shown();
-        let ids: Vec<_> = (2..).take(shown.len()).map(|id| (APP, id)).collect();
-        let root = (1, vec![frame(0, 0, width, height), children(&ids)]);
-        let items = shown.into_iter().zip(2..).map(|(item, id)| {
+        let has_foreign = shown.iter().any(|item| item.foreign);
+        let mut ids: Vec<(i64, i64)> = Vec::new();
+        let mut entries: Vec<(i64, Vec<(u64, Node)>)> = Vec::new();
+        let mut next_id = 2_i64;
+        if has_foreign {
+            ids.push((APP, next_id));
+            entries.push((
+                next_id,
+                vec![
+                    (attribute::TRAITS, Node::Int(traits::REMOTE_HOST)),
+                    frame(0, 0, width, height),
+                ],
+            ));
+            next_id += 1;
+        }
+        for item in shown {
+            let pid = if item.foreign { KEYBOARD } else { APP };
+            ids.push((pid, next_id));
             let fields = vec![
                 (attribute::KIND, Node::Int(item.kind)),
                 (attribute::LABEL, text(&item.label)),
                 (attribute::VALUE, text(&item.value)),
                 (attribute::FOCUSED, Node::Bool(item.focused)),
+                (attribute::ENABLED, Node::Bool(item.enabled)),
                 frame(0, item.y, width, 40),
             ];
-            (id, fields)
-        });
-        std::iter::once(root).chain(items).collect()
+            entries.push((next_id, fields));
+            next_id += 1;
+        }
+        let root = (1, vec![frame(0, 0, width, height), children(&ids)]);
+        std::iter::once(root).chain(entries).collect()
     });
     (host, phone)
 }
@@ -347,6 +382,7 @@ async fn reads_text_and_positions_of_the_front_app() {
 
     assert_eq!(screen.app, APP);
     assert_eq!((screen.width, screen.height), (390.0, 844.0));
+    assert!(screen.complete);
     let seen: Vec<_> = screen
         .elements
         .iter()
@@ -358,26 +394,44 @@ async fn reads_text_and_positions_of_the_front_app() {
                 e.center,
                 e.enabled,
                 e.focused,
+                e.foreign,
             )
         })
         .collect();
     assert_eq!(
         seen,
         [
-            ("Text", "설정", None, Some((66.0, 80.0)), true, false),
-            ("Button", "확인", None, Some((60.0, 135.0)), false, false),
+            ("Text", "설정", None, Some((66.0, 80.0)), true, false, false),
+            (
+                "Button",
+                "확인",
+                None,
+                Some((60.0, 135.0)),
+                false,
+                false,
+                false
+            ),
             (
                 "SecureTextField",
                 "암호",
                 None,
                 Some((195.0, 225.0)),
                 true,
-                true
+                true,
+                false
             ),
-            ("Other", "날씨 위젯", None, None, true, false),
-            ("Key", "ㅂ", None, Some((30.0, 530.0)), true, false),
-            ("Other", "1,363", None, Some((195.0, 450.0)), true, false),
-            ("TextView", "", None, Some((190.0, 35.0)), true, true),
+            ("Other", "날씨 위젯", None, None, true, false, true),
+            ("Key", "ㅂ", None, Some((30.0, 530.0)), true, false, true),
+            (
+                "Other",
+                "1,363",
+                None,
+                Some((195.0, 450.0)),
+                true,
+                false,
+                false
+            ),
+            ("TextView", "", None, Some((190.0, 35.0)), true, true, false),
         ]
     );
     assert_eq!(phone.host_version, Some(integer(HOST_API_VERSION)));
@@ -505,4 +559,261 @@ fn refuses_an_archive_that_refers_to_itself() {
     let archive = Archive(vec!["$null".into(), Value::Dictionary(list)]);
     let bytes = archive.finish(Value::Uid(Uid::new(1))).unwrap();
     assert_eq!(unarchive(&bytes), Err(Status::Protocol));
+}
+
+#[tokio::test]
+async fn marks_screen_incomplete_past_item_limit() {
+    let (host, phone) = phone_showing((300, 400), || {
+        (0..MAX_ITEMS)
+            .map(|index| Shown {
+                kind: BUTTON,
+                label: format!("btn{index}"),
+                y: 20,
+                ..Shown::default()
+            })
+            .collect()
+    });
+    tokio::spawn(phone.serve());
+    let mut session = Session::open(host).await.unwrap();
+    let screen = session.read(READ_TIMEOUT).await.unwrap();
+    assert!(!screen.complete);
+    assert_eq!(screen.only_control(&["btn0".into()]), None);
+}
+
+#[test]
+fn only_control_enforces_kind_uniqueness_and_normalization() {
+    let elem = |kind, label: &str, center, enabled, foreign| Element {
+        kind,
+        label: label.into(),
+        value: None,
+        center,
+        enabled,
+        focused: false,
+        foreign,
+    };
+    let screen = |complete, elements| Screen {
+        app: APP,
+        width: 390.0,
+        height: 844.0,
+        complete,
+        elements,
+    };
+
+    for kind in [
+        "Button",
+        "Checkbox",
+        "Switch",
+        "Toggle",
+        "Link",
+        "Icon",
+        "MenuItem",
+        "Cell",
+        "Tab",
+        "TextField",
+        "SecureTextField",
+        "SearchField",
+        "TextView",
+    ] {
+        let s = screen(
+            true,
+            vec![elem(kind, "OK!", Some((10.0, 20.0)), true, false)],
+        );
+        assert_eq!(s.only_control(&["ok".into()]), Some((10.0, 20.0)), "{kind}");
+    }
+    for kind in ["Text", "Image", "Other", "Slider", "PickerWheel"] {
+        let s = screen(
+            true,
+            vec![elem(kind, "OK", Some((10.0, 20.0)), true, false)],
+        );
+        assert_eq!(s.only_control(&["OK".into()]), None, "{kind}");
+    }
+
+    let calc_key = screen(
+        true,
+        vec![elem("Key", "7", Some((50.0, 60.0)), true, false)],
+    );
+    assert_eq!(calc_key.only_control(&["7".into()]), Some((50.0, 60.0)));
+
+    let keyboard_key = screen(
+        true,
+        vec![elem("Key", "ㅂ", Some((50.0, 60.0)), true, true)],
+    );
+    assert_eq!(keyboard_key.only_control(&["ㅂ".into()]), None);
+
+    let web_button = screen(
+        true,
+        vec![elem("Button", "Submit", Some((70.0, 80.0)), true, true)],
+    );
+    assert_eq!(
+        web_button.only_control(&["submit".into()]),
+        Some((70.0, 80.0))
+    );
+
+    let one_disabled = screen(
+        true,
+        vec![
+            elem("Button", "확인", Some((10.0, 20.0)), false, false),
+            elem("Button", "확인", Some((30.0, 40.0)), true, false),
+        ],
+    );
+    assert_eq!(
+        one_disabled.only_control(&["확인".into()]),
+        Some((30.0, 40.0))
+    );
+
+    let duplicate = screen(
+        true,
+        vec![
+            elem("Button", "확인", Some((10.0, 20.0)), true, false),
+            elem("Tab", "확인", Some((30.0, 40.0)), true, false),
+        ],
+    );
+    assert_eq!(duplicate.only_control(&["확인".into()]), None);
+
+    let both_candidates = screen(
+        true,
+        vec![
+            elem("Button", "가을", Some((10.0, 20.0)), true, false),
+            elem("Button", "가", Some((30.0, 40.0)), true, false),
+        ],
+    );
+    assert_eq!(
+        both_candidates.only_control(&["가을".into(), "가".into()]),
+        None
+    );
+
+    let missing_center_alone = screen(true, vec![elem("Button", "확인", None, true, false)]);
+    assert_eq!(missing_center_alone.only_control(&["확인".into()]), None);
+
+    let missing_center_pair = screen(
+        true,
+        vec![
+            elem("Button", "확인", None, true, false),
+            elem("Button", "확인", Some((30.0, 40.0)), true, false),
+        ],
+    );
+    assert_eq!(missing_center_pair.only_control(&["확인".into()]), None);
+
+    let spaced = screen(
+        true,
+        vec![elem("Button", "Wi-Fi…", Some((25.0, 35.0)), true, false)],
+    );
+    assert_eq!(spaced.only_control(&["Wi-Fi".into()]), Some((25.0, 35.0)));
+    assert_eq!(spaced.only_control(&["wifi".into()]), None);
+    assert_eq!(spaced.only_control(&["...".into()]), None);
+
+    let incomplete = screen(
+        false,
+        vec![elem("Button", "확인", Some((10.0, 20.0)), true, false)],
+    );
+    assert_eq!(incomplete.only_control(&["확인".into()]), None);
+}
+
+#[test]
+fn only_control_preserves_signs_decimals_and_operators() {
+    let screen_with = |label: &str| Screen {
+        app: APP,
+        width: 390.0,
+        height: 844.0,
+        complete: true,
+        elements: vec![Element {
+            kind: "Button",
+            label: label.into(),
+            value: None,
+            center: Some((25.0, 35.0)),
+            enabled: true,
+            focused: false,
+            foreign: false,
+        }],
+    };
+
+    for (label, spoken) in [
+        ("+1", "1"),
+        ("-1", "1"),
+        ("−1", "1"),
+        ("1.", "1"),
+        ("1%", "1"),
+        ("1×", "1"),
+        ("1.5×", "15"),
+        ("1.5", "15"),
+        ("1 5", "15"),
+        ("1-5", "15"),
+        ("1/5", "15"),
+        ("1:5", "15"),
+        ("1,5", "15"),
+        ("$1.00", "100"),
+        ("₩100", "100"),
+        ("100%", "100"),
+        ("C++", "C"),
+        ("C#", "C"),
+        ("A+", "A"),
+        ("A-", "A"),
+        ("5!", "5"),
+        ("x!", "x"),
+        ("A-B", "AB"),
+        ("A/B", "AB"),
+        ("A+B", "AB"),
+        ("A&B", "AB"),
+        ("(1)", "1"),
+        ("1...", "1"),
+    ] {
+        assert_eq!(
+            screen_with(label).only_control(&[spoken.into()]),
+            None,
+            "{spoken} must not match {label}"
+        );
+    }
+
+    for (label, spoken) in [
+        ("+1", "+1"),
+        ("-1", "-1"),
+        ("−1", "-1"),
+        ("C++", "c++"),
+        ("100%", "100%"),
+        ("+", "+"),
+        ("OK!", "ok"),
+        ("OK?!", "ok"),
+        ("Done.", "done"),
+        ("More...", "more"),
+        ("확인…", "확인"),
+        ("확인!", "확인"),
+        ("Don’t Allow", "Don't Allow"),
+        ("비밀 버튼", "비밀버튼"),
+        ("1 5", "1  5"),
+    ] {
+        assert_eq!(
+            screen_with(label).only_control(&[spoken.into()]),
+            Some((25.0, 35.0)),
+            "{spoken} must match {label}"
+        );
+    }
+
+    let both = Screen {
+        app: APP,
+        width: 390.0,
+        height: 844.0,
+        complete: true,
+        elements: vec![
+            Element {
+                kind: "Button",
+                label: "+1".into(),
+                value: None,
+                center: Some((10.0, 20.0)),
+                enabled: true,
+                focused: false,
+                foreign: false,
+            },
+            Element {
+                kind: "Button",
+                label: "1".into(),
+                value: None,
+                center: Some((30.0, 40.0)),
+                enabled: true,
+                focused: false,
+                foreign: false,
+            },
+        ],
+    };
+    assert_eq!(both.only_control(&["1".into()]), Some((30.0, 40.0)));
+    assert_eq!(both.only_control(&["+1".into()]), Some((10.0, 20.0)));
 }

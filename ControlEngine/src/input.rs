@@ -184,6 +184,10 @@ pub enum Step {
         id: String,
         milliseconds: u64,
     },
+    PressNamed {
+        id: String,
+        names: Vec<String>,
+    },
 }
 
 impl Drop for Step {
@@ -201,6 +205,11 @@ impl Drop for Step {
             } => {
                 url.zeroize();
                 receiver_name.zeroize()
+            }
+            Self::PressNamed { names, .. } => {
+                for name in names {
+                    name.zeroize();
+                }
             }
             _ => {}
         }
@@ -222,7 +231,8 @@ impl Step {
             | Self::OpenApp { id, .. }
             | Self::OpenUrl { id, .. }
             | Self::OpenSetting { id, .. }
-            | Self::Wait { id, .. } => id,
+            | Self::Wait { id, .. }
+            | Self::PressNamed { id, .. } => id,
         };
         let uuid = Uuid::parse_str(id).map_err(|_| Invalid)?;
         if uuid.is_nil() || id.len() != 36 {
@@ -302,6 +312,9 @@ impl Step {
             Self::OpenSetting { name, .. } => settings_url(name).is_some(),
             Self::Wait { milliseconds, .. } => {
                 *milliseconds > 0 && milliseconds.checked_mul(1_000_000).is_some()
+            }
+            Self::PressNamed { names, .. } => {
+                !names.is_empty() && names.iter().all(|name| label(name))
             }
         };
         if valid { Ok(()) } else { Err(Invalid) }

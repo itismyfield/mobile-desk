@@ -122,6 +122,7 @@ private final class Recorder: Sendable {
             self.add("frame")
             return .init(format: .png, bytes: Data([UInt8(truncatingIfNeeded: self.frozen ? 0 : self.entries.count)]), layout: fullScreen)
         }, look: { desk }, dispatch: { step in
+            if case .press = step { throw ScreenControlError.nameNotUnique }
             self.add(step.screenControlSummary)
             return step != self.failing
         }, speak: { self.add("say " + $0) }, goal: { self.add("goal " + $0) }, act: { request in
@@ -1291,6 +1292,8 @@ struct ScreenControlCheck {
         try await changedScreenIsProgress()
         try await cancelledRequest()
         try await stepLog()
+        try pressRequestTable()
+        try await directPress()
         let vault = Vault()
         let unauthorized = ScreenControlHTTPResponse(status: 401, data: Data())
         let grant = ScreenControlHTTPResponse(status: 200, data: Data(#"{"access_token":"second","refresh_token":"new","expires_in":600}"#.utf8))
@@ -1366,5 +1369,225 @@ struct ScreenControlCheck {
         await loop.close()
         try await loop.receive(.final("ignore"))
         check(events.withLock { $0.suffix(2) } == ["stop","close"])
+    }
+
+    private static func pressRequestTable() throws {
+        let matches: [(String, [String])] = [
+            ("확인 눌러", ["확인"]),
+            ("확인 눌러요", ["확인"]),
+            ("확인 눌러 줘", ["확인"]),
+            ("확인 눌러줘", ["확인"]),
+            ("확인 눌러 줘요", ["확인"]),
+            ("확인 눌러줘요", ["확인"]),
+            ("확인 눌러 주세요.", ["확인"]),
+            ("확인 눌러주세요!", ["확인"]),
+            ("확인 눌러 줄래?", ["확인"]),
+            ("확인 눌러줄래요?", ["확인"]),
+            ("확인 좀 눌러 줘", ["확인"]),
+            ("확인 버튼 좀 눌러", ["확인 버튼", "확인"]),
+            ("확인 버튼을 좀 눌러 줘", ["확인 버튼을", "확인 버튼", "확인"]),
+            ("확인 단추를 눌러", ["확인 단추를", "확인 단추", "확인"]),
+            ("7 키 눌러 줘", ["7 키", "7"]),
+            ("가을 눌러 줘", ["가을", "가"]),
+            ("가을 버튼을 눌러 줘", ["가을 버튼을", "가을 버튼", "가을"]),
+            ("취소 눌러 줘", ["취소"]),
+            ("tap Done", ["Done"]),
+            ("Press 설정", ["설정"]),
+            ("click Save please.", ["Save"]),
+            ("Please press the OK button!", ["OK button", "OK"]),
+            ("please tap the 7 key please", ["7 key", "7"]),
+            ("press Monkey", ["Monkey"]),
+            ("tap Cancel", ["Cancel"]),
+            ("Press +1", ["+1"]),
+            ("Press -1", ["-1"]),
+            ("Press C++", ["C++"]),
+            ("Press 100%", ["100%"]),
+            ("tap Wi-Fi", ["Wi-Fi"])
+        ]
+        for (phrase, expected) in matches {
+            check(PressRequest.names(in: phrase) == expected)
+        }
+        check(!BridgeCallStopDetector.isStopUtterance("취소 눌러 줘"))
+        check(!BridgeCallStopDetector.isStopUtterance("tap Cancel"))
+
+        let rejected = [
+            "",
+            "   ",
+            "확인",
+            "확인 누르지 마",
+            "확인 누르지 마세요",
+            "don't press OK",
+            "do not tap Done",
+            "눌러",
+            "눌러 줘",
+            "좀 눌러 줘",
+            "press",
+            "tap please",
+            "press the",
+            "please tap the please",
+            "설정 열고, 확인 눌러 줘",
+            "확인 눌러 줘. 그리고 저장해",
+            "Tap OK, please",
+            "Press OK? Now!",
+            "Press 1.5",
+            "… 눌러 줘",
+            "확인… 그리고 저장 눌러 줘",
+            "확인\n눌러 줘",
+            "확인 눌러 보고 알려 줘",
+            "지금 화면에 보이는 설정 탭을 한 번만 눌러 줄 수 있어?",
+            "open Settings and tap Wi-Fi",
+            "pressing OK"
+        ]
+        for phrase in rejected {
+            check(PressRequest.names(in: phrase) == nil)
+        }
+        check(ControlStep.press(names: ["비밀 이름"]).screenControlSummary == "press")
+        let aiPress = ScreenControlCommand.parse(#"{"commands":[{"type":"press_named","names":["OK"]}]}"#)
+        if case .malformed = aiPress.first {
+            check(aiPress.count == 1)
+        } else {
+            check(false)
+        }
+    }
+
+    private static func directPress() async throws {
+        let model = ScriptedModel([[.answer("ai-done")]])
+        let dispatched = Mutex<[ControlStep]>([])
+        let captures = Mutex<[LastAction?]>([])
+        let finished = Mutex<[(String, Int)]>([])
+        let spoken = Mutex<[String]>([])
+        let sentCount = Mutex(0)
+        let hooks = ScreenControlCallLoop.Hooks(capture: { action in
+            captures.withLock { $0.append(action) }
+            return ScreenControlFrame(format: .jpeg, bytes: Data([1]), layout: fullScreen)
+        }, look: { desk }, dispatch: { step in
+            dispatched.withLock { $0.append(step) }
+            return true
+        }, speak: { text in
+            spoken.withLock { $0.append(text) }
+        }, goal: { _ in }, act: { _ in .init(succeeded: true, lines: []) }, hardStop: {}, teardown: {},
+           onFinish: { outcome, turns, _ in finished.withLock { $0.append((outcome, turns)) } })
+        let loop = ScreenControlCallLoop(model: model, instructions: "", hooks: hooks)
+        try await loop.receive(.final("확인 눌러 줘")) {
+            check(finished.withLock { $0.count == 1 && $0[0].0 == "press" })
+            sentCount.withLock { $0 += 1 }
+        }
+        try await loop.receive(.final("tap Done")) {
+            check(finished.withLock { $0.count == 2 && $0[1].0 == "press" })
+            sentCount.withLock { $0 += 1 }
+        }
+        check(dispatched.withLock { $0 } == [.press(names: ["확인"]), .press(names: ["Done"])])
+        check(captures.withLock { $0.isEmpty } && spoken.withLock { $0.isEmpty } && sentCount.withLock { $0 == 2 })
+        check(finished.withLock { $0.map(\.0) } == ["press", "press"] && finished.withLock { $0.map(\.1) } == [0, 0])
+        check(await model.turns.isEmpty)
+        try await loop.receive(.final("지금 화면 설명해 줘"))
+        check(captures.withLock { $0.count == 1 && $0[0] != nil })
+        check(await model.turns.count == 1 && spoken.withLock { $0 } == ["ai-done"])
+
+        let fallbackModel = ScriptedModel([[.answer("handled")]])
+        let fallbackCaptures = Mutex<[LastAction?]>([])
+        let fallbackHooks = ScreenControlCallLoop.Hooks(capture: { action in
+            fallbackCaptures.withLock { $0.append(action) }
+            return ScreenControlFrame(format: .jpeg, bytes: Data([2]), layout: fullScreen)
+        }, look: { desk }, dispatch: { step in
+            if case .press = step { throw ScreenControlError.nameNotUnique }
+            return true
+        }, speak: { _ in }, goal: { _ in }, act: { _ in .init(succeeded: true, lines: []) }, hardStop: {}, teardown: {})
+        let fallbackLoop = ScreenControlCallLoop(model: fallbackModel, instructions: "", hooks: fallbackHooks)
+        try await fallbackLoop.receive(.final("비밀버튼 눌러 줘"))
+        let fallbackTurns = await fallbackModel.turns
+        check(fallbackTurns.count == 1 && fallbackTurns[0].failure == nil && fallbackCaptures.withLock { $0.count == 1 && $0[0] == nil })
+
+        let dialogueModel = ScriptedModel([[.ask("어떤 버튼?")], [.answer("알겠어요")]])
+        let dialogueDispatched = Mutex<[ControlStep]>([])
+        let dialogueHooks = ScreenControlCallLoop.Hooks(capture: { _ in
+            ScreenControlFrame(format: .jpeg, bytes: Data([3]), layout: fullScreen)
+        }, look: { desk }, dispatch: { step in
+            dialogueDispatched.withLock { $0.append(step) }
+            return true
+        }, speak: { _ in }, goal: { _ in }, act: { _ in .init(succeeded: true, lines: []) }, hardStop: {}, teardown: {})
+        let dialogueLoop = ScreenControlCallLoop(model: dialogueModel, instructions: "", hooks: dialogueHooks)
+        try await dialogueLoop.receive(.final("작업해 줘"))
+        try await dialogueLoop.receive(.final("확인 눌러 줘"))
+        check(dialogueDispatched.withLock { $0.isEmpty })
+        let dialogueTurns = await dialogueModel.turns
+        check(dialogueTurns.count == 2 && dialogueTurns[1].dialogue.first?.question == "어떤 버튼?")
+
+        let notSentModel = ScriptedModel([[.fail("no image")]])
+        let notSentHooks = ScreenControlCallLoop.Hooks(capture: { _ in
+            ScreenControlFrame(format: .jpeg, bytes: Data([4]), layout: fullScreen)
+        }, look: { desk }, dispatch: { _ in
+            throw ScreenControlError.notSent("the developer disk image is not mounted")
+        }, speak: { _ in }, goal: { _ in }, act: { _ in .init(succeeded: true, lines: []) }, hardStop: {}, teardown: {})
+        try await ScreenControlCallLoop(model: notSentModel, instructions: "", hooks: notSentHooks).receive(.final("비밀이름 눌러 줘"))
+        let notSentFailure = await notSentModel.turns.first?.failure ?? ""
+        check(notSentFailure == "press was not sent because the developer disk image is not mounted." && !notSentFailure.contains("비밀이름"))
+
+        let uncertainModel = ScriptedModel([[.answer("checked")]])
+        let uncertainCaptures = Mutex<[LastAction?]>([])
+        let uncertainHooks = ScreenControlCallLoop.Hooks(capture: { action in
+            uncertainCaptures.withLock { $0.append(action) }
+            return ScreenControlFrame(format: .jpeg, bytes: Data([5]), layout: fullScreen)
+        }, look: { desk }, dispatch: { _ in false }, speak: { _ in }, goal: { _ in },
+           act: { _ in .init(succeeded: true, lines: []) }, hardStop: {}, teardown: {})
+        try await ScreenControlCallLoop(model: uncertainModel, instructions: "", hooks: uncertainHooks).receive(.final("비밀이름 눌러 줘"))
+        let uncertainFailure = await uncertainModel.turns.first?.failure ?? ""
+        check(uncertainFailure == "press failed and may have partly run." && !uncertainFailure.contains("비밀이름"))
+        check(uncertainCaptures.withLock { $0.count == 1 && $0[0] != nil })
+
+        let stoppedModel = ScriptedModel([[.answer("never")]])
+        let stoppedFinished = Mutex(0)
+        let entered = Mutex<CheckedContinuation<Void, Never>?>(nil)
+        let started = Mutex(false)
+        let stoppedHooks = ScreenControlCallLoop.Hooks(capture: { _ in
+            ScreenControlFrame(format: .jpeg, bytes: Data([6]), layout: fullScreen)
+        }, look: { desk }, dispatch: { _ in
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    started.withLock { $0 = true }
+                    entered.withLock { $0 = continuation }
+                }
+            } onCancel: {
+                entered.withLock { $0.take() }?.resume()
+            }
+            try Task.checkCancellation()
+            return true
+        }, speak: { _ in }, goal: { _ in }, act: { _ in .init(succeeded: true, lines: []) }, hardStop: {}, teardown: {},
+           onFinish: { _, _, _ in stoppedFinished.withLock { $0 += 1 } })
+        let stoppedLoop = ScreenControlCallLoop(model: stoppedModel, instructions: "", hooks: stoppedHooks)
+        let inflight = Task { try await stoppedLoop.receive(.final("확인 눌러 줘")) }
+        try await eventually { started.withLock { $0 } }
+        try await stoppedLoop.receive(.final("멈춰"))
+        do {
+            try await inflight.value
+            check(false)
+        } catch is CancellationError {}
+        check(await stoppedModel.turns.isEmpty && stoppedFinished.withLock { $0 == 0 })
+
+        let interruptedModel = ScriptedModel([[.answer("after interrupt")]])
+        let started2 = Mutex(false)
+        let entered2 = Mutex<CheckedContinuation<Void, Never>?>(nil)
+        let interruptedHooks = ScreenControlCallLoop.Hooks(capture: { _ in
+            ScreenControlFrame(format: .jpeg, bytes: Data([7]), layout: fullScreen)
+        }, look: { desk }, dispatch: { _ in
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    started2.withLock { $0 = true }
+                    entered2.withLock { $0 = continuation }
+                }
+            } onCancel: {
+                entered2.withLock { $0.take() }?.resume()
+            }
+            try Task.checkCancellation()
+            return true
+        }, speak: { _ in }, goal: { _ in }, act: { _ in .init(succeeded: true, lines: []) }, hardStop: {}, teardown: {})
+        let interruptedLoop = ScreenControlCallLoop(model: interruptedModel, instructions: "", hooks: interruptedHooks)
+        let firstReq = Task { try await interruptedLoop.receive(.final("확인 눌러 줘")) }
+        try await eventually { started2.withLock { $0 } }
+        try await interruptedLoop.receive(.final("취소 눌러 줘"))
+        _ = try? await firstReq.value
+        let interruptedTurns = await interruptedModel.turns
+        check(interruptedTurns.count == 1 && interruptedTurns[0].dialogue.first?.request == "확인 눌러 줘"
+              && interruptedTurns[0].failure == "press may have partly run.")
     }
 }

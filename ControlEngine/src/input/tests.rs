@@ -692,3 +692,33 @@ async fn iphone_pro_1206x2622_app_switcher_uses_device_panel_and_end_hold_cancel
         Some(&Event::Contact(expected_end, false))
     );
 }
+
+#[test]
+fn press_named_validates_names() {
+    let id = Uuid::new_v4();
+    let ok = run(json!({"type":"press_named","names":["확인 버튼","확인"]}));
+    assert!(
+        ok.step
+            == Step::PressNamed {
+                id: ok.step.id().unwrap().to_string(),
+                names: vec!["확인 버튼".into(), "확인".into()],
+            }
+    );
+    for names in [
+        json!([]),
+        json!([""]),
+        json!(["   "]),
+        json!(["확인", ""]),
+        json!(["확인\n버튼"]),
+        json!(["확인\0"]),
+    ] {
+        assert_eq!(
+            Run::parse(
+                &bytes(json!({"id":id,"type":"press_named","names":names})),
+                id
+            )
+            .err(),
+            Some(Invalid)
+        );
+    }
+}

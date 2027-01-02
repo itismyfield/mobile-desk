@@ -294,7 +294,7 @@ final class LiveControlDriver: ControlActionDriver {
         guard let runner = pinned else { return reject(.notArmed) }
         let result = await runner.execute(resolved.step, stepID: stepID, screenRevision: screenRevision, deadline: deadline)
         if !reopened, result.outcome == .notSent,
-           let reason = result.reason, [.routeLost, .driverFailed, .notArmed].contains(reason),
+           let reason = result.reason, [.routeLost, .driverFailed, .notArmed, .expired].contains(reason),
            !closed, !Task.isCancelled, ContinuousClock.now < deadline {
             await resetConnection()
             if let retryReason = await prepareConnection(limit: deadline) {

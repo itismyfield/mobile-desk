@@ -2,6 +2,7 @@ use super::hid_peer::{HidPeer, Input, Received, with_paused_clock};
 use super::*;
 use idevice::RemoteXpcClient;
 
+mod press;
 mod typing;
 
 pub(crate) const PANEL: Panel = Panel {

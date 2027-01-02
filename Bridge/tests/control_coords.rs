@@ -2672,11 +2672,13 @@ fn screen_text_is_tappable_only_when_it_matches_the_display() {
         center,
         enabled,
         focused: false,
+        foreign: false,
     };
     let screen = |width, height| Screen {
         app: 1,
         width,
         height,
+        complete: true,
         elements: vec![
             element("Text", "확인", Some((50.0, 100.0)), true),
             element("Button", "확인", Some((60.0, 200.0)), true),

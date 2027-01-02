@@ -18,7 +18,8 @@ _Static_assert(offsetof(md_control_completion, result) == 48, "result");
 _Static_assert(MD_CONTROL_NOT_SENT == 0 && MD_CONTROL_ACCEPTED == 1 &&
                MD_CONTROL_FAILED == 2 && MD_CONTROL_UNCERTAIN == 3, "legacy delivery");
 _Static_assert(MD_CONTROL_SUBMITTED == 4, "submitted");
-_Static_assert(MD_CONTROL_INTERNAL_ERROR == 11 && MD_CONTROL_TEXT_UNCONFIRMED == 12, "status");
+_Static_assert(MD_CONTROL_INTERNAL_ERROR == 11 && MD_CONTROL_TEXT_UNCONFIRMED == 12 &&
+               MD_CONTROL_NAME_NOT_UNIQUE == 13, "status");
 _Static_assert(MD_CONTROL_CLOSE == 6 && MD_CONTROL_ATTACH == 7, "kinds");
 
 typedef struct {
