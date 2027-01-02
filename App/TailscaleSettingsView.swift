@@ -38,7 +38,8 @@ struct TailscaleSettingsView: View {
     @State private var errorMessage: String?
     @State private var errorCode: DiagnosticErrorCode?
     @State private var noticeMessage: String?
-    @State private var postLoginPoll: Task<Void, Never>?
+    @State private var tailscaleWatch: Task<Void, Never>?
+    @State private var isShown = false
     private enum TaildropDeleteTarget {
         case staged(TaildropFile)
         case saved(SavedTaildropFile)
@@ -174,6 +175,14 @@ struct TailscaleSettingsView: View {
                 LabeledContent(t("Status", "상태"), value: proxyStatusLabel)
                     .accessibilityIdentifier("proxyRelayStatusValue")
 
+                if let lastLinkEnd = proxyStatus?.linkEnds.first {
+                    LabeledContent(
+                        t("Last Disconnect", "마지막 끊김"),
+                        value: lastLinkEnd.formattedSummary(isKorean: isKorean)
+                    )
+                    .accessibilityIdentifier("proxyLastLinkEndValue")
+                }
+
                 if shouldShowAirplaneModeHint {
                     Label(
                         t("Turn Airplane Mode on briefly, then off.", "비행기 모드를 잠깐 켰다 끄세요"),
@@ -202,6 +211,18 @@ struct TailscaleSettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondaryText)
                         .accessibilityIdentifier("proxyMacPeersVPNHint")
+                } else if isCheckingTailscale && peerPartition.primary.isEmpty && peerPartition.others.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text(AppStrings.text(
+                            "tailscaleMacsChecking",
+                            defaultValue: "Checking for Macs on this Tailscale network…"
+                        ))
+                        .font(.footnote)
+                        .foregroundStyle(.secondaryText)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("proxyMacPeersChecking")
                 } else if peerPartition.primary.isEmpty && peerPartition.others.isEmpty {
                     Text(t("No Macs found on this Tailscale network.", "이 Tailscale 네트워크에서 Mac을 찾지 못했습니다."))
                         .font(.footnote)
@@ -282,15 +303,25 @@ struct TailscaleSettingsView: View {
         .navigationTitle(Text(verbatim: "Mobile Desk VPN"))
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            isShown = true
             startNetworkPathMonitor()
+            #if os(iOS) && canImport(NetworkExtension)
+            let connections = TunnelVPNStatus.connections()
             await refresh()
+            for await _ in connections where !busy {
+                await refresh()
+            }
+            #else
+            await refresh()
+            #endif
         }
         .task(id: phase) {
             guard phase == .active else { return }
             await followProxyStatus()
         }
         .onDisappear {
-            cancelPostLoginPolling()
+            isShown = false
+            cancelTailscaleWatch()
             cancelBridgePeerProbing()
             stopNetworkPathMonitor()
         }
@@ -590,6 +621,10 @@ struct TailscaleSettingsView: View {
         #endif
     }
 
+    private var isCheckingTailscale: Bool {
+        isConnected && status?.isWaitingForTailscale != false
+    }
+
     private var canStopVPN: Bool {
         #if canImport(NetworkExtension)
         vpnStatus == .connected || vpnStatus == .connecting || vpnStatus == .reasserting
@@ -616,7 +651,11 @@ struct TailscaleSettingsView: View {
     }
 
     private var tailscaleStateLabel: String {
-        guard let state = status?.state, !state.isEmpty else {
+        let state = status?.state ?? ""
+        if isCheckingTailscale && (state.isEmpty || state == "NoState") {
+            return AppStrings.text("tailscaleStateChecking", defaultValue: "Checking…")
+        }
+        guard !state.isEmpty else {
             return t("Not Running", "미실행")
         }
         switch state {
@@ -639,7 +678,7 @@ struct TailscaleSettingsView: View {
     }
 
     private var peersLabel: String {
-        guard let count = status?.peers else { return "—" }
+        guard let count = status?.peers, count > 0 || !isCheckingTailscale else { return "—" }
         return "\(count)"
     }
 
@@ -760,6 +799,16 @@ struct TailscaleSettingsView: View {
         probingBridgePeers = false
     }
 
+    #if canImport(NetworkExtension)
+    private func show(_ current: TunnelStatus) {
+        status = current
+        if tailscaleWatch == nil || !current.isWaitingForTailscale {
+            startBridgePeerProbing(peers: current.peerList)
+        }
+        watchTailscale()
+    }
+    #endif
+
     private func startBridgePeerProbing(peers: [TailscalePeer]) {
         cancelBridgePeerProbing()
         let candidates = TailscalePeer.filterMacPeers(peers)
@@ -867,6 +916,37 @@ struct TailscaleSettingsView: View {
     }
 
     private func refresh() async {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-vpn-link-demo") {
+            #if canImport(NetworkExtension)
+            vpnStatus = .connected
+            #endif
+            isEnrolled = true
+            let nowEpoch = Int64(Date().timeIntervalSince1970)
+            proxyStatus = TunnelProxyStatus(
+                innerConnected: true,
+                innerUptimeSecs: 720,
+                reconnectCount: 2,
+                clientAttached: false,
+                configured: true,
+                listenPort: 49202,
+                footprint: 12_500_000,
+                peakFootprint: 15_000_000,
+                turn: ControlTurn(agent: "Desk", task: "Calendar", since: nowEpoch - 120, key: "demo"),
+                waiting: 2,
+                linkEnds: [
+                    TunnelLinkEndRecord(
+                        reason: "vpn_stopped",
+                        detail: "user",
+                        openedAt: nowEpoch - 12_000,
+                        endedAt: nowEpoch - 480,
+                        lifetimeSecs: 11_520
+                    )
+                ]
+            )
+            return
+        }
+        #endif
         isEnrolled = (try? ControlTrustStore.default.load()) != nil
         #if canImport(NetworkExtension)
         guard let id = TunnelIPC.providerBundleIdentifier() else {
@@ -886,15 +966,14 @@ struct TailscaleSettingsView: View {
             if let saved, saved.connection.status == .connected {
                 let ipc = TunnelIPC(manager: saved, ports: { _ in nil })
                 let current = try await ipc.status()
-                status = current
-                startBridgePeerProbing(peers: current.peerList)
+                show(current)
                 await loadTaildrop(ipc)
                 if let synced = await TunnelProxyProvisioner.syncIfReady() {
                     proxyStatus = synced
                 } else {
                     proxyStatus = try? await ipc.proxyStatus()
                 }
-                if !busy {
+                if !busy, saved.connection.status == .connected {
                     if TunnelIPC.shouldEnableOnDemand(tailscaleState: current.state) {
                         try? await TunnelIPC.setOnDemand(saved, enabled: true)
                     } else if current.state == "NeedsLogin" {
@@ -912,10 +991,13 @@ struct TailscaleSettingsView: View {
             errorMessage = nil
             errorCode = nil
         } catch {
+            guard !Task.isCancelled else { return }
+            status = nil
             taildrop = nil
             await reloadSavedFiles()
             errorMessage = describe(error)
             errorCode = DiagnosticErrorCode.forVPNError(error)
+            watchTailscale()
         }
         #else
         await reloadSavedFiles()
@@ -1062,6 +1144,7 @@ struct TailscaleSettingsView: View {
             vpnStatus = .connected
             return existing
         }
+        status = nil
         let started = try await TunnelIPC.start(providerBundleIdentifier: id)
         manager = started
         vpnStatus = started.connection.status
@@ -1078,26 +1161,31 @@ struct TailscaleSettingsView: View {
     }
     #endif
 
-    private func cancelPostLoginPolling() {
-        postLoginPoll?.cancel()
-        postLoginPoll = nil
+    private func cancelTailscaleWatch() {
+        tailscaleWatch?.cancel()
+        tailscaleWatch = nil
     }
 
-    private func startPostLoginPolling() {
-        cancelPostLoginPolling()
-        postLoginPoll = Task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                if Task.isCancelled { break }
+    #if canImport(NetworkExtension)
+    private func watchTailscale(throughLogin: Bool = false) {
+        if throughLogin { cancelTailscaleWatch() }
+        guard isShown, tailscaleWatch == nil, throughLogin || isCheckingTailscale else { return }
+        tailscaleWatch = Task {
+            repeat {
+                guard let active = manager else { break }
+                await TunnelIPC(manager: active, ports: { _ in nil }).waitForTailscale(
+                    throughLogin: throughLogin,
+                    isConnected: { active.connection.status == .connected },
+                    update: show
+                )
+                guard !Task.isCancelled else { return }
                 await refresh()
-                if !isConnected { break }
-                if let current = status, current.state == "Running", !current.selfName.isEmpty {
-                    break
-                }
-            }
-            postLoginPoll = nil
+                guard !Task.isCancelled else { return }
+            } while isCheckingTailscale
+            tailscaleWatch = nil
         }
     }
+    #endif
 
     private func startVPN() async {
         #if canImport(NetworkExtension)
@@ -1110,8 +1198,7 @@ struct TailscaleSettingsView: View {
             let active = try await ensureConnected()
             let ipc = TunnelIPC(manager: active, ports: { _ in nil })
             let current = try await ipc.status()
-            status = current
-            startBridgePeerProbing(peers: current.peerList)
+            show(current)
             await loadTaildrop(ipc)
             isEnrolled = (try? ControlTrustStore.default.load()) != nil
             if let synced = await TunnelProxyProvisioner.syncIfReady() {
@@ -1119,21 +1206,20 @@ struct TailscaleSettingsView: View {
             } else {
                 proxyStatus = try? await ipc.proxyStatus()
             }
-            if TunnelIPC.shouldEnableOnDemand(tailscaleState: current.state) {
+            if let state = status?.state, TunnelIPC.shouldEnableOnDemand(tailscaleState: state) {
                 try? await TunnelIPC.setOnDemand(active, enabled: true)
-            } else if current.state == "Starting" {
-                startPostLoginPolling()
             }
         } catch {
             errorMessage = describe(error, saving: true)
             errorCode = DiagnosticErrorCode.forVPNError(error, saving: true)
+            watchTailscale()
         }
         #endif
     }
 
     private func stopVPN() async {
         #if canImport(NetworkExtension)
-        cancelPostLoginPolling()
+        cancelTailscaleWatch()
         cancelBridgePeerProbing()
         respondingBridgeIPs = []
         busy = true
@@ -1193,9 +1279,7 @@ struct TailscaleSettingsView: View {
             await loadTaildrop(ipc)
             if initial.state == "Running" {
                 try? await TunnelIPC.setOnDemand(active, enabled: true)
-                if initial.selfName.isEmpty {
-                    startPostLoginPolling()
-                }
+                await refresh()
                 return
             }
             let deadline = ContinuousClock.now + .seconds(10)
@@ -1204,31 +1288,31 @@ struct TailscaleSettingsView: View {
                 status = current
                 if current.state == "Running" {
                     try? await TunnelIPC.setOnDemand(active, enabled: true)
-                    if current.selfName.isEmpty {
-                        startPostLoginPolling()
-                    }
+                    await refresh()
                     return
                 }
                 if current.state == "NeedsLogin", let url = try await ipc.loginURL() {
                     openURL(url)
                     status = try? await ipc.status()
-                    startPostLoginPolling()
+                    watchTailscale(throughLogin: true)
                     return
                 }
                 try await Task.sleep(for: .milliseconds(300))
             }
             errorMessage = t("Timed out waiting for Tailscale login URL.", "Tailscale 로그인 URL 대기 시간이 초과되었습니다.")
             errorCode = .vpnLoginTimeout
+            watchTailscale()
         } catch {
             errorMessage = describe(error, saving: true)
             errorCode = DiagnosticErrorCode.forVPNError(error, saving: true)
+            watchTailscale()
         }
         #endif
     }
 
     private func signOut() async {
         #if canImport(NetworkExtension)
-        cancelPostLoginPolling()
+        cancelTailscaleWatch()
         cancelBridgePeerProbing()
         respondingBridgeIPs = []
         busy = true

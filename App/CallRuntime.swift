@@ -210,6 +210,7 @@ final class CallRuntime: SkydiveCommandHost {
     private let memoryGraceTimeout: Duration
     let memoryNoticeDuration: Duration
     let networkMonitor: (any NetworkPathObserving)?
+    let customProxyInnerConnected: (@MainActor () async -> Bool)?
     let customPrewarmControlLink: (@MainActor () async throws -> Void)?
     let customClosePrewarmedLink: (@MainActor () async -> Void)?
     var cellularMachine: CellularControlStartMachine?
@@ -425,6 +426,7 @@ final class CallRuntime: SkydiveCommandHost {
         idleNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         isMicrophoneActive: (@MainActor () -> Bool)? = nil,
         networkMonitor: (any NetworkPathObserving)? = nil,
+        proxyInnerConnected: (@MainActor () async -> Bool)? = nil,
         prewarmControlLink: (@MainActor () async throws -> Void)? = nil,
         closePrewarmedLink: (@MainActor () async -> Void)? = nil,
         onCellularNotification: (@MainActor (CellularControlNotification) -> Void)? = nil,
@@ -512,6 +514,7 @@ final class CallRuntime: SkydiveCommandHost {
         self.memoryGraceTimeout = memoryGraceTimeout
         self.memoryNoticeDuration = memoryNoticeDuration
         self.networkMonitor = networkMonitor
+        self.customProxyInnerConnected = proxyInnerConnected
         self.customPrewarmControlLink = prewarmControlLink
         self.customClosePrewarmedLink = closePrewarmedLink
         self.cellularNotificationCallback = onCellularNotification
@@ -877,6 +880,7 @@ final class CallRuntime: SkydiveCommandHost {
             (callAISelection.backend == .pcAgent || callAISelection.unknownBackendRawValue != nil) {
             if pcBridgeProbe != nil {
                 await refreshPCBridgeStatus()
+                try Task.checkCancellation()
             }
             switch CallAISelectionStore.evaluateStart(selection: callAISelection, bridgeStatus: pcBridgeStatus) {
             case .blockedUnsupportedBackend:

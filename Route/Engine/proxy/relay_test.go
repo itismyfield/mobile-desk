@@ -2404,14 +2404,20 @@ func (c *closeTrackingConn) Close() error {
 
 func TestEnsureInnerDropsSessionWhenConfigChangesMidDial(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		clear       bool
-		reconfigure bool
-		wantErr     error
+		name           string
+		clear          bool
+		reconfigure    bool
+		changePorts    bool
+		changeTrust    bool
+		wantErr        error
+		wantStaleClose bool
+		wantConnected  bool
 	}{
-		{name: "clear", clear: true, wantErr: ErrNotConfigured},
-		{name: "configure", reconfigure: true},
-		{name: "clear then configure", clear: true, reconfigure: true},
+		{name: "clear", clear: true, wantErr: ErrNotConfigured, wantStaleClose: true, wantConnected: false},
+		{name: "configure same", reconfigure: true, wantStaleClose: false, wantConnected: true},
+		{name: "configure changed ports", reconfigure: true, changePorts: true, wantStaleClose: true, wantConnected: true},
+		{name: "configure changed trust", reconfigure: true, changeTrust: true, wantStaleClose: true, wantConnected: true},
+		{name: "clear then configure", clear: true, reconfigure: true, wantStaleClose: true, wantConnected: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rawTrust, hostPub, peerPriv, hostID, peerID := makeTestTrust(t)
@@ -2419,9 +2425,11 @@ func TestEnsureInnerDropsSessionWhenConfigChangesMidDial(t *testing.T) {
 			dialEntered := make(chan struct{})
 			releaseDial := make(chan struct{})
 			var stale atomic.Pointer[closeTrackingConn]
+			var activeDev atomic.Pointer[mockRemotePairingDevice]
+			activeDev.Store(dev)
 			relay := NewRelay(func(ctx context.Context, port uint16) (net.Conn, error) {
-				conn, err := dev.dial(ctx, port)
-				if err != nil || port != dev.tunnelPort {
+				conn, err := activeDev.Load().dial(ctx, port)
+				if err != nil || port != activeDev.Load().tunnelPort {
 					return conn, err
 				}
 				tracked := &closeTrackingConn{Conn: conn}
@@ -2449,7 +2457,19 @@ func TestEnsureInnerDropsSessionWhenConfigChangesMidDial(t *testing.T) {
 				relay.Clear()
 			}
 			if tc.reconfigure {
-				if err := relay.Configure(rawTrust, []uint16{49152}, nil); err != nil {
+				nextTrust := rawTrust
+				nextPorts := []uint16{49152}
+				if tc.changePorts {
+					nextPorts = []uint16{49152, 55000}
+				}
+				if tc.changeTrust {
+					var nextHostPub ed25519.PublicKey
+					var nextPeerPriv ed25519.PrivateKey
+					var nextHostID, nextPeerID string
+					nextTrust, nextHostPub, nextPeerPriv, nextHostID, nextPeerID = makeTestTrust(t)
+					activeDev.Store(newMockDevice(nextHostPub, nextPeerPriv, nextHostID, nextPeerID, cipherPSKAES256CBCSSH384))
+				}
+				if err := relay.Configure(nextTrust, nextPorts, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -2458,11 +2478,11 @@ func TestEnsureInnerDropsSessionWhenConfigChangesMidDial(t *testing.T) {
 			if err := <-done; !errors.Is(err, tc.wantErr) {
 				t.Fatalf("EnsureInner = %v, want %v", err, tc.wantErr)
 			}
-			if !stale.Load().closed.Load() {
-				t.Fatal("session dialed with the old configuration was not closed")
+			if got := stale.Load().closed.Load(); got != tc.wantStaleClose {
+				t.Fatalf("stale closed = %v, want %v", got, tc.wantStaleClose)
 			}
-			if got := relay.Status().InnerConnected; got != tc.reconfigure {
-				t.Fatalf("InnerConnected = %v, want %v", got, tc.reconfigure)
+			if got := relay.Status().InnerConnected; got != tc.wantConnected {
+				t.Fatalf("InnerConnected = %v, want %v", got, tc.wantConnected)
 			}
 		})
 	}
@@ -2568,5 +2588,275 @@ func TestTLSPSKCloseKeepsKeysUntilIOFinishes(t *testing.T) {
 				t.Fatal("key material survived Close")
 			}
 		})
+	}
+}
+
+type faultInjectConn struct {
+	net.Conn
+	failWrites atomic.Bool
+	writeErr   error
+}
+
+func (c *faultInjectConn) Write(p []byte) (int, error) {
+	if c.failWrites.Load() {
+		return 0, c.writeErr
+	}
+	return c.Conn.Write(p)
+}
+
+func waitForInnerState(t *testing.T, relay *Relay, connected bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if relay.Status().InnerConnected == connected {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for InnerConnected=%v", connected)
+}
+
+func TestLinkEndReasonsPersistenceAndHealth(t *testing.T) {
+	rawTrust, hostPub, peerPriv, hostID, peerID := makeTestTrust(t)
+	dev := newMockDevice(hostPub, peerPriv, hostID, peerID, cipherPSKAES256CBCSSH384)
+
+	var clockMu sync.Mutex
+	now := time.Unix(1_800_000_000, 0)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	var storeMu sync.Mutex
+	var persisted []byte
+	loadStore := func() ([]byte, error) {
+		storeMu.Lock()
+		defer storeMu.Unlock()
+		return bytes.Clone(persisted), nil
+	}
+	saveStore := func(data []byte) error {
+		storeMu.Lock()
+		defer storeMu.Unlock()
+		persisted = bytes.Clone(data)
+		return nil
+	}
+
+	var activeFault atomic.Pointer[faultInjectConn]
+	dial := func(ctx context.Context, port uint16) (net.Conn, error) {
+		conn, err := dev.dial(ctx, port)
+		if err != nil || port != dev.tunnelPort {
+			return conn, err
+		}
+		wrapped := &faultInjectConn{
+			Conn:     conn,
+			writeErr: errors.New("write failed on 10.7.0.1:55100"),
+		}
+		activeFault.Store(wrapped)
+		return wrapped, nil
+	}
+
+	relay := NewRelay(dial, nil)
+	relay.now = getNow
+	relay.SetHistoryStore(loadStore, saveStore)
+	if err := relay.Configure(rawTrust, []uint16{49152}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := relay.EnsureInner(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	advance(95 * time.Second)
+	dev.mu.Lock()
+	innerSrv := dev.activeInner
+	dev.mu.Unlock()
+	_ = innerSrv.conn.Close()
+	waitForInnerState(t, relay, false)
+
+	ends := relay.Status().LinkEnds
+	if len(ends) != 1 || ends[0].Reason != LinkEndReasonPeerClosed || ends[0].Detail != "" || ends[0].LifetimeSecs != 95 || ends[0].Approximate {
+		t.Fatalf("unexpected peer_closed record: %+v", ends)
+	}
+
+	if err := relay.EnsureInner(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	advance(42 * time.Second)
+	relay.Clear()
+	ends = relay.Status().LinkEnds
+	if len(ends) != 2 || ends[0].Reason != LinkEndReasonConfigurationCleared || ends[0].LifetimeSecs != 42 {
+		t.Fatalf("unexpected configuration_cleared record: %+v", ends)
+	}
+
+	if err := relay.Configure(rawTrust, []uint16{49152}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.EnsureInner(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	advance(30 * time.Second)
+	activeFault.Load().failWrites.Store(true)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = relay.Serve(ln) }()
+	if _, err := relay.AuthorizeMacPeer("127.0.0.1", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	claimReq, _ := http.NewRequest(http.MethodPost, "http://"+ln.Addr().String()+"/proxy/claim", nil)
+	claimResp, err := http.DefaultClient.Do(claimReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claimed claimResponse
+	if err := json.NewDecoder(claimResp.Body).Decode(&claimed); err != nil {
+		t.Fatal(err)
+	}
+	_ = claimResp.Body.Close()
+
+	attachConn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fmt.Fprintf(attachConn, "{\"op\":\"attach\",\"token\":%q}\n", claimed.Token)
+	br := bufio.NewReader(attachConn)
+	if _, err := br.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	pkt := makeIPv6Packet(17, []byte("trigger-write-fail"))
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(pkt)))
+	_, _ = attachConn.Write(lenBuf[:])
+	_, _ = attachConn.Write(pkt)
+	_ = attachConn.Close()
+	waitForInnerState(t, relay, false)
+
+	ends = relay.Status().LinkEnds
+	if len(ends) != 3 || ends[0].Reason != LinkEndReasonError || ends[0].Detail != LinkEndDetailWrite || ends[0].LifetimeSecs != 30 {
+		t.Fatalf("expected write error not overwritten by read close, got: %+v", ends)
+	}
+
+	if err := relay.EnsureInner(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	advance(120 * time.Second)
+	relay.CloseWithReason("user")
+	ends = relay.Status().LinkEnds
+	if len(ends) != 4 || ends[0].Reason != LinkEndReasonVPNStopped || ends[0].Detail != "user" || ends[0].LifetimeSecs != 120 {
+		t.Fatalf("unexpected vpn_stopped record: %+v", ends)
+	}
+
+	relay2 := NewRelay(dial, nil)
+	relay2.now = getNow
+	relay2.SetHistoryStore(loadStore, saveStore)
+	if err := relay2.Configure(rawTrust, []uint16{49152}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(relay2.Status().LinkEnds); got != 4 {
+		t.Fatalf("expected 4 persisted link_ends on restart, got %d", got)
+	}
+	for i := 0; i < 8; i++ {
+		if err := relay2.EnsureInner(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		advance(10 * time.Second)
+		relay2.Clear()
+		if err := relay2.Configure(rawTrust, []uint16{49152}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(relay2.Status().LinkEnds); got != maxLinkEndHistory {
+		t.Fatalf("expected link_ends capped at %d, got %d", maxLinkEndHistory, got)
+	}
+
+	if err := relay2.EnsureInner(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	openedAt := getNow().Unix()
+	advance(300 * time.Second)
+	relay3 := NewRelay(dial, nil)
+	relay3.now = getNow
+	relay3.SetHistoryStore(loadStore, saveStore)
+	ends3 := relay3.Status().LinkEnds
+	if len(ends3) != maxLinkEndHistory {
+		t.Fatalf("expected %d records, got %d", maxLinkEndHistory, len(ends3))
+	}
+	if ends3[0].Reason != LinkEndReasonExtensionRestarted || !ends3[0].Approximate || ends3[0].OpenedAt != openedAt || ends3[0].LifetimeSecs != 300 {
+		t.Fatalf("unexpected extension_restarted record: %+v", ends3[0])
+	}
+
+	ln3, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = relay3.Serve(ln3) }()
+	defer relay3.Close()
+	if _, err := relay3.AuthorizeMacPeer("127.0.0.1", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	cReq, _ := http.NewRequest(http.MethodPost, "http://"+ln3.Addr().String()+"/proxy/claim", nil)
+	cResp, err := http.DefaultClient.Do(cReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cData claimResponse
+	_ = json.NewDecoder(cResp.Body).Decode(&cData)
+	_ = cResp.Body.Close()
+
+	hReq, _ := http.NewRequest(http.MethodGet, "http://"+ln3.Addr().String()+"/proxy/health", nil)
+	hReq.Header.Set("Authorization", "Bearer "+cData.Token)
+	hResp, err := http.DefaultClient.Do(hReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBody, _ := io.ReadAll(hResp.Body)
+	_ = hResp.Body.Close()
+	if hResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from /proxy/health, got %d: %s", hResp.StatusCode, string(rawBody))
+	}
+	var health Status
+	if err := json.Unmarshal(rawBody, &health); err != nil {
+		t.Fatalf("invalid /proxy/health JSON: %v", err)
+	}
+	if len(health.LinkEnds) != maxLinkEndHistory || health.LinkEnds[0].Reason != LinkEndReasonExtensionRestarted {
+		t.Fatalf("unexpected /proxy/health link_ends: %+v", health.LinkEnds)
+	}
+	endsJSON, _ := json.Marshal(health.LinkEnds)
+	if strings.Contains(string(endsJSON), "10.7.0.1") || strings.Contains(string(endsJSON), "127.0.0.1") || strings.Contains(string(endsJSON), "55100") {
+		t.Fatalf("link_ends leaked address or raw error text: %s", string(endsJSON))
+	}
+	relay2.Close()
+}
+
+func TestClassifyInnerErrors(t *testing.T) {
+	if r, d := classifyInnerReadError(io.EOF); r != LinkEndReasonPeerClosed || d != "" {
+		t.Fatalf("EOF -> %q %q", r, d)
+	}
+	if r, d := classifyInnerReadError(syscall.ECONNRESET); r != LinkEndReasonPeerClosed || d != "" {
+		t.Fatalf("ECONNRESET -> %q %q", r, d)
+	}
+	if r, d := classifyInnerReadError(context.DeadlineExceeded); r != LinkEndReasonError || d != LinkEndDetailTimeout {
+		t.Fatalf("DeadlineExceeded -> %q %q", r, d)
+	}
+	if r, d := classifyInnerReadError(ErrProtocol); r != LinkEndReasonError || d != LinkEndDetailProtocol {
+		t.Fatalf("ErrProtocol -> %q %q", r, d)
+	}
+	if r, d := classifyInnerReadError(errors.New("custom")); r != LinkEndReasonError || d != LinkEndDetailOther {
+		t.Fatalf("other -> %q %q", r, d)
+	}
+	if r, d := classifyInnerWriteError(errors.New("broken")); r != LinkEndReasonError || d != LinkEndDetailWrite {
+		t.Fatalf("write -> %q %q", r, d)
+	}
+	if sanitizeStopDetail("user") != "user" || sanitizeStopDetail("other_vpn") != "other_vpn" || sanitizeStopDetail("raw secret detail") != "other" {
+		t.Fatalf("sanitizeStopDetail failed")
 	}
 }

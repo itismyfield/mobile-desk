@@ -30,7 +30,7 @@ int RouteEnginePushLocalPacket(uint8_t *, int);
 int RouteEngineStartLogin(void);
 int RouteEngineLogout(void);
 void RouteEngineLinkChange(void);
-void RouteEngineStop(void);
+void RouteEngineStop(char *);
 int RouteEngineConfigureProxy(uint8_t *, int, uint16_t *, int, RouteEngineMemoryCB);
 int RouteEngineSetMacControlPaused(int);
 int RouteEngineStopMacControl(char *);

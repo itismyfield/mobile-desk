@@ -411,6 +411,23 @@ final class TunnelIPC: TunnelControlMessenger {
         return status
     }
 
+    func waitForTailscale(
+        throughLogin: Bool, every interval: Duration = .seconds(1),
+        isConnected: () -> Bool, update: (TunnelStatus) -> Void
+    ) async {
+        while true {
+            try? await Task.sleep(for: interval)
+            guard !Task.isCancelled, isConnected() else { return }
+            guard let current = try? await status() else { continue }
+            guard !Task.isCancelled else { return }
+            update(current)
+            let isFinished = throughLogin
+                ? current.state == "Running" && !current.isWaitingForTailscale
+                : !current.isWaitingForTailscale
+            if isFinished { return }
+        }
+    }
+
     func loginURL() async throws -> URL? {
         guard case .loginURL(let url) = try await send(.loginURL) else { throw ControlRouteError.tunnelUnavailable }
         return url

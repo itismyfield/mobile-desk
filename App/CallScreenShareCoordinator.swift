@@ -575,6 +575,13 @@ extension CallRuntime {
         #endif
     }
 
+    func hasOpenProxyInnerLink() async -> Bool {
+        if let customProxyInnerConnected {
+            return await customProxyInnerConnected()
+        }
+        return await connectedTunnel.isProxyInnerConnected()
+    }
+
     func prepareControlLinkForIntent(timeout: Duration? = nil) async -> Bool {
         ensureNetworkObservation()
         let path: NetworkPathKind
@@ -582,6 +589,9 @@ extension CallRuntime {
             path = await monitor.currentPath()
         } else {
             path = .offline
+        }
+        if path.needsAirplaneModeForControlLink, await hasOpenProxyInnerLink() {
+            return true
         }
         cellularMachine?.beginPreparation(currentPath: path)
         syncCellularPhase()
@@ -600,6 +610,9 @@ extension CallRuntime {
             let path = await monitor.currentPath()
             cellularMachine?.updatePath(path)
             if cellularMachine?.phase == .idle {
+                if path.needsAirplaneModeForControlLink, await hasOpenProxyInnerLink() {
+                    return true
+                }
                 cellularMachine?.beginPreparation(currentPath: path)
             }
         } else if cellularMachine?.phase == .idle {
@@ -703,7 +716,12 @@ extension CallRuntime {
             guard canStartScreenShare, canInteract(), coordinator.isUnlocked else { return }
             cellularMachine?.updatePath(path)
             syncCellularPhase()
-            let needsPrep = (!hasPrewarmedControlLink && path.needsAirplaneModeForControlLink) || !path.hasInternet
+            var hasOpenLink = hasPrewarmedControlLink
+            if !hasOpenLink && path.needsAirplaneModeForControlLink {
+                hasOpenLink = await hasOpenProxyInnerLink()
+                guard canStartScreenShare, canInteract(), coordinator.isUnlocked else { return }
+            }
+            let needsPrep = (!hasOpenLink && path.needsAirplaneModeForControlLink) || !path.hasInternet
             if needsPrep {
                 pendingScreenShare = PendingScreenShare(
                     audioMode: audioMode,
@@ -1125,6 +1143,20 @@ final class ConnectedTunnel: TunnelControlMessenger {
         } catch {
             return false
         }
+        #else
+        return false
+        #endif
+    }
+
+    func isProxyInnerConnected() async -> Bool {
+        if let channel, let status = try? await channel.proxyStatus() {
+            return status.innerConnected
+        }
+        #if os(iOS) && canImport(NetworkExtension)
+        guard let id = TunnelIPC.providerBundleIdentifier(),
+              let manager = try? await TunnelIPC.existing(providerBundleIdentifier: id),
+              manager.connection.status == .connected else { return false }
+        return (try? await TunnelIPC(manager: manager, ports: { _ in nil }).proxyStatus().innerConnected) == true
         #else
         return false
         #endif

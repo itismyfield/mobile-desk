@@ -244,6 +244,149 @@ struct ControlTurn: Codable, Sendable, Equatable, CustomStringConvertible {
     }
 }
 
+struct TunnelLinkEndRecord: Codable, Sendable, Equatable {
+    let reason: String
+    let detail: String?
+    let openedAt: Int64
+    let endedAt: Int64
+    let lifetimeSecs: UInt64
+    let approximate: Bool
+
+    init(
+        reason: String,
+        detail: String? = nil,
+        openedAt: Int64,
+        endedAt: Int64,
+        lifetimeSecs: UInt64,
+        approximate: Bool = false
+    ) {
+        self.reason = reason
+        let trimmed = detail?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.detail = (trimmed?.isEmpty == false) ? trimmed : nil
+        self.openedAt = openedAt
+        self.endedAt = endedAt
+        self.lifetimeSecs = lifetimeSecs
+        self.approximate = approximate
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case reason
+        case detail
+        case openedAt = "opened_at"
+        case endedAt = "ended_at"
+        case lifetimeSecs = "lifetime_secs"
+        case approximate
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        reason = try container.decode(String.self, forKey: .reason)
+        let rawDetail = try container.decodeIfPresent(String.self, forKey: .detail)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        detail = (rawDetail?.isEmpty == false) ? rawDetail : nil
+        openedAt = try container.decodeIfPresent(Int64.self, forKey: .openedAt) ?? 0
+        endedAt = try container.decodeIfPresent(Int64.self, forKey: .endedAt) ?? 0
+        lifetimeSecs = try container.decodeIfPresent(UInt64.self, forKey: .lifetimeSecs) ?? 0
+        approximate = try container.decodeIfPresent(Bool.self, forKey: .approximate) ?? false
+    }
+
+    func reasonLabel(isKorean: Bool) -> String {
+        switch reason {
+        case "vpn_stopped":
+            switch detail {
+            case "other_vpn":
+                return isKorean ? "다른 VPN으로 전환" : "Switched VPN"
+            case "app_update":
+                return isKorean ? "앱 업데이트로 중지" : "Stopped for app update"
+            case "configuration":
+                return isKorean ? "VPN 설정 변경" : "VPN config changed"
+            case "no_network":
+                return isKorean ? "네트워크 없음" : "No network"
+            default:
+                return isKorean ? "VPN 꺼짐" : "VPN stopped"
+            }
+        case "extension_restarted":
+            return isKorean ? "확장 재시작" : "Extension restarted"
+        case "peer_closed":
+            return isKorean ? "기기 연결 닫힘" : "Closed by device"
+        case "configuration_cleared":
+            return isKorean ? "기기 등록 해제" : "Enrollment cleared"
+        case "error":
+            switch detail {
+            case "timeout":
+                return isKorean ? "연결 시간 초과" : "Timed out"
+            case "protocol":
+                return isKorean ? "프로토콜 오류" : "Protocol error"
+            case "write":
+                return isKorean ? "전송 오류" : "Write error"
+            default:
+                return isKorean ? "연결 오류" : "Connection error"
+            }
+        default:
+            return isKorean ? "연결 끊김" : "Link ended"
+        }
+    }
+
+    func lifetimeLabel(isKorean: Bool) -> String {
+        let secs = lifetimeSecs
+        let core: String
+        if secs < 60 {
+            core = isKorean ? "\(secs)초" : "\(secs)s"
+        } else if secs < 3600 {
+            let mins = secs / 60
+            core = isKorean ? "\(mins)분" : "\(mins)m"
+        } else if secs < 86400 {
+            let hrs = secs / 3600
+            let mins = (secs % 3600) / 60
+            if mins == 0 {
+                core = isKorean ? "\(hrs)시간" : "\(hrs)h"
+            } else {
+                core = isKorean ? "\(hrs)시간 \(mins)분" : "\(hrs)h \(mins)m"
+            }
+        } else {
+            let days = secs / 86400
+            let hrs = (secs % 86400) / 3600
+            if hrs == 0 {
+                core = isKorean ? "\(days)일" : "\(days)d"
+            } else {
+                core = isKorean ? "\(days)일 \(hrs)시간" : "\(days)d \(hrs)h"
+            }
+        }
+        if isKorean {
+            return approximate ? "최대 \(core) 유지" : "\(core) 유지"
+        }
+        return approximate ? "up to \(core)" : "\(core)"
+    }
+
+    func formattedSummary(isKorean: Bool, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let parts = [
+            reasonLabel(isKorean: isKorean),
+            lifetimeLabel(isKorean: isKorean),
+            Self.timeLabel(endedAt: endedAt, isKorean: isKorean, now: now, calendar: calendar)
+        ].compactMap { $0 }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func timeLabel(endedAt: Int64, isKorean: Bool, now: Date, calendar: Calendar) -> String? {
+        guard endedAt > 0 else { return nil }
+        let date = Date(timeIntervalSince1970: TimeInterval(endedAt))
+        let comps = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
+        let hour = comps.hour ?? 0
+        let minute = comps.minute ?? 0
+        let hhmm = String(format: "%02d:%02d", hour, minute)
+        if calendar.isDate(date, inSameDayAs: now) {
+            return isKorean ? "오늘 \(hhmm)" : "Today \(hhmm)"
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            return isKorean ? "어제 \(hhmm)" : "Yesterday \(hhmm)"
+        }
+        let month = comps.month ?? 1
+        let day = comps.day ?? 1
+        return "\(month)/\(day) \(hhmm)"
+    }
+}
+
 struct TunnelProxyStatus: Codable, Sendable, Equatable {
     let innerConnected: Bool
     let innerUptimeSecs: UInt64
@@ -260,6 +403,7 @@ struct TunnelProxyStatus: Codable, Sendable, Equatable {
     let pendingClaimIPs: [String: Int64]
     let turn: ControlTurn?
     let waiting: Int
+    let linkEnds: [TunnelLinkEndRecord]
 
     init(
         innerConnected: Bool,
@@ -276,7 +420,8 @@ struct TunnelProxyStatus: Codable, Sendable, Equatable {
         authorizedMacIPs: [String] = [],
         pendingClaimIPs: [String: Int64] = [:],
         turn: ControlTurn? = nil,
-        waiting: Int = 0
+        waiting: Int = 0,
+        linkEnds: [TunnelLinkEndRecord] = []
     ) {
         self.innerConnected = innerConnected
         self.innerUptimeSecs = innerUptimeSecs
@@ -293,6 +438,7 @@ struct TunnelProxyStatus: Codable, Sendable, Equatable {
         self.pendingClaimIPs = pendingClaimIPs
         self.turn = turn
         self.waiting = waiting
+        self.linkEnds = linkEnds
     }
 
     enum CodingKeys: String, CodingKey {
@@ -311,6 +457,7 @@ struct TunnelProxyStatus: Codable, Sendable, Equatable {
         case pendingClaimIPs = "pending_claim_ips"
         case turn
         case waiting
+        case linkEnds = "link_ends"
     }
 
     init(from decoder: Decoder) throws {
@@ -334,6 +481,7 @@ struct TunnelProxyStatus: Codable, Sendable, Equatable {
         pendingClaimIPs = try container.decodeIfPresent([String: Int64].self, forKey: .pendingClaimIPs) ?? [:]
         turn = try container.decodeIfPresent(ControlTurn.self, forKey: .turn)
         waiting = try container.decodeIfPresent(Int.self, forKey: .waiting) ?? 0
+        linkEnds = try container.decodeIfPresent([TunnelLinkEndRecord].self, forKey: .linkEnds) ?? []
     }
 }
 
@@ -544,6 +692,14 @@ struct TunnelStatus: Codable, Sendable, Equatable {
     let reflectedPackets: UInt64
     let footprint: UInt64
     let peakFootprint: UInt64
+
+    var isWaitingForTailscale: Bool {
+        switch state {
+        case "", "NoState", "Starting": true
+        case "Running": selfName.isEmpty
+        default: false
+        }
+    }
 
     var controlAddresses: [String] {
         tailscaleIPs.map { $0.contains(":") ? "[\($0)]:49202" : "\($0):49202" }

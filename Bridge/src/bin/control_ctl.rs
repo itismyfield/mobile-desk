@@ -7,7 +7,7 @@ use mobile_call_bridge::control::call_device::{
 };
 use mobile_call_bridge::control::device::LiveDeviceSession;
 use mobile_call_bridge::control::goal::{
-    GoalError, ProxyGoalPayload, send_proxy_goal, validate_goal,
+    GoalError, ProxyGoalPayload, fetch_proxy_health, send_proxy_goal, validate_goal,
 };
 use mobile_call_bridge::control::goal_daemon::{
     GoalDaemon, GoalDaemonRequest, GoalTimings, format_daemon_reply_json, run_on_daemon,
@@ -205,6 +205,7 @@ impl From<CliNotifyKind> for NotifyKind {
 #[derive(Subcommand)]
 enum Command {
     Claim,
+    LinkStatus,
     Notify {
         #[arg(long)]
         id: String,
@@ -547,6 +548,32 @@ async fn run(mut cli: Cli) -> Result<String, CliError> {
                 .await
                 .map_err(CliError::Message)?;
             Ok(sanitized_claim_output(addr, &claimed).to_string())
+        }
+        Command::LinkStatus => {
+            let addr = proxy_addr.filter(|a| !a.trim().is_empty()).ok_or_else(|| {
+                CliError::Message("--proxy-addr is required for link-status".to_owned())
+            })?;
+            let token = match proxy_token.filter(|t| !t.is_empty()) {
+                Some(explicit) => explicit.to_owned(),
+                None => load_proxy_token(addr).await.map_err(CliError::Message)?,
+            };
+            let health = fetch_proxy_health(addr, &token)
+                .await
+                .map_err(|err| match err {
+                    GoalError::Unauthorized => CliError::Json(json!({
+                        "ok": false,
+                        "error": "unauthorized",
+                    })),
+                    GoalError::PeerNotAllowed => CliError::Json(json!({
+                        "ok": false,
+                        "error": "peer_not_allowed",
+                    })),
+                    other => CliError::Message(other.to_string()),
+                })?;
+            let serialized = serde_json::to_value(&health).map_err(|e| {
+                CliError::Message(format!("failed serializing link-status response: {e}"))
+            })?;
+            Ok(serialized.to_string())
         }
         Command::Notify {
             id,
@@ -959,5 +986,66 @@ mod tests {
         let (goal, warn) = prepare_batch_goal(Some("1시 알람 설정".to_owned()), &actions);
         assert_eq!(goal.as_deref(), Some("1시 알람 설정"));
         assert!(warn.is_none());
+    }
+
+    #[tokio::test]
+    async fn link_status_cli_outputs_json_without_token_and_maps_auth_errors() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let secret = "deadbeef01234567deadbeef01234567deadbeef01234567deadbeef01234567";
+        let server = tokio::spawn(async move {
+            let replies = [
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"inner_connected\":true,\"inner_uptime_secs\":45,\"reconnect_count\":1,\"client_attached\":false,\"configured\":true,\"listen_port\":49202,\"footprint\":10,\"peak_footprint\":20,\"link_ends\":[{\"reason\":\"peer_closed\",\"opened_at\":1800000000,\"ended_at\":1800000060,\"lifetime_secs\":60}]}\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"inner_connected\":false,\"inner_uptime_secs\":0,\"reconnect_count\":0,\"client_attached\":false,\"configured\":true,\"listen_port\":49202,\"footprint\":0,\"peak_footprint\":0}\n",
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":\"unauthorized\"}\n",
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":\"peer_not_allowed\"}\n",
+            ];
+            for reply in replies {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await.unwrap();
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
+        let make_cli = || Cli {
+            proxy_addr: Some(addr.clone()),
+            proxy_token: Some(secret.to_owned()),
+            hold_sock: None,
+            goal_sock: None,
+            apns_config: None,
+            in_call: false,
+            call_device: None,
+            turn: None,
+            agent: None,
+            task: None,
+            command: Command::LinkStatus,
+        };
+
+        let out1 = run(make_cli()).await.ok().unwrap();
+        assert!(!out1.contains(secret));
+        let v1: Value = serde_json::from_str(&out1).unwrap();
+        assert_eq!(v1["inner_connected"], json!(true));
+        assert_eq!(v1["inner_uptime_secs"], json!(45));
+        assert_eq!(v1["link_ends"][0]["reason"], json!("peer_closed"));
+
+        let out2 = run(make_cli()).await.ok().unwrap();
+        let v2: Value = serde_json::from_str(&out2).unwrap();
+        assert_eq!(v2["link_ends"], json!([]));
+
+        match run(make_cli()).await {
+            Err(CliError::Json(val)) => assert_eq!(val["error"], json!("unauthorized")),
+            _ => panic!("expected unauthorized json error"),
+        }
+
+        match run(make_cli()).await {
+            Err(CliError::Json(val)) => assert_eq!(val["error"], json!("peer_not_allowed")),
+            _ => panic!("expected peer_not_allowed json error"),
+        }
+
+        server.await.unwrap();
     }
 }

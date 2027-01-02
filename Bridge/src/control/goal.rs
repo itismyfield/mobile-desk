@@ -565,6 +565,49 @@ impl fmt::Debug for ProxyActivityTokensResponse {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ProxyLinkEndRecord {
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub opened_at: i64,
+    #[serde(default)]
+    pub ended_at: i64,
+    #[serde(default)]
+    pub lifetime_secs: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approximate: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ProxyHealthResponse {
+    #[serde(default)]
+    pub inner_connected: bool,
+    #[serde(default)]
+    pub inner_uptime_secs: u64,
+    #[serde(default)]
+    pub reconnect_count: u64,
+    #[serde(default)]
+    pub client_attached: bool,
+    #[serde(default)]
+    pub control_paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_owner: Option<String>,
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub listen_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_error: Option<String>,
+    #[serde(default)]
+    pub footprint: u64,
+    #[serde(default)]
+    pub peak_footprint: u64,
+    #[serde(default)]
+    pub link_ends: Vec<ProxyLinkEndRecord>,
+}
+
 pub(crate) async fn fetch_proxy_activity_tokens(
     proxy_addr: &str,
     token: &str,
@@ -575,6 +618,21 @@ pub(crate) async fn fetch_proxy_activity_tokens(
     match status {
         200 | 409 => serde_json::from_str::<ProxyActivityTokensResponse>(&body)
             .map_err(|e| GoalError::Protocol(format!("invalid activity tokens JSON: {e}"))),
+        other => Err(GoalError::Protocol(format!(
+            "unexpected HTTP status {other}"
+        ))),
+    }
+}
+
+pub async fn fetch_proxy_health(
+    proxy_addr: &str,
+    token: &str,
+) -> Result<ProxyHealthResponse, GoalError> {
+    let (status_code, body) =
+        proxy_request(proxy_addr, token, "GET /proxy/health", None, "").await?;
+    match status_code {
+        200 => serde_json::from_str::<ProxyHealthResponse>(&body)
+            .map_err(|e| GoalError::Protocol(format!("invalid health JSON: {e}"))),
         other => Err(GoalError::Protocol(format!(
             "unexpected HTTP status {other}"
         ))),
@@ -681,6 +739,55 @@ mod tests {
         .await
         .unwrap();
         assert!(cleared.ok && cleared.cleared);
+
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fetch_proxy_health_handles_link_ends_legacy_and_auth_errors() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let secret = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        let server = tokio::spawn(async move {
+            let replies = [
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"inner_connected\":true,\"inner_uptime_secs\":3600,\"reconnect_count\":2,\"client_attached\":false,\"configured\":true,\"listen_port\":49202,\"footprint\":100,\"peak_footprint\":200,\"link_ends\":[{\"reason\":\"vpn_stopped\",\"detail\":\"user\",\"opened_at\":1800000000,\"ended_at\":1800000120,\"lifetime_secs\":120}]}\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"inner_connected\":false,\"inner_uptime_secs\":0,\"reconnect_count\":0,\"client_attached\":false,\"configured\":true,\"listen_port\":49202,\"footprint\":10,\"peak_footprint\":20}\n",
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":\"unauthorized\"}\n",
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":\"peer_not_allowed\"}\n",
+            ];
+            for reply in replies {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = std::str::from_utf8(&buf[..n]).unwrap();
+                assert!(req.starts_with("GET /proxy/health HTTP/1.1\r\n"));
+                assert!(req.contains(&format!("Authorization: Bearer {secret}\r\n")));
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
+        let health = fetch_proxy_health(&addr, secret).await.unwrap();
+        assert!(health.inner_connected);
+        assert_eq!(health.inner_uptime_secs, 3600);
+        assert_eq!(health.link_ends.len(), 1);
+        assert_eq!(health.link_ends[0].reason, "vpn_stopped");
+        assert_eq!(health.link_ends[0].detail.as_deref(), Some("user"));
+        assert_eq!(health.link_ends[0].lifetime_secs, 120);
+        let serialized = serde_json::to_string(&health).unwrap();
+        assert!(!serialized.contains(secret));
+
+        let legacy = fetch_proxy_health(&addr, secret).await.unwrap();
+        assert!(!legacy.inner_connected);
+        assert!(legacy.link_ends.is_empty());
+
+        assert_eq!(
+            fetch_proxy_health(&addr, secret).await,
+            Err(GoalError::Unauthorized)
+        );
+        assert_eq!(
+            fetch_proxy_health(&addr, secret).await,
+            Err(GoalError::PeerNotAllowed)
+        );
 
         server.await.unwrap();
     }

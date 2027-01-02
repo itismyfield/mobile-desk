@@ -725,6 +725,11 @@ def portable_swift_checks():
           "App/AppStrings.swift", "App/TunnelProtocol.swift", *BRIDGE_SOURCES, "App/CatchUpCard.swift", "App/CatchUpSampleData.swift", "App/CatchUpStore.swift", "App/AppHaptics.swift", "App/AppMotion.swift", "Tools/CatchUpCardCheck.swift",
           "-o", "build/catchup-card-check")
     check("build/catchup-card-check")
+    if sys.platform == "darwin":
+        check("swiftc", "-swift-version", "6", "-strict-concurrency=complete", "-warnings-as-errors",
+              "Runner/RunnerLog.swift", "Runner/RunnerProtocol.swift", "Tools/RunnerProtocolCheck.swift",
+              "-o", "build/runner-protocol-check")
+        check("build/runner-protocol-check")
 
 
 def main():
