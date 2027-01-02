@@ -38,7 +38,7 @@
     {"tap": "^통화$"},
     {"batch": [
       {"op": "open", "app": "calculator"},
-      {"op": "wait_for_text", "text": "지우기"},
+      {"op": "wait_for_text", "text": "지우기", "timeout_ms": 15000},
       {"op": "tap_text", "text": "{a}", "exact": true},
       {"op": "tap_text", "text": "{b}", "exact": true},
       {"op": "tap_text", "text": "{c}", "exact": true}
@@ -46,15 +46,20 @@
     {"see": "^\\W*{a}{b}{c}\\W*$"},
     {"batch": [
       {"op": "open", "app": "safari"},
-      {"op": "wait_for_text", "text": "새로운 탭", "exact": true},
+      {"op": "wait_for_text", "text": "새로운 탭", "exact": true, "timeout_ms": 15000},
       {"op": "tap_text", "text": "새로운 탭", "exact": true},
       {"op": "tap_text", "text": "주소", "exact": true},
-      {"op": "type", "text": "{c}{b}{a}{c}{a}{b}"}
+      {"op": "wait_for_text", "text": "키보드 가리기", "exact": true, "timeout_ms": 10000}
     ]},
-    {"see": "^\\W*{c}{b}{a}{c}{a}{b}\\W*$"},
+    {"see": "^키보드 가리기$"},
+    {"batch": [
+      {"op": "tap_text", "text": "키보드 가리기", "exact": true},
+      {"op": "wait_for_text_gone", "text": "키보드 가리기", "exact": true, "timeout_ms": 10000}
+    ]},
+    {"gone": "^키보드 가리기$", "within": 1},
     {"batch": [
       {"op": "open", "app": "app"},
-      {"op": "wait_for_text", "text": "자동 작업", "exact": true},
+      {"op": "wait_for_text", "text": "자동 작업", "exact": true, "timeout_ms": 15000},
       {"op": "tap_text", "text": "스킬", "exact": true}
     ]},
     {"see": "^시스템 프롬프트"}

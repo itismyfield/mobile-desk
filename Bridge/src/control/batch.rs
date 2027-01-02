@@ -1385,8 +1385,12 @@ async fn run_wait_for_text<D: ControlDriver>(
 
     loop {
         let remaining_before = limit_ms.saturating_sub(elapsed_ms);
-        let (read_res, poll_real_ms, timed_out) =
-            read_screen_with_timeout(driver, false, remaining_before.max(2 * last_read_ms)).await;
+        let (read_res, poll_real_ms, timed_out) = read_screen_with_timeout(
+            driver,
+            false,
+            remaining_before.max(last_read_ms.saturating_mul(2)),
+        )
+        .await;
         polls += 1;
 
         let last_error;
@@ -1591,8 +1595,12 @@ async fn run_wait_for_stable<D: ControlDriver>(
     loop {
         let read_at_ms = elapsed_ms;
         let remaining_before = limit_ms.saturating_sub(elapsed_ms);
-        let (read_res, poll_real_ms, timed_out) =
-            read_screen_with_timeout(driver, false, remaining_before.max(2 * last_read_ms)).await;
+        let (read_res, poll_real_ms, timed_out) = read_screen_with_timeout(
+            driver,
+            false,
+            remaining_before.max(last_read_ms.saturating_mul(2)),
+        )
+        .await;
         polls += 1;
 
         let last_error;
