@@ -43,6 +43,7 @@ pub struct PhoneState {
     pub reads: VecDeque<Read>,
     pub last_read: Option<ScreenSnapshot>,
     pub read_error: Option<&'static str>,
+    pub read_time: Duration,
     pub screenshot_path: Option<String>,
 
     pub fields: Vec<Field>,
@@ -82,6 +83,7 @@ impl PhoneState {
             reads: VecDeque::new(),
             last_read: None,
             read_error: None,
+            read_time: Duration::ZERO,
             screenshot_path: None,
             fields: Vec::new(),
             focus: None,
@@ -374,12 +376,15 @@ impl ControlDriver for FakePhone {
         if self.state().lost {
             self.reconnect().await?;
         }
-        let read = {
+        let (read, read_time) = {
             let mut state = self.state();
             state.screen_reads += 1;
             state.screenshot_reads += usize::from(screenshot);
-            state.reads.pop_front()
+            (state.reads.pop_front(), state.read_time)
         };
+        if !read_time.is_zero() {
+            tokio::time::sleep(read_time).await;
+        }
         match read {
             Some(Read::Fail(error)) => return Err(BatchError::Driver(error.into())),
             Some(Read::Hang(time)) => tokio::time::sleep(time).await,
