@@ -1,0 +1,135 @@
+name: MobileDeskRunner
+options:
+  developmentLanguage: en
+  deploymentTarget:
+    iOS: "27.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    MOBILE_DESK_RUNNER_ID: org.example.MobileDeskRunner
+    MOBILE_DESK_RUNNER_HOST_ID: org.example.MobileDeskRunner.host
+    RUNNER_MAC_HOST: ""
+    RUNNER_MAC_PORT: "49210"
+    RUNNER_SHARED_KEY_HEX: ""
+    RUNNER_TARGET_BUNDLE_ID: com.apple.calculator
+    DEVELOPMENT_TEAM: "$(MOBILE_DESK_SIGNING_TEAM)"
+    CODE_SIGN_STYLE: Automatic
+targets:
+  MobileDeskRunnerHost:
+    type: application
+    platform: iOS
+    sources:
+      - path: ../Runner/HostApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(MOBILE_DESK_RUNNER_HOST_ID)"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Runner Host
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+  MobileDeskRunner:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: ../Runner
+        excludes: ["HostApp/**"]
+    dependencies:
+      - target: MobileDeskRunnerHost
+    info:
+      path: ../build/RunnerInfo/MobileDeskRunner.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        RunnerMacHost: "$(RUNNER_MAC_HOST)"
+        RunnerMacPort: "$(RUNNER_MAC_PORT)"
+        RunnerSharedKeyHex: "$(RUNNER_SHARED_KEY_HEX)"
+        RunnerTargetBundleID: "$(RUNNER_TARGET_BUNDLE_ID)"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(MOBILE_DESK_RUNNER_ID)"
+        TEST_TARGET_NAME: MobileDeskRunnerHost
+        USES_XCTRUNNER: YES
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    postBuildScripts:
+      - name: Embed XCTest Frameworks for Standalone Launch Trial
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "${PLATFORM_NAME}" != "iphoneos" ]; then
+            exit 0
+          fi
+          DEV_DIR="${PLATFORM_DIR}/Developer"
+          DST="${BUILT_PRODUCTS_DIR}/${TARGET_NAME}-Runner.app/Frameworks"
+          mkdir -p "$DST"
+          for fw in \
+            "${DEV_DIR}/Library/Frameworks/XCTest.framework" \
+            "${DEV_DIR}/Library/Frameworks/XCUIAutomation.framework" \
+            "${DEV_DIR}/Library/PrivateFrameworks/XCTAutomationSupport.framework" \
+            "${DEV_DIR}/Library/PrivateFrameworks/XCTestCore.framework" \
+            "${DEV_DIR}/Library/PrivateFrameworks/XCTestSupport.framework"; do
+            if [ -d "$fw" ]; then
+              rm -rf "$DST/$(basename "$fw")"
+              ditto "$fw" "$DST/$(basename "$fw")"
+            fi
+          done
+          for lib in "${DEV_DIR}/usr/lib/libXCTestSwiftSupport.dylib"; do
+            if [ -f "$lib" ]; then
+              ditto "$lib" "$DST/$(basename "$lib")"
+            fi
+          done
+          if [ "${CODE_SIGNING_ALLOWED}" = "YES" ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+            for item in "$DST"/*.framework "$DST"/*.dylib; do
+              [ -e "$item" ] || continue
+              codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY}" --timestamp=none "$item"
+            done
+          fi
+  MobileDeskRunnerStripped:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: ../Runner
+        excludes: ["HostApp/**"]
+    dependencies:
+      - target: MobileDeskRunnerHost
+    info:
+      path: ../build/RunnerInfo/MobileDeskRunnerStripped.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        RunnerMacHost: "$(RUNNER_MAC_HOST)"
+        RunnerMacPort: "$(RUNNER_MAC_PORT)"
+        RunnerSharedKeyHex: "$(RUNNER_SHARED_KEY_HEX)"
+        RunnerTargetBundleID: "$(RUNNER_TARGET_BUNDLE_ID)"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(MOBILE_DESK_RUNNER_ID).stripped"
+        TEST_TARGET_NAME: MobileDeskRunnerHost
+        USES_XCTRUNNER: YES
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    postBuildScripts:
+      - name: Strip Embedded XCTest Frameworks
+        basedOnDependencyAnalysis: false
+        script: |
+          RUNNER_FW="${BUILT_PRODUCTS_DIR}/${TARGET_NAME}-Runner.app/Frameworks"
+          if [ -d "$RUNNER_FW" ]; then
+            rm -rf "$RUNNER_FW"/XCT*.framework "$RUNNER_FW"/Testing.framework "$RUNNER_FW"/libXCTest*.dylib
+          fi
+schemes:
+  MobileDeskRunner:
+    build:
+      targets:
+        MobileDeskRunnerHost: [build, run, test]
+        MobileDeskRunner: [build, test]
+    test:
+      targets:
+        - MobileDeskRunner
+  MobileDeskRunnerStripped:
+    build:
+      targets:
+        MobileDeskRunnerHost: [build, run, test]
+        MobileDeskRunnerStripped: [build, test]
+    test:
+      targets:
+        - MobileDeskRunnerStripped

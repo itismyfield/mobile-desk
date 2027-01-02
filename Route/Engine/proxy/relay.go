@@ -14,11 +14,13 @@ import (
 	"net"
 	"net/http/httputil"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -40,9 +42,35 @@ const (
 	attachInnerDialTimeout            = 5 * time.Second
 	macSendBackpressureTimeout        = 35 * time.Second
 	attachStaleAfter                  = 30 * time.Second
+	maxLinkEndHistory                 = 10
 	OwnerApp                          = "app"
 	OwnerMac                          = "mac"
+
+	LinkEndReasonVPNStopped           = "vpn_stopped"
+	LinkEndReasonExtensionRestarted   = "extension_restarted"
+	LinkEndReasonPeerClosed           = "peer_closed"
+	LinkEndReasonConfigurationCleared = "configuration_cleared"
+	LinkEndReasonError                = "error"
+
+	LinkEndDetailTimeout  = "timeout"
+	LinkEndDetailProtocol = "protocol"
+	LinkEndDetailWrite    = "write"
+	LinkEndDetailOther    = "other"
 )
+
+type LinkEndRecord struct {
+	Reason       string `json:"reason"`
+	Detail       string `json:"detail,omitempty"`
+	OpenedAt     int64  `json:"opened_at"`
+	EndedAt      int64  `json:"ended_at"`
+	LifetimeSecs uint64 `json:"lifetime_secs"`
+	Approximate  bool   `json:"approximate,omitempty"`
+}
+
+type persistedLinkHistory struct {
+	OpenSince int64           `json:"open_since,omitempty"`
+	LinkEnds  []LinkEndRecord `json:"link_ends,omitempty"`
+}
 
 var (
 	zeroTime            time.Time
@@ -66,6 +94,7 @@ type Status struct {
 	PeakFootprint    uint64           `json:"peak_footprint"`
 	AuthorizedMacIPs []string         `json:"authorized_mac_ips"`
 	PendingClaimIPs  map[string]int64 `json:"pending_claim_ips"`
+	LinkEnds         []LinkEndRecord  `json:"link_ends"`
 }
 
 type claimEntry struct {
@@ -183,13 +212,18 @@ func (d *notifyDedupRing) reset() {
 }
 
 type innerSession struct {
-	id      uint64
-	tls     *TLSPSKConn
-	info    TunnelInfo
-	opened  time.Time
-	writeMu sync.Mutex
-	closed  chan struct{}
-	once    sync.Once
+	id        uint64
+	tls       *TLSPSKConn
+	info      TunnelInfo
+	opened    time.Time
+	writeMu   sync.Mutex
+	closed    chan struct{}
+	once      sync.Once
+	endMu     sync.Mutex
+	endSet    bool
+	endReason string
+	endDetail string
+	recorded  bool
 }
 
 func (s *innerSession) close() {
@@ -197,6 +231,32 @@ func (s *innerSession) close() {
 		close(s.closed)
 		_ = s.tls.Close()
 	})
+}
+
+func (s *innerSession) closeWithReason(reason, detail string) {
+	s.endMu.Lock()
+	if !s.endSet {
+		s.endSet = true
+		s.endReason = reason
+		s.endDetail = detail
+	}
+	s.endMu.Unlock()
+	s.close()
+}
+
+func (s *innerSession) takeEndRecord(fallbackReason, fallbackDetail string) (string, string, bool) {
+	s.endMu.Lock()
+	defer s.endMu.Unlock()
+	if s.recorded {
+		return "", "", false
+	}
+	if !s.endSet {
+		s.endSet = true
+		s.endReason = fallbackReason
+		s.endDetail = fallbackDetail
+	}
+	s.recorded = true
+	return s.endReason, s.endDetail, true
 }
 
 func (s *innerSession) writePacket(pkt []byte) error {
@@ -235,39 +295,42 @@ type Relay struct {
 	attachInnerDialTimeout time.Duration
 	reopenDelay            time.Duration
 
-	mu             sync.Mutex
-	goalMu         sync.Mutex
-	persistMu      sync.Mutex
-	savePeers      func([]byte) error
-	memStats       MemoryStatsFunc
-	notifyHandler  NotifyHandlerFunc
-	goalHandler    GoalHandlerFunc
-	activeGoal     string
-	goalOwnerIP    netip.Addr
-	goalSeq        uint64
-	goalPresented  bool
-	callActive     bool
-	activityTokens ActivityPushTokens
-	notifyDedup    notifyDedupRing
-	notifyInflight map[string]struct{}
-	trust          *Trust
-	configGen      uint64
-	controlPaused  bool
-	candidatePorts []uint16
-	peerTokens     map[netip.Addr][]byte
-	localToken     []byte
-	pendingClaims  map[netip.Addr]claimEntry
-	innerEligible  bool
-	listenError    string
-	inner          *innerSession
-	attached       *attachClient
-	nextInnerID    uint64
-	hadInnerOnce   bool
-	reconnectCount uint64
-	closing        bool
-	listeners      []net.Listener
-	openMu         sync.Mutex
-	wifiReopenBusy atomic.Bool
+	mu               sync.Mutex
+	goalMu           sync.Mutex
+	persistMu        sync.Mutex
+	historyPersistMu sync.Mutex
+	savePeers        func([]byte) error
+	saveHistory      func([]byte) error
+	memStats         MemoryStatsFunc
+	notifyHandler    NotifyHandlerFunc
+	goalHandler      GoalHandlerFunc
+	activeGoal       string
+	goalOwnerIP      netip.Addr
+	goalSeq          uint64
+	goalPresented    bool
+	callActive       bool
+	activityTokens   ActivityPushTokens
+	notifyDedup      notifyDedupRing
+	notifyInflight   map[string]struct{}
+	trust            *Trust
+	configGen        uint64
+	controlPaused    bool
+	candidatePorts   []uint16
+	peerTokens       map[netip.Addr][]byte
+	localToken       []byte
+	pendingClaims    map[netip.Addr]claimEntry
+	innerEligible    bool
+	listenError      string
+	inner            *innerSession
+	attached         *attachClient
+	nextInnerID      uint64
+	hadInnerOnce     bool
+	reconnectCount   uint64
+	linkEnds         []LinkEndRecord
+	closing          bool
+	listeners        []net.Listener
+	openMu           sync.Mutex
+	wifiReopenBusy   atomic.Bool
 }
 
 func NewRelay(dialInner DialInnerFunc, memStats MemoryStatsFunc) *Relay {
@@ -282,6 +345,206 @@ func NewRelay(dialInner DialInnerFunc, memStats MemoryStatsFunc) *Relay {
 		candidatePorts:         []uint16{49152},
 		peerTokens:             make(map[netip.Addr][]byte),
 		pendingClaims:          make(map[netip.Addr]claimEntry),
+	}
+}
+
+func sanitizeStopDetail(detail string) string {
+	switch strings.TrimSpace(detail) {
+	case "user", "other_vpn", "app_update", "configuration", "no_network", "other":
+		return strings.TrimSpace(detail)
+	case "":
+		return ""
+	default:
+		return "other"
+	}
+}
+
+func sanitizeLinkEndReason(reason, detail string) (string, string, bool) {
+	switch reason {
+	case LinkEndReasonVPNStopped:
+		return reason, sanitizeStopDetail(detail), true
+	case LinkEndReasonExtensionRestarted, LinkEndReasonPeerClosed, LinkEndReasonConfigurationCleared:
+		return reason, "", true
+	case LinkEndReasonError:
+		switch detail {
+		case LinkEndDetailTimeout, LinkEndDetailProtocol, LinkEndDetailWrite, LinkEndDetailOther:
+			return reason, detail, true
+		default:
+			return reason, LinkEndDetailOther, true
+		}
+	default:
+		return "", "", false
+	}
+}
+
+func isTimeoutErr(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func isPeerCloseErr(err error) bool {
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE)
+}
+
+func classifyInnerReadError(err error) (string, string) {
+	if isPeerCloseErr(err) {
+		return LinkEndReasonPeerClosed, ""
+	}
+	if isTimeoutErr(err) {
+		return LinkEndReasonError, LinkEndDetailTimeout
+	}
+	if errors.Is(err, ErrProtocol) {
+		return LinkEndReasonError, LinkEndDetailProtocol
+	}
+	return LinkEndReasonError, LinkEndDetailOther
+}
+
+func classifyInnerWriteError(err error) (string, string) {
+	if isTimeoutErr(err) {
+		return LinkEndReasonError, LinkEndDetailTimeout
+	}
+	if errors.Is(err, ErrProtocol) {
+		return LinkEndReasonError, LinkEndDetailProtocol
+	}
+	return LinkEndReasonError, LinkEndDetailWrite
+}
+
+func (r *Relay) prependLinkEndLocked(rec LinkEndRecord) {
+	next := make([]LinkEndRecord, 0, min(len(r.linkEnds)+1, maxLinkEndHistory))
+	next = append(next, rec)
+	for i := 0; i < len(r.linkEnds) && len(next) < maxLinkEndHistory; i++ {
+		next = append(next, r.linkEnds[i])
+	}
+	r.linkEnds = next
+}
+
+func (r *Relay) recordSessionEndLocked(sess *innerSession, fallbackReason, fallbackDetail string) bool {
+	if sess == nil {
+		return false
+	}
+	reason, detail, ok := sess.takeEndRecord(fallbackReason, fallbackDetail)
+	if !ok {
+		return false
+	}
+	now := r.now()
+	openedAt := sess.opened.Unix()
+	endedAt := now.Unix()
+	var lifetime uint64
+	if d := now.Sub(sess.opened); d > 0 {
+		lifetime = uint64(d / time.Second)
+	}
+	r.prependLinkEndLocked(LinkEndRecord{
+		Reason:       reason,
+		Detail:       detail,
+		OpenedAt:     openedAt,
+		EndedAt:      endedAt,
+		LifetimeSecs: lifetime,
+	})
+	return true
+}
+
+func (r *Relay) saveHistorySnapshot() {
+	r.historyPersistMu.Lock()
+	defer r.historyPersistMu.Unlock()
+	r.mu.Lock()
+	saveFn := r.saveHistory
+	if saveFn == nil {
+		r.mu.Unlock()
+		return
+	}
+	var openSince int64
+	if r.inner != nil {
+		openSince = r.inner.opened.Unix()
+	}
+	state := persistedLinkHistory{
+		OpenSince: openSince,
+		LinkEnds:  append([]LinkEndRecord(nil), r.linkEnds...),
+	}
+	r.mu.Unlock()
+	data, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	_ = saveFn(data)
+}
+
+func (r *Relay) SetHistoryStore(load func() ([]byte, error), save func([]byte) error) {
+	r.historyPersistMu.Lock()
+	defer r.historyPersistMu.Unlock()
+	r.mu.Lock()
+	r.saveHistory = save
+	r.mu.Unlock()
+	if load == nil {
+		return
+	}
+	raw, err := load()
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var state persistedLinkHistory
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return
+	}
+	now := r.now()
+	loaded := make([]LinkEndRecord, 0, maxLinkEndHistory)
+	for _, rec := range state.LinkEnds {
+		if len(loaded) >= maxLinkEndHistory {
+			break
+		}
+		reason, detail, ok := sanitizeLinkEndReason(rec.Reason, rec.Detail)
+		if !ok {
+			continue
+		}
+		loaded = append(loaded, LinkEndRecord{
+			Reason:       reason,
+			Detail:       detail,
+			OpenedAt:     rec.OpenedAt,
+			EndedAt:      rec.EndedAt,
+			LifetimeSecs: rec.LifetimeSecs,
+			Approximate:  rec.Approximate,
+		})
+	}
+
+	needSave := false
+	r.mu.Lock()
+	r.linkEnds = loaded
+	if state.OpenSince > 0 {
+		endedAt := now.Unix()
+		var lifetime uint64
+		if endedAt > state.OpenSince {
+			lifetime = uint64(endedAt - state.OpenSince)
+		}
+		r.prependLinkEndLocked(LinkEndRecord{
+			Reason:       LinkEndReasonExtensionRestarted,
+			OpenedAt:     state.OpenSince,
+			EndedAt:      endedAt,
+			LifetimeSecs: lifetime,
+			Approximate:  true,
+		})
+		needSave = true
+	}
+	var openSince int64
+	if r.inner != nil {
+		openSince = r.inner.opened.Unix()
+	}
+	snapshot := persistedLinkHistory{
+		OpenSince: openSince,
+		LinkEnds:  append([]LinkEndRecord(nil), r.linkEnds...),
+	}
+	saveFn := r.saveHistory
+	r.mu.Unlock()
+
+	if needSave && saveFn != nil {
+		if data, err := json.Marshal(snapshot); err == nil {
+			_ = saveFn(data)
+		}
 	}
 }
 
@@ -764,18 +1027,27 @@ func (r *Relay) Configure(trustRaw []byte, ports []uint16, memStats MemoryStatsF
 	if err != nil {
 		return err
 	}
+	sanitized := sanitizePorts(ports)
 	r.mu.Lock()
 	if r.closing {
 		r.mu.Unlock()
 		trust.Zeroize()
 		return net.ErrClosed
 	}
+	if r.trust != nil && r.trust.Equal(trust) && slices.Equal(r.candidatePorts, sanitized) {
+		if memStats != nil {
+			r.memStats = memStats
+		}
+		r.mu.Unlock()
+		trust.Zeroize()
+		return nil
+	}
 	if r.trust != nil {
 		r.trust.Zeroize()
 	}
 	r.trust = trust
 	r.configGen++
-	r.candidatePorts = sanitizePorts(ports)
+	r.candidatePorts = sanitized
 
 	if memStats != nil {
 		r.memStats = memStats
@@ -797,6 +1069,7 @@ func (r *Relay) Clear() {
 
 	inner := r.inner
 	r.inner = nil
+	recorded := r.recordSessionEndLocked(inner, LinkEndReasonConfigurationCleared, "")
 	client := r.attached
 	r.attached = nil
 	r.activityTokens = ActivityPushTokens{}
@@ -807,6 +1080,9 @@ func (r *Relay) Clear() {
 	}
 	if inner != nil {
 		inner.close()
+	}
+	if recorded {
+		r.saveHistorySnapshot()
 	}
 	if clearGoal {
 		r.dispatchGoalClear(clearSeq)
@@ -841,6 +1117,8 @@ func (r *Relay) Status() Status {
 	for ip, entry := range r.pendingClaims {
 		pending[ip.String()] = entry.expiresAt.Unix()
 	}
+	linkEnds := make([]LinkEndRecord, len(r.linkEnds))
+	copy(linkEnds, r.linkEnds)
 	r.mu.Unlock()
 
 	var uptime uint64
@@ -868,6 +1146,7 @@ func (r *Relay) Status() Status {
 		PeakFootprint:    peak,
 		AuthorizedMacIPs: authorized,
 		PendingClaimIPs:  pending,
+		LinkEnds:         linkEnds,
 	}
 }
 
@@ -974,6 +1253,7 @@ func (r *Relay) openInnerLocked(ctx context.Context, overridePorts []uint16) err
 		r.inner = sess
 		r.mu.Unlock()
 
+		r.saveHistorySnapshot()
 		go r.innerReadLoop(sess)
 		return nil
 	}
@@ -1038,6 +1318,8 @@ func (r *Relay) triggerAutoReopen() {
 }
 
 func (r *Relay) innerReadLoop(sess *innerSession) {
+	readReason := LinkEndReasonError
+	readDetail := LinkEndDetailOther
 	defer func() {
 		sess.close()
 		r.mu.Lock()
@@ -1045,6 +1327,7 @@ func (r *Relay) innerReadLoop(sess *innerSession) {
 		var shouldReopen bool
 		var clearSeq uint64
 		clearGoal := false
+		recorded := r.recordSessionEndLocked(sess, readReason, readDetail)
 		if r.inner == sess {
 			r.inner = nil
 			client = r.attached
@@ -1058,6 +1341,9 @@ func (r *Relay) innerReadLoop(sess *innerSession) {
 		if client != nil {
 			client.close()
 		}
+		if recorded {
+			r.saveHistorySnapshot()
+		}
 		if clearGoal {
 			go r.dispatchGoalClear(clearSeq)
 		}
@@ -1069,10 +1355,15 @@ func (r *Relay) innerReadLoop(sess *innerSession) {
 	for {
 		pkt, err := sess.tls.ReadIPv6Packet()
 		if err != nil {
+			readReason, readDetail = classifyInnerReadError(err)
 			return
 		}
 		if reply, ok := BuildICMPv6EchoReply(pkt); ok {
-			_ = sess.writePacket(reply)
+			if err := sess.writePacket(reply); err != nil {
+				reason, detail := classifyInnerWriteError(err)
+				sess.closeWithReason(reason, detail)
+				return
+			}
 			continue
 		}
 		r.mu.Lock()
@@ -1156,6 +1447,10 @@ func (r *Relay) serve(ln net.Listener, handle func(net.Conn)) error {
 }
 
 func (r *Relay) Close() {
+	r.CloseWithReason("")
+}
+
+func (r *Relay) CloseWithReason(detail string) {
 	r.mu.Lock()
 	r.closing = true
 	clear(r.localToken)
@@ -1166,6 +1461,7 @@ func (r *Relay) Close() {
 	r.attached = nil
 	inner := r.inner
 	r.inner = nil
+	recorded := r.recordSessionEndLocked(inner, LinkEndReasonVPNStopped, sanitizeStopDetail(detail))
 	if r.trust != nil {
 		r.trust.Zeroize()
 		r.trust = nil
@@ -1194,6 +1490,9 @@ func (r *Relay) Close() {
 	}
 	if inner != nil {
 		inner.close()
+	}
+	if recorded {
+		r.saveHistorySnapshot()
 	}
 	if clearGoal {
 		r.dispatchGoalClear(clearSeq)
@@ -1854,7 +2153,8 @@ readFrames:
 			break
 		}
 		if err := sess.writePacket(pkt); err != nil {
-			sess.close()
+			reason, detail := classifyInnerWriteError(err)
+			sess.closeWithReason(reason, detail)
 			break
 		}
 	}
