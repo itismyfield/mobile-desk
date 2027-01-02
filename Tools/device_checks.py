@@ -5,7 +5,7 @@ from pathlib import Path
 FOLDER = Path(__file__).resolve().parents[1] / "Tests/Device"
 APPS = {"app", "calculator", "safari"}
 PATTERNS = {"tap", "see", "gone"}
-FLAGS = {"share", "hang_up", "clear_calculator"}
+FLAGS = {"share", "hang_up", "clear_calculator", "lock"}
 STEPS = {"open", "say", "start", "stop"} | PATTERNS | FLAGS
 LIMITS = {"within", "max"}
 PRODUCT = re.compile(r"\{([a-z](?:\s*\*\s*[a-z])*)\}")

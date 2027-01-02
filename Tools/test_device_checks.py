@@ -16,7 +16,7 @@ class DeviceCheckTests(unittest.TestCase):
         self.assertEqual(self.problems(
             {"open": "app"}, {"open": "calculator"}, {"open": "safari"}, {"tap": "^통화$"},
             {"see": r"^{a * b}\d{2}$", "within": 2.5}, {"gone": "x", "within": 1}, {"share": True}, {"say": "{a}"},
-            {"start": "t"}, {"stop": "t", "max": 9}, {"hang_up": True}, {"clear_calculator": True},
+            {"start": "t"}, {"stop": "t", "max": 9}, {"lock": True}, {"hang_up": True}, {"clear_calculator": True},
             numbers={"a": [1, 2], "b": [3, 3]}, repeat=5), [])
 
     def test_each_mistake_is_reported_once(self):
