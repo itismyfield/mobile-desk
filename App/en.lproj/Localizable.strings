@@ -762,3 +762,4 @@
 "chatModelChangedDeferred" = "Model saved. It will apply on the next turn.";
 "chatModelUnchanged" = "This conversation already uses that model.";
 "chatModelChangeFailed" = "Couldn’t change the model. Try again.";
+"callScreenSharePanelStillOpen" = "The sharing panel is still open. Tap outside it to close it and continue the call.";
