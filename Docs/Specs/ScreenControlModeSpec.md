@@ -63,7 +63,7 @@
 - **최종 문장 연결과 불일치 복구:** 최종 문장이 도착하면 진행 중인 미리 열기를 취소하지 않고 `ScreenControlCallLoop.receive(.final(text), early:)`로 넘긴다. 루프는 첫 화면을 찍기 전에 미리 열기 결과를 기다린다. 성공하면 `completed`에 `.openApp`을 넣고 직전 화면 기준의 `LastAction`으로 화면이 멈춘 뒤 새 화면을 캡처한다. 그 요청의 모든 단계에 아래 문장을 넣어 어떤 앱을 미리 열었는지 AI에게 항상 알린다.
   > `While the user was still speaking, <App> was opened early after hearing "<partial>". The full request above is what counts. Continue from the current screen, and open another app if the request needs it.`
   최종 문장이 다른 앱이나 다른 일을 요구하면 AI가 실제 화면에서 이어서 처리한다. 미리 열기가 실패했으면 이 문장 대신 실패 이유를 `failure`로 알리고 원래 요청을 그대로 진행한다. 기다리는 동안 새 발화가 끼어들면 기존처럼 `may have partly run` 맥락을 남긴다.
-- **언제든 즉시 중지:** `canInterceptStop`은 미리 열기 대기 중이거나 실행 중일 때도 참이다. 미리 열기를 시작한 듣기 주기에서는 연 시점(또는 대기 시점)의 낱말 수만큼 앞을 떼고 남은 말도 `BridgeCallStopDetector.isStopUtterance`로 판정한다(`사파리 열어서 멈춰`는 즉시 중지, `유튜브 켜서 음악 멈춰 줘`는 요청으로 전달). 음성 중지나 화면·실시간 현황의 중지 단추가 눌리면 대기 작업과 진행 중인 앱 열기를 즉시 취소하고 모델을 부르지 않는다. 이미 기기에 전달된 앱 열기는 되돌릴 수 없다.
+- **언제든 즉시 중지:** `canInterceptStop`은 미리 열기 대기 중이거나 실행 중일 때도 참이다. 앱 열기 구절 뒤가 중지 구문이면 앞선 부분 전사가 없었더라도(`사파리 열어서 멈춰`가 한 번에 들어온 경우 포함) 앱을 열지 않고 즉시 중지하며 같은 발화의 최종 전사도 소비한다. 미리 열기가 이미 시작된 듣기 주기에서도 앱 열기 구절 끝 이후의 말만 떼어 `BridgeCallStopDetector.isStopUtterance`로 판정한다(`사파리 열어서 멈춰`는 즉시 중지, `유튜브 켜서 음악 멈춰 줘`처럼 목적어가 있는 요청은 유지). 음성 중지나 화면·실시간 현황의 중지 단추가 눌리면 대기 작업과 진행 중인 앱 열기를 즉시 취소하고 모델을 부르지 않는다. 이미 기기에 전달된 앱 열기는 되돌릴 수 없다.
 
 ### 화면이 멈춘 때
 

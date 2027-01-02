@@ -1380,6 +1380,54 @@ private enum CallRuntimeCheck {
             voice.emit != nil && runtime.activeBridgeCall?.installedApps.count == apps.count
         }
 
+        for singleChunkStop in [
+            "사파리 열어서 멈춰",
+            "사파리 열어서 아니 멈춰",
+            "사파리 열고 멈춰",
+            "사파리 열어 줘 멈춰",
+            "Open Safari and stop",
+            "Open Safari, stop"
+        ] {
+            devices.actions.removeAll()
+            voice.emit?(.partial(singleChunkStop))
+            try await eventually("single-chunk stop intercepted for \(singleChunkStop)") {
+                runtime.goalText == "중지됨" && runtime.activeBridgeCall?.partialStopInCycle == singleChunkStop
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            try check(devices.actions.isEmpty && runtime.activeBridgeCall?.earlyOpen == nil,
+                      "single-chunk stop never opens an app: \(singleChunkStop)")
+            voice.emit?(.final(singleChunkStop))
+            try await Task.sleep(for: .milliseconds(40))
+            try check(devices.actions.isEmpty && voice.requests == 0,
+                      "single-chunk stop consumes final without calling model: \(singleChunkStop)")
+        }
+
+        devices.actions.removeAll()
+        voice.emit?(.final("사파리 열어서 멈춰"))
+        try await Task.sleep(for: .milliseconds(40))
+        try check(devices.actions.isEmpty && voice.requests == 0,
+                  "direct final app-open stop without prior partial makes zero actions and zero model calls")
+
+        devices.actions.removeAll()
+        voice.script = [#"{"type":"answer","text":"음악 멈췄어요"}"#]
+        voice.emit?(.partial("유튜브 켜서 음악"))
+        try await eventually("single-chunk early open with object word") {
+            devices.actions == [.openApp(name: "YouTube", bundleID: "org.example.youtube")]
+        }
+        voice.emit?(.partial("유튜브 켜서 음악 멈춰 줘"))
+        try await Task.sleep(for: .milliseconds(30))
+        try check(runtime.activeBridgeCall?.partialStopInCycle == nil,
+                  "object word before stop phrase is kept even when partial included object word")
+        voice.emit?(.final("유튜브 켜서 음악 멈춰 줘"))
+        try await eventually("object-bearing request after single-chunk open reaches model") {
+            voice.spoken.last == "음악 멈췄어요" && runtime.activeBridgeCall?.hasActiveTurn == false
+        }
+        runtime.bridgeSpeechPlaybackDidFinish()
+        devices.actions.removeAll()
+        voice.spoken.removeAll()
+        voice.messages.removeAll()
+        voice.requests = 0
+
         @MainActor
         final class InputGate {
             var continuation: CheckedContinuation<Void, Never>?

@@ -613,7 +613,8 @@ extension CallRuntime {
         guard !trimmed.isEmpty, !trimmed.contains("\0") else { return false }
 
         if let loop = active.screenControl {
-            if BridgeCallStopDetector.isStopUtterance(trimmed) {
+            if BridgeCallStopDetector.isStopUtterance(trimmed)
+                || active.earlyOpenRule?.isStopAfterAppOpen(trimmed) == true {
                 return await stopPCAgentCurrentTurn()
             }
             if let pending = active.pendingStopTask { _ = await pending.value }
@@ -1178,6 +1179,9 @@ extension CallRuntime {
         if BridgeCallStopDetector.isStopUtterance(text) {
             return true
         }
+        if active.earlyOpenRule?.isStopAfterAppOpen(text) == true {
+            return true
+        }
         let prefixCount: Int?
         if let early = active.earlyOpen, early.cycleID == cycleID {
             prefixCount = early.prefixWordCount
@@ -1210,7 +1214,9 @@ extension CallRuntime {
             return
         }
         if let pending = active.earlyOpenSession?.pending {
-            active.earlyOpenPendingPrefixWordCount = EarlyAppOpenRule.wordCount(pending.heard)
+            active.earlyOpenPendingPrefixWordCount = pending.decision.prefixWordCount > 0
+                ? pending.decision.prefixWordCount
+                : EarlyAppOpenRule.wordCount(pending.heard)
             guard active.earlyOpenWaitReadyAtMS != pending.readyAtMS else { return }
             active.earlyOpenWaitTask?.cancel()
             active.earlyOpenWaitReadyAtMS = pending.readyAtMS
@@ -1249,7 +1255,7 @@ extension CallRuntime {
         let id = UUID()
         let step = ControlStep.openApp(name: decision.app.name, bundleID: decision.app.bundleID)
         let connID = active.connectionID
-        let prefixWords = EarlyAppOpenRule.wordCount(heard)
+        let prefixWords = decision.prefixWordCount > 0 ? decision.prefixWordCount : EarlyAppOpenRule.wordCount(heard)
         active.earlyOpenStopPrefixWordCount = prefixWords
         #if MOBILE_DESK_DEVICE_CHECK
         earlyAppOpenProbe?.recordEarlyOpenStarted()
@@ -1364,7 +1370,8 @@ extension CallRuntime {
             }
             guard shouldAcceptBridgeTranscript(trimmed, active: active) else { return }
             active.heardSpeechInCycle = true
-            if active.canInterceptStop,
+            let trailingAppStop = active.earlyOpenRule?.isStopAfterAppOpen(trimmed) == true
+            if (active.canInterceptStop || trailingAppStop),
                active.partialStopInCycle == nil,
                isStopInCycle(trimmed, active: active, cycleID: cycleID) {
                 active.partialStopInCycle = trimmed
@@ -1389,8 +1396,9 @@ extension CallRuntime {
                 active.consecutiveDictationFailures = 0
             }
             let accepted = !trimmed.isEmpty && shouldAcceptBridgeTranscript(trimmed, active: active)
-            let stopDetected = accepted && isStopInCycle(trimmed, active: active, cycleID: cycleID)
-            let canStop = active.canInterceptStop
+            let trailingAppStop = accepted && active.earlyOpenRule?.isStopAfterAppOpen(trimmed) == true
+            let stopDetected = accepted && (trailingAppStop || isStopInCycle(trimmed, active: active, cycleID: cycleID))
+            let canStop = active.canInterceptStop || trailingAppStop
             cancelPendingEarlyOpenWait(active)
             _ = active.earlyOpenSession?.observe(.final(text), atMS: elapsedCycleMS(for: active))
             if accepted {

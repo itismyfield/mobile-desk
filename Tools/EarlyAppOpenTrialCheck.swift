@@ -1071,8 +1071,6 @@ private enum EarlyAppOpenTrialCheck {
             "사파리 열고 말았어",
             "사파리 열고 나니 꺼졌어",
             "사파리 열고 났어",
-            "멈춰",
-            "그만해",
             "Open",
             "Open YouTube Mu",
             "Open Timer",
@@ -1089,11 +1087,51 @@ private enum EarlyAppOpenTrialCheck {
             "Don't open Safari",
             "Never open Mail",
             "If you open Safari",
-            "Did you open Safari",
-            "Stop"
+            "Did you open Safari"
         ]
         for text in blockedPartials {
             try check(rule.evaluate(partial: text) == .ignore, "blocked partial triggered early open: \(text)")
+        }
+
+        let stopPartials = [
+            "멈춰",
+            "그만해",
+            "Stop",
+            "사파리 열어서 멈춰",
+            "사파리 열어서 멈춰 줘",
+            "사파리 열어서 아니 멈춰",
+            "사파리 열어서, 멈춰",
+            "사파리 열고 멈춰",
+            "사파리 열어 줘 멈춰",
+            "사파리 열어줘 그만",
+            "Open Safari stop",
+            "Open Safari please stop",
+            "Open Safari and stop",
+            "Open Safari app and stop",
+            "Open Safari, stop"
+        ]
+        for text in stopPartials {
+            try check(rule.evaluate(partial: text) == .stop, "stop partial did not evaluate as stop: \(text)")
+        }
+        try check(rule.isStopAfterAppOpen("사파리 열어서 멈춰"))
+        try check(rule.isStopAfterAppOpen("사파리 열어서 아니 멈춰"))
+        try check(rule.isStopAfterAppOpen("사파리 열고 멈춰"))
+        try check(rule.isStopAfterAppOpen("사파리 열어 줘 멈춰"))
+        try check(rule.isStopAfterAppOpen("Open Safari and stop"))
+        try check(rule.isStopAfterAppOpen("Open Safari, stop"))
+        try check(!rule.isStopAfterAppOpen("멈춰"))
+        try check(!rule.isStopAfterAppOpen("유튜브 켜서 음악 멈춰 줘"))
+        try check(!rule.isStopAfterAppOpen("Open YouTube and stop the music"))
+
+        if case .open(let decision) = rule.evaluate(partial: "유튜브 켜서 음악 멈춰 줘") {
+            try check(decision.app.bundleID == "org.example.youtube" && decision.prefixWordCount == 2)
+        } else {
+            throw Failure(message: "expected open for 유튜브 켜서 음악 멈춰 줘", line: #line)
+        }
+        if case .open(let decision) = rule.evaluate(partial: "Open YouTube and stop the music") {
+            try check(decision.app.bundleID == "org.example.youtube" && decision.prefixWordCount == 3)
+        } else {
+            throw Failure(message: "expected open for Open YouTube and stop the music", line: #line)
         }
 
         if case .wait(let decision) = rule.evaluate(partial: "Not YouTube open Safari") {

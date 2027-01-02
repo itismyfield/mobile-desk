@@ -3,17 +3,25 @@ import Foundation
 struct EarlyAppOpenDecision: Sendable, Equatable {
     let app: InstalledAppEntry
     let matchedName: String
+    let prefixWordCount: Int
+
+    init(app: InstalledAppEntry, matchedName: String, prefixWordCount: Int = 0) {
+        self.app = app
+        self.matchedName = matchedName
+        self.prefixWordCount = prefixWordCount
+    }
 }
 
 enum EarlyAppOpenEvaluation: Sendable, Equatable {
     case open(EarlyAppOpenDecision)
     case wait(EarlyAppOpenDecision)
+    case stop
     case ignore
 
     var decision: EarlyAppOpenDecision? {
         switch self {
         case .open(let decision), .wait(let decision): decision
-        case .ignore: nil
+        case .stop, .ignore: nil
         }
     }
 }
@@ -168,15 +176,22 @@ struct EarlyAppOpenRule: Sendable {
     func evaluate(partial raw: String) -> EarlyAppOpenEvaluation {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .ignore }
-        if BridgeCallStopDetector.isStopUtterance(trimmed) { return .ignore }
+        if BridgeCallStopDetector.isStopUtterance(trimmed) { return .stop }
         if trimmed.contains("?") { return .ignore }
-        if containsSensitiveAction(trimmed) { return .ignore }
 
         let korean = evaluateKorean(trimmed)
-        if korean != .ignore {
-            return korean
-        }
-        return evaluateEnglish(trimmed)
+        if korean == .stop { return .stop }
+        let english = evaluateEnglish(trimmed)
+        if english == .stop { return .stop }
+        if containsSensitiveAction(trimmed) { return .ignore }
+        if korean != .ignore { return korean }
+        return english
+    }
+
+    func isStopAfterAppOpen(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("?") else { return false }
+        return evaluateKorean(trimmed) == .stop || evaluateEnglish(trimmed) == .stop
     }
 
     func decide(partial raw: String) -> EarlyAppOpenDecision? {
@@ -259,8 +274,21 @@ struct EarlyAppOpenRule: Sendable {
     }
 
     private func evaluateKorean(_ text: String) -> EarlyAppOpenEvaluation {
-        guard let lastClause = splitClauses(text).last else { return .ignore }
-        let allTokens = tokenize(Self.normalize(lastClause))
+        let clauses = splitClauses(text)
+        guard let lastClause = clauses.last else { return .ignore }
+        let wordsBeforeLastClause = clauses.dropLast().reduce(0) { $0 + Self.wordCount($1) }
+        if clauses.count >= 2 && BridgeCallStopDetector.isStopUtterance(lastClause) {
+            for earlier in clauses.dropLast().reversed() {
+                if evaluateKoreanClause(earlier, wordsBeforeClause: 0).decision != nil {
+                    return .stop
+                }
+            }
+        }
+        return evaluateKoreanClause(lastClause, wordsBeforeClause: wordsBeforeLastClause)
+    }
+
+    private func evaluateKoreanClause(_ clause: String, wordsBeforeClause: Int) -> EarlyAppOpenEvaluation {
+        let allTokens = tokenize(Self.normalize(clause))
         guard !allTokens.isEmpty else { return .ignore }
 
         var startIndex = 0
@@ -269,17 +297,29 @@ struct EarlyAppOpenRule: Sendable {
                 startIndex = index + 1
             }
         }
+        if startIndex > 1 {
+            let tailWithBoundary = allTokens[(startIndex - 1)...].joined(separator: " ")
+            if BridgeCallStopDetector.isStopUtterance(tailWithBoundary) {
+                let beforeBoundary = Array(allTokens[..<(startIndex - 1)])
+                if evaluateKoreanTokens(beforeBoundary, wordsBeforeTokens: wordsBeforeClause).decision != nil {
+                    return .stop
+                }
+            }
+        }
         guard startIndex < allTokens.count else { return .ignore }
-        let tokens = Array(allTokens[startIndex...])
+        return evaluateKoreanTokens(Array(allTokens[startIndex...]), wordsBeforeTokens: wordsBeforeClause + startIndex)
+    }
 
-        for token in tokens {
+    private func evaluateKoreanTokens(_ tokens: [String], wordsBeforeTokens: Int) -> EarlyAppOpenEvaluation {
+        guard let verbMatch = findKoreanVerb(in: tokens) else { return .ignore }
+
+        for token in tokens[..<verbMatch.endIndex] {
             if Self.koreanNegationTokens.contains(token) { return .ignore }
             if Self.koreanNegationStems.contains(where: { token.hasPrefix($0) || token.hasSuffix($0) }) {
                 return .ignore
             }
         }
 
-        guard let verbMatch = findKoreanVerb(in: tokens) else { return .ignore }
         var endIndex = verbMatch.startIndex
         while endIndex > 0 && Self.koreanFillers.contains(tokens[endIndex - 1]) {
             endIndex -= 1
@@ -294,11 +334,28 @@ struct EarlyAppOpenRule: Sendable {
                 if hasKoreanPrecedingDisjunctionOrPair(tokens: tokens, before: candidateStart) {
                     return .ignore
                 }
-                let decision = EarlyAppOpenDecision(app: resolved.app.entry, matchedName: resolved.matchedName)
+                if verbMatch.endIndex < tokens.count {
+                    let trailing = tokens[verbMatch.endIndex...].joined(separator: " ")
+                    if BridgeCallStopDetector.isStopUtterance(trailing) {
+                        return .stop
+                    }
+                    for token in tokens[verbMatch.endIndex...] {
+                        if Self.koreanNegationTokens.contains(token) { return .ignore }
+                        if Self.koreanNegationStems.contains(where: { token.hasPrefix($0) || token.hasSuffix($0) }) {
+                            return .ignore
+                        }
+                    }
+                }
+                let decision = EarlyAppOpenDecision(
+                    app: resolved.app.entry,
+                    matchedName: resolved.matchedName,
+                    prefixWordCount: wordsBeforeTokens + verbMatch.endIndex
+                )
                 switch verbMatch.kind {
                 case .immediateConnective:
                     return .open(decision)
                 case .request:
+                    guard verbMatch.endIndex == tokens.count else { return .ignore }
                     return .wait(decision)
                 case .goConnective:
                     guard verbMatch.endIndex < tokens.count else {
@@ -325,18 +382,17 @@ struct EarlyAppOpenRule: Sendable {
                 let isEnter = Self.koreanEnterStems.contains { tokens[index].hasPrefix($0) }
                 return KoreanVerbMatch(startIndex: index, endIndex: index + 1, isEnterVerb: isEnter, kind: .goConnective)
             }
-        }
-        let count = tokens.count
-        if count >= 3 && Self.koreanRequestVerbs3.contains(Array(tokens[(count - 3)...])) {
-            return KoreanVerbMatch(startIndex: count - 3, endIndex: count, isEnterVerb: false, kind: .request)
-        }
-        if count >= 2 && Self.koreanRequestVerbs2.contains(Array(tokens[(count - 2)...])) {
-            let isEnter = Self.koreanEnterStems.contains { tokens[count - 2].hasPrefix($0) }
-            return KoreanVerbMatch(startIndex: count - 2, endIndex: count, isEnterVerb: isEnter, kind: .request)
-        }
-        if count >= 1 && Self.koreanRequestVerbs1.contains(tokens[count - 1]) {
-            let isEnter = Self.koreanEnterStems.contains { tokens[count - 1].hasPrefix($0) }
-            return KoreanVerbMatch(startIndex: count - 1, endIndex: count, isEnterVerb: isEnter, kind: .request)
+            if index + 3 <= tokens.count && Self.koreanRequestVerbs3.contains(Array(tokens[index..<(index + 3)])) {
+                return KoreanVerbMatch(startIndex: index, endIndex: index + 3, isEnterVerb: false, kind: .request)
+            }
+            if index + 2 <= tokens.count && Self.koreanRequestVerbs2.contains(Array(tokens[index..<(index + 2)])) {
+                let isEnter = Self.koreanEnterStems.contains { tokens[index].hasPrefix($0) }
+                return KoreanVerbMatch(startIndex: index, endIndex: index + 2, isEnterVerb: isEnter, kind: .request)
+            }
+            if Self.koreanRequestVerbs1.contains(tokens[index]) {
+                let isEnter = Self.koreanEnterStems.contains { tokens[index].hasPrefix($0) }
+                return KoreanVerbMatch(startIndex: index, endIndex: index + 1, isEnterVerb: isEnter, kind: .request)
+            }
         }
         return nil
     }
@@ -382,13 +438,22 @@ struct EarlyAppOpenRule: Sendable {
     private func evaluateEnglish(_ text: String) -> EarlyAppOpenEvaluation {
         let clauses = splitClauses(text)
         guard let lastClause = clauses.last else { return .ignore }
+        let wordsBeforeLastClause = clauses.dropLast().reduce(0) { $0 + Self.wordCount($1) }
+        if clauses.count >= 2 && BridgeCallStopDetector.isStopUtterance(lastClause) {
+            for earlier in clauses.dropLast().reversed() {
+                if evaluateEnglishClause(earlier, endedWithComma: false, wordsBeforeClause: 0).decision != nil {
+                    return .stop
+                }
+            }
+        }
         let endedWithComma = text.hasSuffix(",")
-        let direct = evaluateEnglishClause(lastClause, endedWithComma: endedWithComma)
+        let direct = evaluateEnglishClause(lastClause, endedWithComma: endedWithComma, wordsBeforeClause: wordsBeforeLastClause)
         if direct != .ignore {
             return direct
         }
         if clauses.count >= 2 && isAllowedEnglishCommaContinuation(lastClause) {
-            return evaluateEnglishClause(clauses[clauses.count - 2], endedWithComma: true)
+            let prevWords = clauses.dropLast(2).reduce(0) { $0 + Self.wordCount($1) }
+            return evaluateEnglishClause(clauses[clauses.count - 2], endedWithComma: true, wordsBeforeClause: prevWords)
         }
         return .ignore
     }
@@ -415,7 +480,7 @@ struct EarlyAppOpenRule: Sendable {
         return true
     }
 
-    private func evaluateEnglishClause(_ clause: String, endedWithComma: Bool) -> EarlyAppOpenEvaluation {
+    private func evaluateEnglishClause(_ clause: String, endedWithComma: Bool, wordsBeforeClause: Int) -> EarlyAppOpenEvaluation {
         let tokens = tokenize(Self.normalize(clause))
         guard !tokens.isEmpty else { return .ignore }
 
@@ -437,7 +502,12 @@ struct EarlyAppOpenRule: Sendable {
                 return .ignore
             }
             if let verbLength = englishOpenVerbLength(tokens: tokens, at: index) {
-                return matchEnglishAppAfterVerb(tokens: tokens, appStart: index + verbLength, endedWithComma: endedWithComma)
+                return matchEnglishAppAfterVerb(
+                    tokens: tokens,
+                    appStart: index + verbLength,
+                    endedWithComma: endedWithComma,
+                    wordsBeforeClause: wordsBeforeClause
+                )
             }
             if index + 1 < tokens.count && Self.englishLeadIn2.contains([tokens[index], tokens[index + 1]]) {
                 index += 2
@@ -462,7 +532,12 @@ struct EarlyAppOpenRule: Sendable {
         return nil
     }
 
-    private func matchEnglishAppAfterVerb(tokens: [String], appStart: Int, endedWithComma: Bool) -> EarlyAppOpenEvaluation {
+    private func matchEnglishAppAfterVerb(
+        tokens: [String],
+        appStart: Int,
+        endedWithComma: Bool,
+        wordsBeforeClause: Int
+    ) -> EarlyAppOpenEvaluation {
         var start = appStart
         if start < tokens.count && Self.englishDeterminers.contains(tokens[start]) {
             start += 1
@@ -475,13 +550,31 @@ struct EarlyAppOpenRule: Sendable {
             let candidate = candidateTokens.joined(separator: " ")
             guard let matched = matchUniqueApp(candidate) else { continue }
 
+            var appEnd = start + span
             var trailing = Array(remaining.dropFirst(span))
             if trailing.first == "app" {
                 trailing.removeFirst()
+                appEnd += 1
             }
-            let decision = EarlyAppOpenDecision(app: matched.entry, matchedName: candidate)
+            if !trailing.isEmpty {
+                let trailingText = trailing.joined(separator: " ")
+                if BridgeCallStopDetector.isStopUtterance(trailingText) {
+                    return .stop
+                }
+                if (trailing[0] == "and" || trailing[0] == "then") && trailing.count >= 2 {
+                    let afterConnector = trailing.dropFirst().joined(separator: " ")
+                    if BridgeCallStopDetector.isStopUtterance(afterConnector) {
+                        return .stop
+                    }
+                }
+            }
+            let baseDecision = EarlyAppOpenDecision(
+                app: matched.entry,
+                matchedName: candidate,
+                prefixWordCount: wordsBeforeClause + appEnd
+            )
             guard let nextWord = trailing.first else {
-                return endedWithComma ? .open(decision) : .wait(decision)
+                return endedWithComma ? .open(baseDecision) : .wait(baseDecision)
             }
             if hasLongerNamePrefix(than: candidateTokens, excluding: matched.entry.bundleID, nextWord: nextWord) {
                 return .ignore
@@ -497,7 +590,13 @@ struct EarlyAppOpenRule: Sendable {
                     }
                 }
             }
-            return .open(decision)
+            let prefixWords = (nextWord == "and" || nextWord == "then") ? (wordsBeforeClause + appEnd + 1) : (wordsBeforeClause + appEnd)
+            let openDecision = EarlyAppOpenDecision(
+                app: matched.entry,
+                matchedName: candidate,
+                prefixWordCount: prefixWords
+            )
+            return .open(openDecision)
         }
         return .ignore
     }
@@ -544,7 +643,7 @@ struct EarlyAppOpenSession: Sendable {
             case .wait(let match):
                 pending = Pending(decision: match, heard: trimmed, readyAtMS: timeMS + settleDelayMS)
                 return nil
-            case .ignore:
+            case .stop, .ignore:
                 pending = nil
                 return nil
             }
