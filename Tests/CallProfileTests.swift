@@ -4,7 +4,7 @@ import XCTest
 final class CallProfileTests: XCTestCase {
     @MainActor
     private func openSkills(_ app: XCUIApplication) {
-        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-language", "en"]
         app.launch()
         let labels = NSPredicate(format: "label IN %@", ["Skills", "스킬"])
         let tab = app.descendants(matching: .any).matching(labels).firstMatch
@@ -25,6 +25,53 @@ final class CallProfileTests: XCTestCase {
         close.tap()
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: save)
         XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
+    }
+
+    @MainActor
+    func testPromptCancelProtectsUnsavedChanges() {
+        let app = XCUIApplication(bundleIdentifier: "org.example.MobileDesk")
+        defer { app.terminate() }
+        openSkills(app)
+        let field = app.descendants(matching: .any)["profilePromptText"]
+        let close = app.buttons["profileCancel"]
+        app.buttons["profilePrompt"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        let original = field.value as? String
+        let draft = "Draft \(Int.random(in: 100000...999999))"
+        field.tap()
+        field.typeText(draft)
+        close.tap()
+        guard app.alerts.firstMatch.waitForExistence(timeout: 5) else {
+            return XCTFail("Cancel should ask before discarding the draft")
+        }
+        app.alerts.buttons["Keep editing"].tap()
+        XCTAssertTrue((field.value as? String)?.contains(draft) == true)
+        close.tap()
+        app.alerts.buttons["Discard"].tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        app.buttons["profilePrompt"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, original)
+        close.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testMemoryReturnSubmitsSearch() {
+        let app = XCUIApplication(bundleIdentifier: "org.example.MobileDesk")
+        defer { app.terminate() }
+        openSkills(app)
+        app.buttons["profileMemento"].tap()
+        let endpoint = app.textFields["mementoEndpoint"]
+        XCTAssertTrue(endpoint.waitForExistence(timeout: 5))
+        endpoint.tap()
+        endpoint.typeText("invalid")
+        let query = app.textFields["mementoQuery"]
+        query.tap()
+        query.typeText("example\n")
+        let status = app.staticTexts["mementoStatus"]
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertEqual(status.label, "Check the HTTPS MCP address.")
     }
 
     @MainActor

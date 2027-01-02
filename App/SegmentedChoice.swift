@@ -28,7 +28,7 @@ struct SegmentedChoice<Value: Hashable>: View {
                         .background {
                             if selected {
                                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .fill(Color(uiColor: .systemBackground))
+                                    .fill(.selectedSegmentFill)
                                     .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
                             }
                         }
