@@ -423,6 +423,7 @@ enum CatchUpCardCheck {
         enum Mode: Sendable {
             case ownerSessionRequired
             case confirmedFailure
+            case conflict
             case timedOut
             case gateway502
             case gateway504
@@ -620,6 +621,8 @@ enum CatchUpCardCheck {
                     return respond(403, #"{"error":"owner_session_required","action":"pair_owner_session"}"#)
                 case .confirmedFailure:
                     return respond(500, #"{"error":"internal"}"#)
+                case .conflict:
+                    return respond(409, #"{"error":"conflict"}"#)
                 case .timedOut:
                     throw URLError(.timedOut)
                 case .gateway502:
@@ -655,6 +658,8 @@ enum CatchUpCardCheck {
                     return respond(403, #"{"error":"owner_session_required","action":"pair_owner_session"}"#)
                 case .confirmedFailure:
                     return respond(500, #"{"error":"internal"}"#)
+                case .conflict:
+                    return respond(409, #"{"error":"conflict"}"#)
                 case .timedOut:
                     throw URLError(.timedOut)
                 case .gateway502:
@@ -688,6 +693,8 @@ enum CatchUpCardCheck {
                     return respond(403, #"{"error":"owner_session_required","action":"pair_owner_session"}"#)
                 case .confirmedFailure:
                     return respond(500, #"{"error":"internal"}"#)
+                case .conflict:
+                    return respond(409, #"{"error":"conflict"}"#)
                 case .timedOut:
                     throw URLError(.timedOut)
                 case .gateway502:
@@ -828,6 +835,34 @@ enum CatchUpCardCheck {
         try check(afterUncertainRetry.fetch == beforeUncertainRetry.fetch + 1, "uncertain retry checks fetchCatchUp before re-POSTing")
         try check(afterUncertainRetry.keys.last == keyBeforeRetry, "uncertain retry reuses the exact same idempotencyKey")
         try check(store.engine.card(for: "decision:req-1")?.triage == .awaitingAgentReply, "successful opinion transitions to awaitingAgentReply")
+
+        let opened = CatchUpStore(
+            demoMode: nil, haptics: haptics, bridgeClient: client,
+            triageStore: CatchUpTriageStore(directory: tempDir.appendingPathComponent("opened")), locale: Locale(identifier: "ko_KR")
+        )
+        await opened.openDecision("decision:req-3", in: first)
+        try check(opened.engine[first].isPresented && opened.engine.card(in: first)?.id == "decision:req-3", "a tapped decision loads and comes first")
+        try check(opened.engine[first].activeOrder.filter { $0 == "decision:req-3" }.count == 1, "the tapped decision is in the deck once")
+        let background = UUID()
+        opened.register(background, keeping: [first, background])
+        opened.openDeck(in: background)
+        let untouched = opened.engine[background]
+        opened.closeDeck(in: first)
+        opened.engine[first].activeOrder.removeAll { $0 == "decision:req-1" }
+        let openedTotal = opened.engine[first].passTotal
+        await opened.openDecision("decision:req-1", in: first)
+        try check(opened.engine.card(in: first)?.id == "decision:req-1" && opened.engine[first].passTotal == openedTotal + 1, "a decision put off earlier comes back first")
+        try check(opened.engine[background] == untouched, "a decision link preserves the other window's position")
+        await opened.openDecision("routine:run-done", in: first)
+        try check(opened.engine.card(in: first)?.id == "decision:req-1", "a card that needs no answer leaves the order alone")
+        await mock.setMode(.conflict)
+        opened.submitChoice(cardID: "decision:req-3", option: firstOpt)
+        await opened.waitForPendingReplies()
+        try check(
+            opened.engine.card(for: "decision:req-3")?.exchanges.last?.failureReason == CatchUpStore.decisionClosedElsewhereMessage,
+            "a decision answered elsewhere says that it is closed"
+        )
+        await mock.setMode(.ok)
 
         store.submitRejectAllOpinion(cardID: "decision:req-3")
         await store.waitForPendingReplies()
@@ -1188,12 +1223,27 @@ enum CatchUpCardCheck {
                 return try await fixMock.handle(request)
             }
         )
+        var iterator = requests.makeAsyncIterator()
+        let routed = CatchUpStore(
+            demoMode: nil, bridgeClient: delayedClient,
+            triageStore: CatchUpTriageStore(directory: tempDir.appendingPathComponent("routed"))
+        )
+        let other = UUID()
+        routed.register(other, keeping: [first, other])
+        let earlier = Task { await routed.openDecision("decision:req-1", in: first) }
+        let held = await iterator.next()
+        try check(routed.engine.card(for: "decision:req-3") != nil, "a later notification can use the cached feed")
+        await routed.openDecision("decision:req-3", in: first)
+        await routed.openDecision("decision:req-1", in: other)
+        held?.resume()
+        await earlier.value
+        try check(routed.engine.card(in: first)?.id == "decision:req-3", "a slow notification cannot replace a newer destination")
+        try check(routed.engine.card(in: other)?.id == "decision:req-1", "the other window keeps its own destination")
+
         let delayedStore = CatchUpStore(demoMode: nil, bridgeClient: delayedClient, triageStore: fixStore.triageStore)
         let refresh = Task { await delayedStore.refreshFromBridge() }
-        var iterator = requests.makeAsyncIterator()
         let response = await iterator.next()
         try check(!delayedStore.engine.cards.isEmpty, "refresh first shows cached cards")
-        let other = UUID()
         delayedStore.register(other, keeping: [first, other])
         delayedStore.openDeck(in: first, reduceMotion: true)
         delayedStore.openDeck(in: other, reduceMotion: true)

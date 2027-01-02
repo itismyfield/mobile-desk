@@ -379,7 +379,7 @@ private enum AgentActionsCheck {
         let f = try await Fixture(folder)
         await f.server.answer("POST selection", with: 409)
         let refused = try await f.call(.chatGPT, "choose_option", ["decision:one", "1"])
-        try expect(!refused.succeeded && refused.text == "배포: 보내지 못했습니다.", "a refused answer is told as failed: \(refused.text)")
+        try expect(!refused.succeeded && refused.text == "배포: \(CatchUpStore.decisionClosedElsewhereMessage)", "a conflict reports that the decision is closed: \(refused.text)")
         try expect(f.catchUp.engine.card(for: "decision:one")?.isUnansweredQuestion == true, "the card stays open")
         await f.server.answer("POST selection", with: nil)
         await f.server.fail("POST selection", .timedOut)
@@ -398,7 +398,7 @@ private enum AgentActionsCheck {
         await f.server.answer("POST opinion", with: 409)
         await f.server.release("POST opinion")
         let held = try await first.value
-        try expect(!held.succeeded && held.text == "이름: 보내지 못했습니다.", "a result belongs to its own opinion: \(held.text)")
+        try expect(!held.succeeded && held.text == "이름: \(CatchUpStore.decisionClosedElsewhereMessage)", "a result belongs to its own opinion: \(held.text)")
     }
 
     private static func draftsStay(_ folder: URL) async throws {

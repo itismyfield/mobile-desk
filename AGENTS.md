@@ -11,6 +11,8 @@ xcodegen generate
 xcodebuild build -scheme MobileDesk -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
 ```
 
+`AccessibilityAuditTests` takes about an hour on a simulator, so GitHub does not run it. When you change a screen it covers, run it yourself with `-only-testing:MobileDeskUITests/AccessibilityAuditTests`.
+
 Run `python3 -B Tools/test.py` without `--quick` for the full set, or add `--only App/CardInbox.swift` to run only the checks that use that file. GitHub runs the full set on `main` after each merge, and on pull requests from forks. On other pull requests it runs only the Rust tests and the secret scan, so run the checks for what you changed before you open one. If you change Rust code, run these in `Bridge` or `ControlEngine`:
 
 ```sh

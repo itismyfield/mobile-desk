@@ -65,8 +65,14 @@ final class DeskWindows {
             switch route {
             case .chat(let agentID, let channelID):
                 front.router.open(agentID: agentID, channelID: channelID)
-            case .catchUp:
-                catchUp.openDeck(in: front.id, reduceMotion: catchUp.reduceMotion)
+            case .catchUp(let decisionID):
+                if let decisionID {
+                    Task.immediate { [catchUp, id = front.id] in
+                        await catchUp.openDecision(decisionID, in: id, reduceMotion: catchUp.reduceMotion)
+                    }
+                } else {
+                    catchUp.openDeck(in: front.id, reduceMotion: catchUp.reduceMotion)
+                }
             }
             return true
         }

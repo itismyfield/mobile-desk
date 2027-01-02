@@ -36,6 +36,10 @@ Every build needs iOS 27 or iPadOS 27 or later.
 
 **Widgets:** Home Screen and Lock Screen widgets show the last status the app saved, not live data. The app updates it when you open it and in the background, at most about every 30 minutes, when iOS allows and your Mac is reachable. Background updates stop if you turn off Background App Refresh or swipe the app away in the app switcher. If your Mac is unreachable, the last status and its time stay. A notification that arrives through Mobile Desk VPN also updates the widget without opening the app. Decision titles can appear on the Lock Screen.
 
+**Decisions in notifications:** A notification about a decision lists its options. Touch and hold it to answer without opening the app. If a decision has more than four options, allows several answers or was sent only by direct message, tap the notification to open its card. If your answer does not go through, a new notification says why and you can answer again. Option names can appear on the Lock Screen. Update the app and the bridge on your Mac together.
+
+**Siri and Shortcuts:** You can see waiting decisions, answer one or send an opinion, message an agent, hear its last answer and stop it. These actions use the connection to your Mac. For decisions sent only by direct message, Siri shows the title and opens the card in the app for details and replies.
+
 **Control during calls:** A screen-sharing call controls the device through the connection that Mobile Desk VPN already keeps open. If that fails before any command is sent, the same call switches to a direct connection. In a call with a Mac agent, the agent controls only the device you called from. With more than one paired device, turn on Mobile Desk VPN on that device and [allow your Mac once on each device](Docs/CellularControl.md#기기가-둘-이상일-때). Update the app, the bridge and `control-ctl` on your Mac together.
 
 **After a restart or an iOS update:** Screen control needs Apple's developer disk image, and iOS removes it each time the device restarts. Connect the device to your Mac, unlock it, open Xcode and wait until Xcode finishes preparing it. After an iOS update, use an Xcode version that supports the new iOS. Your enrollment stays.
@@ -151,6 +155,10 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 **공유하기:** 다른 앱에서 글, 링크, 사진, 파일을 에이전트에게 보낼 수 있습니다. Mac에 연결돼 있고 키체인 공유가 설정돼 있으면 공유 창에서 바로 보내고, 연결되지 않으면 다음에 Mobile Desk를 열 때 전송합니다. 파일 개수와 크기에는 제한이 없습니다. 앱과 Mac의 브리지는 함께 업데이트하세요.
 
 **위젯:** 홈 화면과 잠금 화면 위젯은 앱이 마지막으로 저장한 상태를 보여 줍니다. 실시간 정보가 아닙니다. 앱을 열 때 새로 고치고, 앱을 열지 않아도 Mac에 닿고 iOS가 허용하면 백그라운드에서 빨라야 30분 간격으로 새로 고칩니다. 백그라운드 앱 새로 고침을 끄거나 앱 전환기에서 앱을 밀어 끄면 멈춥니다. Mac에 닿지 않으면 마지막 상태와 그 시각을 그대로 보여 줍니다. 새 알림이 왔다고 위젯이 바로 바뀌지는 않습니다. 잠금 화면에 결정할 일의 제목이 보일 수 있습니다.
+
+**알림에서 결정에 답하기:** 결정 알림에 선택지 이름이 나옵니다. 알림을 길게 누르면 앱을 열지 않고 답할 수 있습니다. 선택지가 네 개보다 많거나, 여러 개를 고를 수 있거나, DM으로만 온 결정은 알림을 누르면 그 카드가 열립니다. 답이 가지 않으면 이유를 적은 알림이 다시 뜨고, 거기서 다시 답할 수 있습니다. 잠금 화면에 선택지 이름이 보일 수 있습니다. 앱과 Mac의 브리지는 함께 업데이트하세요.
+
+**Siri와 단축어:** 기다리는 결정을 보고, 답하거나 의견을 보낼 수 있습니다. 에이전트에게 글을 보내고, 마지막 답을 듣고, 하던 답변을 멈출 수도 있습니다. Mac에 연결돼 있어야 합니다. DM으로만 온 결정은 제목만 알려 주고, 자세히 보거나 답하려면 앱에서 해당 카드를 엽니다.
 
 **통화 중 조작:** 화면을 공유하는 통화는 Mobile Desk VPN이 이미 열어 둔 연결로 기기를 조작합니다. 명령을 보내기 전에 이 연결이 실패하면 같은 통화에서 직접 연결로 바꿉니다. Mac 에이전트와 통화하면 에이전트는 통화를 건 기기만 조작합니다. 연결한 기기가 둘 이상이면 통화할 기기에서 Mobile Desk VPN을 켜고, [기기마다 한 번씩 Mac 조작을 허용하세요](Docs/CellularControl.md#기기가-둘-이상일-때). 앱과 Mac의 브리지, `control-ctl`은 함께 업데이트하세요.
 

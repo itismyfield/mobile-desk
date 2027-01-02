@@ -70,7 +70,7 @@ def validate_spec(path=SPEC):
         "ActivityKit.framework", "AppIntents.framework", "WidgetKit.framework",
         "control.enroll",
         "_remotepairing-pairable-host._tcp", "_remotepairing._tcp",
-        "TunnelProtocol.swift", "ControlLiveActivity.swift",
+        "TunnelProtocol.swift", "DecisionNotification.swift", "ControlLiveActivity.swift",
         "AppStrings.swift", "CellularControlStart.swift", "CallAppIntents.swift",
         "RouteLab.a", "RouteLab.h", WEBRTC, "Linkage.yml",
         CONTROL_LIB, CONTROL_HEADER,

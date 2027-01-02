@@ -95,25 +95,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private static func deliverLocalNotification(
         _ request: ProxyNotificationRequest
     ) -> FlowBridge.ProxyNotificationDeliveryResult {
-        let content = UNMutableNotificationContent()
-        content.title = request.title
-        content.body = request.body
-        content.sound = .default
-        content.userInfo = [
-            "agent_id": request.agentID,
-            "channel_id": request.channelID,
-            "kind": request.kind,
-            "notification_id": request.id,
-        ]
-        let identifier = request.id.isEmpty ? "mobileDesk.ext.\(UUID().uuidString)" : "mobileDesk.ext.\(request.id)"
-        let notificationRequest = UNNotificationRequest(
-            identifier: identifier,
-            content: content,
-            trigger: nil
-        )
         let semaphore = DispatchSemaphore(value: 0)
         let errorLock = OSAllocatedUnfairLock<String?>(initialState: nil)
-        UNUserNotificationCenter.current().add(notificationRequest) { error in
+        request.post { error in
             if let error {
                 errorLock.withLock { $0 = error.localizedDescription }
             }

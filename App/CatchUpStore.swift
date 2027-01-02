@@ -42,6 +42,9 @@ final class CatchUpStore {
     static var pairingRequiredMessage: String {
         AppStrings.text("catchUpErrorPairingRequired", defaultValue: "Mac 연결이 필요합니다.")
     }
+    static var openDecisionHint: String {
+        AppStrings.text("decisionNotificationHint", defaultValue: "눌러서 결정을 확인하세요.")
+    }
     static var decisionClosedElsewhereMessage: String {
         CatchUpCard.decisionClosedElsewhereMessage
     }
@@ -336,13 +339,27 @@ final class CatchUpStore {
         if engine[window].activeOrder.isEmpty && engine.unseenCount > 0 {
             engine.reopenRemaining(in: window)
         }
+        engine[window].requestedDecisionID = nil
         haptics.deckOpened()
         applyAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
             engine[window].isPresented = true
         }
     }
 
+    func openDecision(_ cardID: String, in window: UUID, reduceMotion: Bool = false) async {
+        openDeck(in: window, reduceMotion: reduceMotion)
+        if engine.card(for: cardID) == nil {
+            engine[window].requestedDecisionID = cardID
+            await refreshFromBridge()
+            guard engine[window].requestedDecisionID == cardID else { return }
+            engine[window].requestedDecisionID = nil
+        }
+        guard engine.card(for: cardID)?.isUnansweredQuestion == true else { return }
+        engine[window].bringToFront(cardID)
+    }
+
     func closeDeck(in window: UUID, reduceMotion: Bool = false) {
+        engine[window].requestedDecisionID = nil
         self.reduceMotion = reduceMotion
         now = Date()
         flushAndDispatchExpired(now: now)
@@ -1143,6 +1160,8 @@ final class CatchUpStore {
                 return (uncertainDeliveryMessage, true)
             case .notPaired, .unauthorized:
                 return (pairingRequiredMessage, false)
+            case .conflict where card.isDecisionCard:
+                return (decisionClosedElsewhereMessage, false)
             default:
                 return (refused, false)
             }

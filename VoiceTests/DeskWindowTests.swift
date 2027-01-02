@@ -23,9 +23,16 @@ final class DeskWindowTests: XCTestCase {
         first.tab = .automations
         second.tab = .skills
         windows.activate(second)
-        notifications.deliverRoute(.catchUp)
+        notifications.deliverRoute(.catchUp(decisionID: nil))
         XCTAssertTrue(windows.catchUp.engine[second.id].isPresented)
         XCTAssertFalse(windows.catchUp.engine[first.id].isPresented)
+        let original = windows.catchUp.engine[first.id]
+        let target = try XCTUnwrap(original.activeOrder.dropFirst().first)
+        notifications.deliverRoute(.catchUp(decisionID: target))
+        try await eventually("The selected window did not open the requested decision") {
+            windows.catchUp.engine.card(in: second.id)?.id == target
+        }
+        XCTAssertEqual(windows.catchUp.engine[first.id], original)
         notifications.deliverRoute(.chat(agentID: "agent", channelID: nil))
         XCTAssertEqual(second.router.consume()?.agentID, "agent")
         XCTAssertNil(first.router.pendingTarget)
@@ -77,7 +84,7 @@ final class DeskWindowTests: XCTestCase {
             windows.register(first, notifications: notifications)
         }
         XCTAssertNil(windows.front)
-        notifications.deliverRoute(.catchUp)
+        notifications.deliverRoute(.catchUp(decisionID: nil))
         let next = DeskWindowState()
         windows.register(next, notifications: notifications)
         XCTAssertTrue(windows.catchUp.engine[next.id].isPresented)

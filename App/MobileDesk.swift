@@ -1,3 +1,4 @@
+import AppIntents
 import AVFAudio
 import BackgroundTasks
 import Combine
@@ -358,6 +359,17 @@ struct MobileDesk: App {
             let language = UserDefaults.standard.string(forKey: "language") ?? "auto"
             await sharedInbox.publish(catchUp: catchUp, client: .shared, locale: Self.locale(for: language))
         }
+        let shortcuts = AgentShortcuts(
+            host: runtime, catchUp: catchUp, client: .shared,
+            post: { notification in
+                await withCheckedContinuation { continuation in
+                    notification.post { _ in continuation.resume() }
+                }
+            },
+            show: { [weak runtime] in runtime?.notifications.deliverRoute(.catchUp(decisionID: $0)) }
+        )
+        runtime.notifications.shortcuts = shortcuts
+        AppDependencyManager.shared.add(dependency: shortcuts)
         _windows = State(initialValue: DeskWindows(catchUp: catchUp))
         _conversations = State(initialValue: conversations)
         _sharedInbox = State(initialValue: sharedInbox)
@@ -418,6 +430,9 @@ struct MobileDesk: App {
             } else if phase == .background {
                 catchUpStore.flushPendingDispatchesNow()
             }
+        }
+        .onChange(of: conversations.agents, initial: true) {
+            MobileDeskAppShortcuts.updateAppShortcutParameters()
         }
         .onChange(of: callLifecycle.canInteract) {
             guard callLifecycle.canInteract else { return }

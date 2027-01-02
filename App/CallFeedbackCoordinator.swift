@@ -742,7 +742,7 @@ extension CallRuntime {
 final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
     enum NotificationRoute: Equatable, Sendable {
         case chat(agentID: String, channelID: String?)
-        case catchUp
+        case catchUp(decisionID: String?)
     }
 
     private weak var runtime: CallRuntime?
@@ -753,6 +753,7 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
     private var activeMessageIdentifiers = Set<String>()
     private var routeHandler: ((NotificationRoute) -> Bool)?
     private var pendingRoute: NotificationRoute?
+    var shortcuts: AgentShortcuts?
 
     func setRouteHandler(_ handler: @escaping (NotificationRoute) -> Bool) {
         routeHandler = handler
@@ -767,10 +768,10 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
         self.runtime = runtime
         self.defaults = defaults
         center.delegate = self
-        refreshCategories()
+        NotificationCategories.register(categories, droppingRemovedDecisions: true)
     }
 
-    private func refreshCategories() {
+    private var categories: [UNNotificationCategory] {
         let store = defaults ?? .standard
         let allowAction = UNNotificationAction(
             identifier: CallNotificationAction.allow,
@@ -794,7 +795,7 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
             title: CallLocalization.text(ko: "멈추기", en: "Stop", defaults: store),
             options: [.destructive]
         )
-        center.setNotificationCategories([
+        return [
             UNNotificationCategory(
                 identifier: category,
                 actions: [allowAction, denyAction, replyAction],
@@ -813,11 +814,18 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
                 intentIdentifiers: [],
                 options: []
             )
-        ])
+        ]
+    }
+
+    private func registerCategories() async {
+        let categories = categories
+        await withCheckedContinuation { continuation in
+            NotificationCategories.register(categories) { continuation.resume() }
+        }
     }
 
     func post(_ question: CallRuntime.Question) async throws {
-        refreshCategories()
+        await registerCategories()
         let content = UNMutableNotificationContent()
         content.body = question.text
         content.categoryIdentifier = category
@@ -825,7 +833,7 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func postMessage(_ text: String, connectionID: Int) async throws {
-        refreshCategories()
+        await registerCategories()
         let identifier = "\(messageCategory).\(connectionID)"
         activeMessageIdentifiers.insert(identifier)
         let content = UNMutableNotificationContent()
@@ -892,7 +900,7 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
             } else {
                 completionHandler([.banner, .list])
             }
-        } else if notification.request.identifier.hasPrefix("mobileDesk.ext.") {
+        } else if notification.request.identifier.hasPrefix(ProxyNotificationRequest.identifierPrefix) {
             completionHandler([.banner, .list, .sound])
         } else {
             completionHandler([])
@@ -908,12 +916,15 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
         let id = UUID(uuidString: response.notification.request.identifier)
         let replyText = (response as? UNTextInputNotificationResponse)?.userText
         let userInfo = response.notification.request.content.userInfo
-        let kind = (userInfo["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isDecision = userInfo["kind"] as? String == ProxyNotificationRequest.decisionKind
+        let decision = ProxyNotificationRequest(decision: response.notification.request.content)
         let agentID = (userInfo["agent_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let channelID = (userInfo["channel_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let completion = NotificationCompletion(completionHandler)
         Task { @MainActor in
-            if categoryID == MacGoalNotification.category && action == MacGoalNotification.stopAction {
+            if let decision, action != UNNotificationDefaultActionIdentifier {
+                _ = await self.shortcuts?.respond(toAction: action, on: decision)
+            } else if categoryID == MacGoalNotification.category && action == MacGoalNotification.stopAction {
                 self.removeMacGoal()
                 if let runtime = self.runtime {
                     await runtime.stopControlAndPauseMac()
@@ -929,8 +940,8 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
             } else if let id, action == CallNotificationAction.allow || action == CallNotificationAction.deny {
                 self.runtime?.respond(to: id, allow: action == CallNotificationAction.allow)
             } else if action == UNNotificationDefaultActionIdentifier {
-                if kind == "decision" {
-                    self.deliverRoute(.catchUp)
+                if isDecision {
+                    self.deliverRoute(.catchUp(decisionID: decision?.id))
                 } else if let agentID, !agentID.isEmpty {
                     let cleanChannel = channelID?.isEmpty == true ? nil : channelID
                     self.deliverRoute(.chat(agentID: agentID, channelID: cleanChannel))

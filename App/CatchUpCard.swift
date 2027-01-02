@@ -866,6 +866,7 @@ struct CatchUpDeck: Sendable, Equatable {
     var activeOrder: [String]
     var passTotal: Int
     var isPresented = false
+    var requestedDecisionID: String?
     var blockedSwipeNotice: String?
     var shakeTrigger = 0
     var slideAsideOffset: CGSize = .zero
@@ -882,6 +883,15 @@ struct CatchUpDeck: Sendable, Equatable {
     var progressCurrentPosition: Int {
         guard !activeOrder.isEmpty else { return passTotal }
         return min(passTotal, progressCompletedCount + 1)
+    }
+
+    mutating func bringToFront(_ cardID: String) {
+        if let index = activeOrder.firstIndex(of: cardID) {
+            activeOrder.remove(at: index)
+        } else {
+            passTotal += 1
+        }
+        activeOrder.insert(cardID, at: 0)
     }
 
     mutating func removeFromPass(_ id: String) {

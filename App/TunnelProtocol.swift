@@ -299,6 +299,11 @@ struct TunnelProxyStatus: Codable, Sendable, Equatable {
     }
 }
 
+struct NotificationOption: Codable, Sendable, Equatable {
+    let ordinal: Int
+    let label: String
+}
+
 struct ProxyNotificationRequest: Codable, Sendable, Equatable {
     let id: String
     let kind: String
@@ -306,6 +311,7 @@ struct ProxyNotificationRequest: Codable, Sendable, Equatable {
     let channelID: String
     let title: String
     let body: String
+    var options: [NotificationOption]?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -314,6 +320,7 @@ struct ProxyNotificationRequest: Codable, Sendable, Equatable {
         case channelID = "channel_id"
         case title
         case body
+        case options
     }
 }
 

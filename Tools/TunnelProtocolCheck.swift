@@ -1,5 +1,8 @@
 #if TUNNEL_PROTOCOL_CHECK
 import Foundation
+#if TUNNEL_EXTENSION_CHECK && canImport(UserNotifications)
+import UserNotifications
+#endif
 
 @main
 @MainActor
@@ -228,6 +231,7 @@ enum TunnelProtocolCheck {
         #if TUNNEL_EXTENSION_CHECK
         try packets(grant)
         try macGoalPresenter()
+        try decisionNotification()
         try discovery()
         try services()
         try lifetime()
@@ -867,6 +871,46 @@ enum TunnelProtocolCheck {
         func remove(identifier: String) {
             removed.append(identifier)
         }
+    }
+
+    private static func decisionNotification() throws {
+        let wire = #"{"id":"decision:req-1","kind":"decision","agent_id":"alpha","channel_id":"thr-1","title":"Alpha: Ship?","body":"Now\nLater","options":[{"ordinal":1,"label":"Now"},{"ordinal":3,"label":"Later"}]}"#
+        let request = try JSONDecoder().decode(ProxyNotificationRequest.self, from: Data(wire.utf8))
+        let category = request.category
+        try expect(category?.actions.map(\.title) == ["Now", "Later"], "a button for each option")
+        try expect(category?.actions.map { NotificationCategories.ordinal(action: $0.identifier) } == [1, 3], "a button carries its option number")
+        try expect(category?.actions.allSatisfy { $0.options.isEmpty } == true, "a button does not open the app")
+        try expect(request.content.categoryIdentifier == category?.identifier, "the notification uses its own buttons")
+        try expect(ProxyNotificationRequest(decision: request.content) == request, "a response gives the decision back")
+
+        let failed = request.failed(reason: "Not sent.", hint: "Tap.")
+        try expect(failed.content.body == "Not sent.\nTap." && failed.content.title == request.title, "a failure keeps the title and gives the reason")
+        try expect(failed.category?.identifier == category?.identifier && failed.id == request.id, "a failure replaces the notification and keeps its buttons")
+
+        let plain = try JSONDecoder().decode(ProxyNotificationRequest.self, from: Data(
+            #"{"id":"decision:req-2","kind":"decision","agent_id":"alpha","channel_id":"","title":"Private","body":""}"#.utf8
+        ))
+        try expect(plain.category == nil && plain.content.categoryIdentifier.isEmpty, "a decision without options has no buttons")
+        try expect(ProxyNotificationRequest(decision: plain.content)?.id == "decision:req-2", "it still opens its card")
+        let finished = ProxyNotificationRequest(id: "routine:r", kind: "completed", agentID: "alpha", channelID: "", title: "Done", body: "")
+        try expect(ProxyNotificationRequest(decision: finished.content) == nil, "a finished task is not a decision")
+
+        func named(_ id: String) -> UNNotificationCategory {
+            UNNotificationCategory(identifier: id, actions: [], intentIdentifiers: [], options: [])
+        }
+        let existing: Set = [
+            named("mobileDesk.question"), named(MacGoalNotification.category),
+            named("mobileDesk.decision.decision:old"), named("mobileDesk.decision.decision:req-1")
+        ]
+        let added = NotificationCategories.merged(existing, adding: [category!])
+        try expect(added.count == 4 && added.first { $0.identifier == category!.identifier }?.actions.count == 2, "a new decision keeps every other button")
+        let cleaned = NotificationCategories.merged(
+            existing, adding: [named("mobileDesk.question")], keepingDecisionsOf: ["mobileDesk.ext.decision:req-1"]
+        )
+        try expect(
+            Set(cleaned.map(\.identifier)) == ["mobileDesk.question", MacGoalNotification.category, "mobileDesk.decision.decision:req-1"],
+            "only buttons of removed decision notifications are dropped"
+        )
     }
 
     private static func macGoalPresenter() throws {
