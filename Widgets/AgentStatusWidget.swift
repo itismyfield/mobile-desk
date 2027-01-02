@@ -155,9 +155,9 @@ private struct AgentStatusWidgetView: View {
                 Text("widgetCounts \(snapshot.workingCount) \(snapshot.unreadCount)")
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-                    .minimumScaleFactor(0.7)
             }
             .font(.caption)
+            .minimumScaleFactor(0.3)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         } else {
             Text("widgetEmpty")
@@ -191,13 +191,11 @@ private struct StatusSummaryColumn: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
                 .accessibilityHidden(true)
             Text(snapshot.pendingDecisionCount, format: .number)
                 .font(.largeTitle.weight(.bold))
                 .foregroundStyle(snapshot.pendingDecisionCount > 0 ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                 .lineLimit(1)
-                .minimumScaleFactor(0.6)
                 .widgetAccentable()
                 .accessibilityLabel(Text("widgetPendingCount \(snapshot.pendingDecisionCount)"))
             Spacer(minLength: 0)
@@ -205,13 +203,11 @@ private struct StatusSummaryColumn: View {
                 item.stateText
                     .font(.caption.weight(.medium))
                     .lineLimit(2)
-                    .minimumScaleFactor(0.8)
                     .privacySensitive()
             } else {
                 Text("widgetCounts \(snapshot.workingCount) \(snapshot.unreadCount)")
                     .font(.caption)
                     .lineLimit(2)
-                    .minimumScaleFactor(0.8)
             }
             Group {
                 if snapshot.isStale(at: date) {
@@ -227,8 +223,8 @@ private struct StatusSummaryColumn: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .minimumScaleFactor(0.7)
         }
+        .minimumScaleFactor(0.3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 }
