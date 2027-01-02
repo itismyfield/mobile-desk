@@ -362,7 +362,7 @@ impl Session {
 
     async fn read_screen(&mut self) -> Option<screen_text::Screen> {
         self.ask_screen(screen_text::READ_TIMEOUT, async |session| {
-            session.read().await
+            session.read(screen_text::READ_TIMEOUT).await
         })
         .await
     }

@@ -383,17 +383,20 @@ struct ScreenFrameInfo: Sendable {
 
 enum ScreenShareCapture {
     struct Callbacks {
+        let chosen: @MainActor () -> Void
         let ready: @MainActor (ScreenVideoLayout) -> Void
         let sent: @MainActor (ScreenFrameInfo) -> Void
         let ended: @MainActor (ScreenShareError) -> Void
         let diagnostic: @MainActor (String) -> Void
 
         init(
+            chosen: @escaping @MainActor () -> Void = {},
             ready: @escaping @MainActor (ScreenVideoLayout) -> Void,
             sent: @escaping @MainActor (ScreenFrameInfo) -> Void,
             ended: @escaping @MainActor (ScreenShareError) -> Void,
             diagnostic: @escaping @MainActor (String) -> Void = { _ in }
         ) {
+            self.chosen = chosen
             self.ready = ready
             self.sent = sent
             self.ended = ended
@@ -477,6 +480,7 @@ extension ScreenShareCapture {
     static func start(
         video: @escaping @MainActor (CVPixelBuffer, ScreenFrameInfo) -> Void,
         microphone: @escaping @Sendable (CMSampleBuffer) -> Void,
+        onChosen: @escaping @MainActor () -> Void = {},
         onReady: @escaping @MainActor (ScreenVideoLayout) -> Void,
         onEnd: @escaping @MainActor (ScreenShareError) -> Void,
         onDiagnostic: @escaping @MainActor (String) -> Void = { _ in }
@@ -487,7 +491,7 @@ extension ScreenShareCapture {
             throw ScreenShareError.microphoneDenied
         }
         try Task.checkCancellation()
-        let session = ScreenKitSession(video: video, microphone: microphone,
+        let session = ScreenKitSession(video: video, microphone: microphone, onChosen: onChosen,
                                        onReady: onReady, onEnd: onEnd, onDiagnostic: onDiagnostic)
         do {
             try session.activateAudioSession()
@@ -505,6 +509,7 @@ extension ScreenShareCapture {
     #if canImport(WebRTC)
     @MainActor
     static func start(peer: WebRTCPeerAdapter,
+                      onChosen: @escaping @MainActor () -> Void = {},
                       onReady: @escaping @MainActor (ScreenVideoLayout) -> Void,
                       onEnd: @escaping @MainActor (ScreenShareError) -> Void,
                       onDiagnostic: @escaping @MainActor (String) -> Void = { _ in }) async throws -> any ScreenShareSession {
@@ -512,7 +517,7 @@ extension ScreenShareCapture {
         guard peer.config.allowScreenTrack else { throw ScreenShareError.captureFailed }
         return try await start(video: { pixels, _ in _ = peer.videoInput.send(pixels) },
                                microphone: { peer.externalMicrophone.inject($0) },
-                               onReady: onReady, onEnd: onEnd, onDiagnostic: onDiagnostic)
+                               onChosen: onChosen, onReady: onReady, onEnd: onEnd, onDiagnostic: onDiagnostic)
     }
     #endif
 }
@@ -551,6 +556,7 @@ private final class ScreenKitSession: NSObject, ScreenShareSession, SCContentSha
 
     private let video: @MainActor (CVPixelBuffer, ScreenFrameInfo) -> Void
     private let microphone: @Sendable (CMSampleBuffer) -> Void
+    private let onChosen: @MainActor () -> Void
     private let onReady: @MainActor (ScreenVideoLayout) -> Void
     private let onEnd: @MainActor (ScreenShareError) -> Void
     private let onDiagnostic: @MainActor (String) -> Void
@@ -597,11 +603,13 @@ private final class ScreenKitSession: NSObject, ScreenShareSession, SCContentSha
 
     init(video: @escaping @MainActor (CVPixelBuffer, ScreenFrameInfo) -> Void,
          microphone: @escaping @Sendable (CMSampleBuffer) -> Void,
+         onChosen: @escaping @MainActor () -> Void,
          onReady: @escaping @MainActor (ScreenVideoLayout) -> Void,
          onEnd: @escaping @MainActor (ScreenShareError) -> Void,
          onDiagnostic: @escaping @MainActor (String) -> Void) {
         self.video = video
         self.microphone = microphone
+        self.onChosen = onChosen
         self.onReady = onReady
         self.onEnd = onEnd
         self.onDiagnostic = onDiagnostic
@@ -701,6 +709,7 @@ private final class ScreenKitSession: NSObject, ScreenShareSession, SCContentSha
                     }
                 }
             }
+            onChosen()
         } catch let error as ScreenShareError {
             onDiagnostic(formatDiagnostic(stage: stage, error: error))
             finish(error)

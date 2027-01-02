@@ -4,6 +4,7 @@ import UIKit
 
 struct ChatComposer: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Bindable var model: ChatModel
     let voice: Voice
@@ -19,6 +20,18 @@ struct ChatComposer: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 8) {
+                if model.connected {
+                    if let notice = model.notice {
+                        ChatNoticeBanner(model: model, key: notice)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
+                    } else if model.offlineCache {
+                        ChatOfflineBanner(model: model)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
+                    }
+                }
+
                 if voice.playing {
                     HStack {
                         Label("speechPlaying", systemImage: "speaker.wave.2.fill")
@@ -49,7 +62,7 @@ struct ChatComposer: View {
                     pendingAttachmentsStrip
                 }
 
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize.isAccessibilitySize && (horizontalSizeClass != .compact || !model.connected) {
                     VStack(alignment: .leading, spacing: 8) {
                         textField
                         HStack(spacing: 10) {
@@ -62,11 +75,15 @@ struct ChatComposer: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                 } else {
-                    HStack(alignment: .bottom, spacing: 6) {
+                    let stacked = dynamicTypeSize.isAccessibilitySize
+                    let actions = stacked ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+                    HStack(alignment: stacked ? .center : .bottom, spacing: 6) {
                         attachButton
                         textField
-                        micButton(blocked: blocked)
-                        sendButton
+                        actions {
+                            micButton(blocked: blocked)
+                            sendButton
+                        }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)

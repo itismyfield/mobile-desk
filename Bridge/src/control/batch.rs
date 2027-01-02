@@ -850,7 +850,7 @@ pub fn is_retriable_presend_error(err: &BatchError) -> bool {
         || msg == "session reconnect target unavailable")
 }
 
-pub trait ControlDriver {
+pub trait ControlDriver: Send {
     fn display(&self) -> &DisplayMetrics;
     fn prepare_channel(
         &mut self,
@@ -893,6 +893,11 @@ pub trait ControlDriver {
     fn sleep_ms(&mut self, ms: u64) -> impl Future<Output = Result<(), BatchError>> + Send;
     fn has_screen_reader(&self) -> bool {
         false
+    }
+    fn read_front_app(
+        &mut self,
+    ) -> impl Future<Output = Result<Option<ScreenSnapshot>, BatchError>> + Send {
+        async { Ok(self.read_screen(false).await.ok()) }
     }
     fn read_screen(
         &mut self,
@@ -1485,6 +1490,7 @@ async fn run_wait_for_text<D: ControlDriver>(
 
 struct LastInput {
     before: Option<ScreenSnapshot>,
+    unreadable: Option<BatchError>,
     started: Instant,
     switches_app: bool,
     waited_ms: u64,
@@ -1543,6 +1549,7 @@ pub async fn read_settled_screen<D: ControlDriver>(
 ) -> Result<ScreenSnapshot, BatchError> {
     let input = LastInput {
         before: None,
+        unreadable: None,
         started: Instant::now(),
         switches_app: false,
         waited_ms: 0,
@@ -1911,6 +1918,7 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
             unsettled_after_type = false;
             last_input = Some(LastInput {
                 before,
+                unreadable: None,
                 started,
                 switches_app: false,
                 waited_ms: 0,
@@ -1958,18 +1966,23 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
                         | BatchAction::DoubleTap { .. }
                         | BatchAction::LongPress { .. }
                 );
+                let switches_app = switches_app(action);
                 let force_fresh_read =
                     driver.has_screen_reader() && screen_needs_fresh_read && is_tap;
-                let before = match waited_screen.take() {
+                let (before, unreadable) = match waited_screen.take() {
                     _ if force_fresh_read => {
                         screen_needs_fresh_read = false;
-                        driver.read_screen(false).await.ok()
+                        (driver.read_screen(false).await.ok(), None)
                     }
-                    _ if !needs_before => None,
-                    Some(screen) => Some(screen),
+                    _ if !needs_before => (None, None),
+                    Some(screen) => (Some(screen), None),
+                    None if switches_app => match driver.read_front_app().await {
+                        Ok(before) => (before, None),
+                        Err(err) => (None, Some(err)),
+                    },
                     None => {
                         screen_needs_fresh_read = false;
-                        driver.read_screen(false).await.ok()
+                        (driver.read_screen(false).await.ok(), None)
                     }
                 };
                 dispatch_prepared(driver, prepared)
@@ -1978,8 +1991,9 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
                 after_tap = is_tap;
                 last_input = Some(LastInput {
                     before,
+                    unreadable,
                     started,
-                    switches_app: switches_app(action),
+                    switches_app,
                     waited_ms: 0,
                 });
             }
@@ -2056,6 +2070,13 @@ pub async fn execute_batch_with_options<D: ControlDriver>(
     }
     let read = match (waited_screen, last_input) {
         (Some(screen), _) => Ok((screen, true)),
+        (
+            None,
+            Some(LastInput {
+                unreadable: Some(err),
+                ..
+            }),
+        ) => Err(err),
         (None, Some(input)) => settle(driver, &input).await,
         (None, None) => driver.read_screen(false).await.map(|screen| {
             let settled = !unsettled_after_type

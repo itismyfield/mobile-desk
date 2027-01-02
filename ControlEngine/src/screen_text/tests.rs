@@ -342,7 +342,7 @@ async fn reads_text_and_positions_of_the_front_app() {
     let (host, phone) = phone();
     let served = tokio::spawn(phone.serve());
     let mut session = Session::open(host).await.unwrap();
-    let screen = session.read().await.unwrap();
+    let screen = session.read(READ_TIMEOUT).await.unwrap();
     session.close().await.unwrap();
     let phone = served.await.unwrap();
 
@@ -401,7 +401,7 @@ async fn asks_for_every_child_before_waiting() {
     phone.hold_until = 9;
     tokio::spawn(phone.serve());
     let mut session = Session::open(host).await.unwrap();
-    let screen = timeout(Duration::from_secs(5), session.read())
+    let screen = timeout(Duration::from_secs(5), session.read(READ_TIMEOUT))
         .await
         .expect("children must be asked together")
         .unwrap();
@@ -413,8 +413,8 @@ async fn reads_again_on_the_same_connection() {
     let (host, phone) = phone();
     tokio::spawn(phone.serve());
     let mut session = Session::open(host).await.unwrap();
-    let first = session.read().await.unwrap();
-    assert_eq!(session.read().await.unwrap(), first);
+    let first = session.read(READ_TIMEOUT).await.unwrap();
+    assert_eq!(session.read(READ_TIMEOUT).await.unwrap(), first);
 }
 
 #[tokio::test(start_paused = true)]
@@ -423,7 +423,7 @@ async fn says_goodbye_after_a_read_that_got_no_answer() {
     phone.mute = true;
     let served = tokio::spawn(phone.serve());
     let mut session = Session::open(host).await.unwrap();
-    assert_eq!(session.read().await, Err(Status::Expired));
+    assert_eq!(session.read(READ_TIMEOUT).await, Err(Status::Expired));
     session.close().await.unwrap();
     assert!(served.await.unwrap().goodbye);
 }

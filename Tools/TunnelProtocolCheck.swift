@@ -129,8 +129,75 @@ enum TunnelProtocolCheck {
                    "a connection is reported once until it drops")
     }
 
+    private static func waiting(_ state: String, peers: Int = 0, selfName: String = "") -> TunnelStatus {
+        TunnelStatus(
+            state: state, selfName: selfName, tailscaleIPs: [], peers: peers,
+            ready: true, armed: false, subnetConflict: false, txPackets: 0, rxPackets: 0,
+            reflectedPackets: 0, footprint: 1, peakFootprint: 1
+        )
+    }
+
+    @MainActor
+    private static func statusWait() async throws {
+        final class Engine {
+            var replies: [TunnelReply]
+            var asked = 0
+            var isConnected = true
+            init(_ replies: [TunnelReply]) { self.replies = replies }
+            func answer(_ data: Data) throws -> Data {
+                guard case .status = try JSONDecoder().decode(TunnelCommand.self, from: data) else {
+                    throw Failure(check: "waiting reads only the status")
+                }
+                asked += 1
+                let reply = replies.count > 1 ? replies.removeFirst() : replies[0]
+                return try JSONEncoder().encode(reply)
+            }
+        }
+        func wait(
+            _ engine: Engine, throughLogin: Bool = false, shown: @escaping (TunnelStatus) -> Void = { _ in }
+        ) async {
+            let ipc = TunnelIPC(ports: { _ in nil }) { try engine.answer($0) }
+            await ipc.waitForTailscale(
+                throughLogin: throughLogin, every: .milliseconds(1),
+                isConnected: { engine.isConnected }, update: shown
+            )
+        }
+
+        let late = Engine([
+            .rejected(.unavailable), .status(waiting("NoState")), .status(waiting("Starting")),
+            .status(waiting("Running")), .status(status),
+        ])
+        var shown: [TunnelStatus] = []
+        await wait(late) { shown.append($0) }
+        try expect(late.asked == 5, "keep asking until the engine reports the device and its peers")
+        try expect(shown.map(\.state) == ["NoState", "Starting", "Running", "Running"] && shown.last == status,
+                   "the screen gets the state and Mac list that arrive after an early reply")
+
+        for state in ["NeedsLogin", "NeedsMachineAuth", "Stopped"] {
+            let settled = Engine([.status(waiting(state)), .status(status)])
+            await wait(settled)
+            try expect(settled.asked == 1, "\(state) ends the wait")
+        }
+
+        let login = Engine([.status(waiting("NeedsLogin")), .status(waiting("Starting")), .status(status)])
+        await wait(login, throughLogin: true)
+        try expect(login.asked == 3, "a started sign-in is followed until it finishes")
+
+        let dropped = Engine([.status(waiting("NoState"))])
+        await wait(dropped) { _ in dropped.isConnected = false }
+        try expect(dropped.asked == 1, "the wait ends when the VPN disconnects")
+
+        let left = Engine([.status(waiting("NoState"))])
+        var task: Task<Void, Never>?
+        var updates = 0
+        task = Task { await wait(left) { _ in updates += 1; task?.cancel() } }
+        await task?.value
+        try expect(updates == 1 && left.asked == 1, "leaving the screen ends the wait")
+    }
+
     static func main() async throws {
         try connectionEdge()
+        try await statusWait()
         let grant = TunnelGrant(grantID: UUID(), expiresAt: .now + .seconds(30), ports: ports)
         let proxyConfig = TunnelProxyConfiguration(
             trustData: Data([1, 2, 3]),
