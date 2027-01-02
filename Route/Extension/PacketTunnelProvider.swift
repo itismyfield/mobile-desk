@@ -221,7 +221,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             monitor?.cancel()
             monitor = nil
             lastPath = nil
-            bridge?.stop()
+            bridge?.stop(reason: reason.linkEndDetail)
             bridge = nil
             goalPresenter.clear()
             planRetry?.cancel()

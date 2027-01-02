@@ -1,4 +1,6 @@
 name: MobileDesk
+include:
+  - path: Tools/GoalAlert.yml
 packages:
   BotAvatarsKit:
     path: ThirdParty/BotAvatarsKit
@@ -17,6 +19,7 @@ settings:
     MOBILE_DESK_APP_GROUP: group.org.example.mobiledesk
 targets:
   MobileDesk:
+    templates: [GoalAlert]
     type: application
     platform: iOS
     sources: [App]

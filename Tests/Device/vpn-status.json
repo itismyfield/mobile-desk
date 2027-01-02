@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {"open": "app"},
+    {"tap": "^설정$"},
+    {"tap": "^Mobile Desk VPN$"},
+    {"tap": "^VPN 중지$"},
+    {"tap": "^VPN 상태"},
+    {"see": "^VPN 상태\\W+연결 안 됨"},
+    {"tap": "^VPN 시작$"},
+    {"start": "status"},
+    {"tap": "^Tailscale 상태"},
+    {"see": "^Tailscale 상태\\W+연결됨", "within": 60},
+    {"stop": "status"},
+    {"tap": "^피어 수"},
+    {"see": "^피어 수\\W+[1-9]"},
+    {"tap": "^통화$"},
+    {"see": "^화면 공유하고 통화 시작$"}
+  ]
+}

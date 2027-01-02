@@ -283,7 +283,8 @@ private enum AgentIntentsCheck {
             await Task.yield()
         }
         try expect(f.widgets.isEmpty && f.posted.isEmpty, "nothing is announced while waiting")
-        await f.catchUp.openDecision("decision:five")
+        let window = CatchUpDeckEngine.initialWindow
+        await f.catchUp.openDecision("decision:five", in: window)
         await f.server.set(.timeout)
         await f.server.releasePost()
         do {
@@ -294,7 +295,7 @@ private enum AgentIntentsCheck {
         }
         try expect(f.widgets.count == 1, "\(entrance) finishes after the widget snapshot is saved")
         try expect(f.posted.map(\.id) == ["decision:one"], "a late failure still belongs to the original decision")
-        try expect(f.catchUp.engine.activeOrder.first == "decision:five", "a late failure does not move the card being read")
+        try expect(f.catchUp.engine[window].activeOrder.first == "decision:five", "a late failure does not move the card being read")
         try expect(f.widgets == [5], "a late failure leaves the decision open")
     }
 

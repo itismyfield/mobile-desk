@@ -751,24 +751,17 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
     private let category = CallNotificationAction.category
     private let messageCategory = CallNotificationAction.messageCategory
     private var activeMessageIdentifiers = Set<String>()
-    private var routeHandler: ((NotificationRoute) -> Void)?
+    private var routeHandler: ((NotificationRoute) -> Bool)?
     private var pendingRoute: NotificationRoute?
     var shortcuts: AgentShortcuts?
 
-    func setRouteHandler(_ handler: @escaping (NotificationRoute) -> Void) {
+    func setRouteHandler(_ handler: @escaping (NotificationRoute) -> Bool) {
         routeHandler = handler
-        if let queued = pendingRoute {
-            pendingRoute = nil
-            handler(queued)
-        }
+        if let queued = pendingRoute { deliverRoute(queued) }
     }
 
     func deliverRoute(_ route: NotificationRoute) {
-        if let routeHandler {
-            routeHandler(route)
-        } else {
-            pendingRoute = route
-        }
+        pendingRoute = routeHandler?(route) == true ? nil : route
     }
 
     func install(for runtime: CallRuntime, defaults: UserDefaults?) {
@@ -776,34 +769,6 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
         self.defaults = defaults
         center.delegate = self
         NotificationCategories.register(categories, droppingRemovedDecisions: true)
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(protectedDataWillBecomeUnavailable),
-            name: UIApplication.protectedDataWillBecomeUnavailableNotification,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(protectedDataDidBecomeAvailable),
-            name: UIApplication.protectedDataDidBecomeAvailableNotification,
-            object: nil
-        )
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-
-    @objc private func protectedDataWillBecomeUnavailable() {
-        Task { @MainActor [weak self] in
-            await self?.runtime?.screenLocked()
-        }
-    }
-
-    @objc private func protectedDataDidBecomeAvailable() {
-        Task { @MainActor [weak self] in
-            self?.runtime?.screenUnlocked()
-        }
     }
 
     private var categories: [UNNotificationCategory] {

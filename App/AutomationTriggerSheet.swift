@@ -469,41 +469,41 @@ final class AutomationDraftModel: Identifiable {
         }
     }
 
-    func validationMessageKey(now: Date = Date()) -> LocalizedStringKey? {
+    func validationMessageResource(now: Date = Date()) -> LocalizedStringResource? {
         let cleanAgent = agentID.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanAgent.isEmpty {
-            return "autoEditorNoAgents"
+            return LocalizedStringResource("autoEditorNoAgents")
         }
         let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanPrompt.isEmpty {
-            return "autoEditorPromptRequired"
+            return LocalizedStringResource("autoEditorPromptRequired")
         }
         if cleanPrompt.utf8.count > 8192 || cleanPrompt.contains("\0") {
-            return "autoEditorPromptTooLong"
+            return LocalizedStringResource("autoEditorPromptTooLong")
         }
         if triggerKind != .time && hasExpiration && expiresAt <= now {
-            return "autoExpiresPastError"
+            return LocalizedStringResource("autoExpiresPastError")
         }
         switch triggerKind {
         case .time:
             switch timeMode {
             case .recurring:
                 if repeatMode == .weekly && selectedWeekdays.isEmpty {
-                    return "autoWeekdaysRequired"
+                    return LocalizedStringResource("autoWeekdaysRequired")
                 }
                 if computedScheduleExpression() == nil {
-                    return "autoCustomScheduleInvalid"
+                    return LocalizedStringResource("autoCustomScheduleInvalid")
                 }
             case .oneShot:
                 if oneShotDate <= now {
-                    return "autoPastDateError"
+                    return LocalizedStringResource("autoPastDateError")
                 }
             }
         case .mail:
             let from = mailFromContains.trimmingCharacters(in: .whitespacesAndNewlines)
             let subject = mailSubjectContains.trimmingCharacters(in: .whitespacesAndNewlines)
             if from.isEmpty || subject.isEmpty {
-                return "autoMailConditionRequired"
+                return LocalizedStringResource("autoMailConditionRequired")
             }
         case .web:
             let rawURL = webURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -513,45 +513,45 @@ final class AutomationDraftModel: Identifiable {
                   let host = comps.host, !host.isEmpty,
                   comps.user == nil, comps.password == nil,
                   !rawURL.contains(where: \.isWhitespace) else {
-                return "autoWebURLInvalid"
+                return LocalizedStringResource("autoWebURLInvalid")
             }
             switch webCondition {
             case .changed:
                 break
             case .contains:
                 if webContains.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return "autoWebContainsRequired"
+                    return LocalizedStringResource("autoWebContainsRequired")
                 }
             case .status:
                 guard let code = Int(webStatusText.trimmingCharacters(in: .whitespacesAndNewlines)),
                       (100...599).contains(code) else {
-                    return "autoWebStatusInvalid"
+                    return LocalizedStringResource("autoWebStatusInvalid")
                 }
             }
         case .build:
             let cleanRepo = buildRepo.trimmingCharacters(in: .whitespacesAndNewlines)
             let parts = cleanRepo.split(separator: "/", omittingEmptySubsequences: false)
             if parts.count != 2 || parts[0].isEmpty || parts[1].isEmpty || cleanRepo.contains(where: \.isWhitespace) {
-                return "autoBuildRepoInvalid"
+                return LocalizedStringResource("autoBuildRepoInvalid")
             }
             guard let runID = Int(buildRunIDText.trimmingCharacters(in: .whitespacesAndNewlines)),
                   runID >= 1 else {
-                return "autoBuildRunIDInvalid"
+                return LocalizedStringResource("autoBuildRunIDInvalid")
             }
         case .file:
             let cleanPath = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
             if cleanPath.isEmpty || cleanPath.contains("\0") || cleanPath.contains("\n") || cleanPath.contains("\r") {
-                return "autoFilePathRequired"
+                return LocalizedStringResource("autoFilePathRequired")
             }
             if fileWatchInputByteCount > 2048 {
-                return "autoFileInputTooLong"
+                return LocalizedStringResource("autoFileInputTooLong")
             }
         }
         return nil
     }
 
     func buildDraft(now: Date = Date(), originID: String? = nil) throws -> BridgeAutomationDraft {
-        if validationMessageKey(now: now) != nil {
+        if validationMessageResource(now: now) != nil {
             throw BridgeError.invalidInput
         }
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -793,7 +793,7 @@ struct AutomationTriggerSheet: View {
 }
 
 private enum EditorErrorMessage: Equatable {
-    case key(LocalizedStringKey)
+    case resource(LocalizedStringResource)
     case verbatim(String)
 }
 
@@ -841,30 +841,6 @@ struct AutomationEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let errorMessage {
-                    Section {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.dangerText)
-                                .accessibilityHidden(true)
-                            switch errorMessage {
-                            case .key(let key):
-                                Text(key)
-                                    .font(.footnote)
-                                    .foregroundStyle(.primary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            case .verbatim(let text):
-                                Text(verbatim: text)
-                                    .font(.footnote)
-                                    .foregroundStyle(.primary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    .listRowBackground(Color.red.opacity(0.10))
-                }
-
                 Section {
                     LabeledContent("autoEditorTrigger") {
                         Menu {
@@ -949,6 +925,11 @@ struct AutomationEditorSheet: View {
 
                 triggerConfigSection
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let errorMessage {
+                    editorErrorBanner(errorMessage)
+                }
+            }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("autoEditorTitle")
             .navigationBarTitleDisplayMode(.inline)
@@ -980,7 +961,7 @@ struct AutomationEditorSheet: View {
                     }
                 }
             }
-            .confirmationDialog("autoDiscardTitle", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+            .alert("autoDiscardTitle", isPresented: $confirmingDiscard) {
                 Button("autoDiscardConfirm", role: .destructive) {
                     dismiss()
                 }
@@ -990,6 +971,40 @@ struct AutomationEditorSheet: View {
             }
         }
         .interactiveDismissDisabled(draft.hasUserInput || isSaving)
+    }
+
+    private func resolvedErrorText(_ message: EditorErrorMessage) -> String {
+        switch message {
+        case .resource(var resource):
+            resource.locale = locale
+            return String(localized: resource)
+        case .verbatim(let text):
+            return text
+        }
+    }
+
+    private func editorErrorBanner(_ message: EditorErrorMessage) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.dangerText)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+            Text(verbatim: resolvedErrorText(message))
+                .font(.footnote)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("editorErrorText")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color.red.opacity(0.10), ignoresSafeAreaEdges: [])
+        .background(Color(uiColor: .systemGroupedBackground))
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("editorErrorBanner")
     }
 
     @ViewBuilder
@@ -1325,9 +1340,9 @@ struct AutomationEditorSheet: View {
     private func submit() {
         guard !isSaving else { return }
         let now = Date()
-        if let validation = draft.validationMessageKey(now: now) {
+        if let validation = draft.validationMessageResource(now: now) {
             withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-                errorMessage = .key(validation)
+                errorMessage = .resource(validation)
             }
             AppHaptics.shared.swipeBlocked()
             if draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1341,7 +1356,7 @@ struct AutomationEditorSheet: View {
             basePayload = try draft.buildDraft(now: now)
         } catch {
             withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-                errorMessage = .key("autoCreateFailed")
+                errorMessage = .resource(LocalizedStringResource("autoCreateFailed"))
             }
             AppHaptics.shared.replyFailed()
             return
@@ -1364,24 +1379,24 @@ struct AutomationEditorSheet: View {
                 withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
                     switch bridgeError {
                     case .rateLimited:
-                        errorMessage = .key("autoRateLimited")
+                        errorMessage = .resource(LocalizedStringResource("autoRateLimited"))
                     case .unauthorized:
-                        errorMessage = .key("autoUnauthorized")
+                        errorMessage = .resource(LocalizedStringResource("autoUnauthorized"))
                     case .serverRejected(_, let message):
                         if let message, !message.isEmpty {
                             errorMessage = .verbatim(message)
                         } else {
-                            errorMessage = .key("autoCreateFailed")
+                            errorMessage = .resource(LocalizedStringResource("autoCreateFailed"))
                         }
                     default:
-                        errorMessage = .key("autoCreateFailed")
+                        errorMessage = .resource(LocalizedStringResource("autoCreateFailed"))
                     }
                 }
             } catch {
                 isSaving = false
                 AppHaptics.shared.replyFailed()
                 withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-                    errorMessage = .key("autoCreateFailed")
+                    errorMessage = .resource(LocalizedStringResource("autoCreateFailed"))
                 }
             }
         }

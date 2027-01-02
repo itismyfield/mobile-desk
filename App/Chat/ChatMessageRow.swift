@@ -134,6 +134,10 @@ struct MessageRow: View {
 
     private var assistantProseRow: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if dynamicTypeSize.isAccessibilitySize {
+                assistantDetails
+            }
+
             if !message.attachments.isEmpty {
                 MessageAttachmentsView(
                     attachments: message.attachments,
@@ -155,48 +159,54 @@ struct MessageRow: View {
                     }
             }
 
-            AdaptiveAccessibilityStack(horizontalAlignment: .center, verticalAlignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
-                HStack(spacing: 10) {
-                    if let formattedTime {
-                        Text(verbatim: formattedTime)
-                            .font(.caption2)
-                            .foregroundStyle(.secondaryText)
-                            .monospacedDigit()
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let badge = channelBadgeText, (agent?.channels.count ?? 0) > 1 {
-                        Text(verbatim: badge)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let model = message.model, !model.isEmpty {
-                        Text(verbatim: model)
-                            .font(.caption2)
-                            .foregroundStyle(.secondaryText)
-                            .lineLimit(1)
-                    }
-                }
-                if !dynamicTypeSize.isAccessibilitySize {
-                    Spacer(minLength: 4)
-                }
-                if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Button {
-                        onReadAloud()
-                    } label: {
-                        Label(isSpeaking ? "stop" : "read", systemImage: isSpeaking ? "stop.fill" : "speaker.wave.2")
-                            .font(.caption)
-                            .foregroundStyle(.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+            if !dynamicTypeSize.isAccessibilitySize {
+                assistantDetails
             }
         }
         .frame(maxWidth: 660, alignment: .leading)
         .padding(.vertical, 2)
+    }
+
+    private var assistantDetails: some View {
+        AdaptiveAccessibilityStack(horizontalAlignment: .center, verticalAlignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+            HStack(spacing: 10) {
+                if let formattedTime {
+                    Text(verbatim: formattedTime)
+                        .font(.caption2)
+                        .foregroundStyle(.secondaryText)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let badge = channelBadgeText, (agent?.channels.count ?? 0) > 1 {
+                    Text(verbatim: badge)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let model = message.model, !model.isEmpty {
+                    Text(verbatim: model)
+                        .font(.caption2)
+                        .foregroundStyle(.secondaryText)
+                        .lineLimit(1)
+                }
+            }
+            if !dynamicTypeSize.isAccessibilitySize {
+                Spacer(minLength: 4)
+            }
+            if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    onReadAloud()
+                } label: {
+                    Label(isSpeaking ? "stop" : "read", systemImage: isSpeaking ? "stop.fill" : "speaker.wave.2")
+                        .font(.caption)
+                        .foregroundStyle(.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
     @ViewBuilder

@@ -13,7 +13,7 @@ struct CallView: View {
     @State private var draft = CallTextDraft()
     @FocusState private var draftFocused: Bool
     @State private var showingInjectedMemories = false
-    @State private var showingCallAISelector = false
+    @Binding var showingCallAISelector: Bool
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
     @State private var deviceLab = false
     @State private var deviceHarness = ControlDeviceHarness()
@@ -57,6 +57,19 @@ struct CallView: View {
                             .foregroundStyle(.warningText)
                     }
                     .accessibilityIdentifier("callNotificationReplyNotice")
+                }
+                if let panelNotice = displayedScreenSharePanelNotice {
+                    Label {
+                        Text(verbatim: panelNotice)
+                            .font(.footnote)
+                            .foregroundStyle(.warningText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "rectangle.on.rectangle")
+                            .font(.footnote)
+                            .foregroundStyle(.warningText)
+                    }
+                    .accessibilityIdentifier("callScreenSharePanelNotice")
                 }
                 if let setupNotice = runtime.setupNotice, setupNotice != runtime.inkText {
                     Label {
@@ -162,11 +175,6 @@ struct CallView: View {
         }
         .sheet(isPresented: $showingCallAISelector) {
             CallAISelectorSheet(runtime: runtime)
-        }
-        .onChange(of: runtime.openCallAISelectorNonce, initial: true) { _, nonce in
-            if nonce > 0, runtime.ownerConsent == nil {
-                showingCallAISelector = true
-            }
         }
         .onChange(of: runtime.ownerConsent != nil) { _, hasConsent in
             if hasConsent {
@@ -332,6 +340,10 @@ struct CallView: View {
         }
     }
 
+    private var connecting: Bool {
+        runtime.connecting || (dialing != nil && runtime.callAISelection.backend == .pcAgent)
+    }
+
     private var status: LocalizedStringKey {
         if requiresChatGPTAccount && !runtime.isPCAgentCallActive {
             if !runtime.isLiveCallSupported { return "callOffline" }
@@ -341,20 +353,32 @@ struct CallView: View {
             return "callReconnecting"
         }
         switch runtime.state {
-        case .idle: return runtime.connecting ? "callConnecting" : "callIdle"
+        case .idle: return connecting ? "callConnecting" : "callIdle"
         case .connecting: return "callConnecting"
         case .live: return "callLive"
         case .reconnecting: return "callReconnecting"
         case .ended(.connectionFailed):
-            if runtime.connecting { return "callConnecting" }
+            if connecting { return "callConnecting" }
             return runtime.endedAfterReconnectTimeout ? "callConnectionLost" : "callFailed"
-        case .ended: return runtime.connecting ? "callConnecting" : "callEnded"
+        case .ended: return connecting ? "callConnecting" : "callEnded"
         }
+    }
+
+    private var displayedScreenSharePanelNotice: String? {
+        if let panelNotice = runtime.screenSharePanelNotice {
+            return panelNotice
+        }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-call-panel-notice-demo") {
+            return runtime.screenSharePanelStillOpenMessage
+        }
+        #endif
+        return nil
     }
 
     private var activeDiagnosticCode: DiagnosticErrorCode? {
         if let errorCode, !hidesAccountError { return errorCode }
-        if case .ended(.connectionFailed) = runtime.state, !runtime.connecting {
+        if case .ended(.connectionFailed) = runtime.state, !connecting {
             return .callConnectionFailed
         }
         if let screenError = runtime.screenShareError,
@@ -368,7 +392,7 @@ struct CallView: View {
         Section {
             VStack(spacing: 14) {
                 CallVoiceBubble(
-                    active: runtime.hasSession || runtime.connecting,
+                    active: runtime.hasSession || connecting,
                     speaking: runtime.inkText != nil,
                     compact: verticalSizeClass == .compact
                 )
@@ -382,7 +406,7 @@ struct CallView: View {
                 }
                 if runtime.callAISelection.backend == .pcAgent &&
                     runtime.pcBridgeStatus == .unreachable &&
-                    !runtime.hasSession && !runtime.connecting {
+                    !runtime.hasSession && !connecting {
                     pcBridgeUnreachableInlineNotice
                 }
                 if let errorMessage, !hidesAccountError, errorMessage != status {
@@ -391,7 +415,7 @@ struct CallView: View {
                 if runtime.macControlPauseFailed {
                     Text("callMacPauseFailed").foregroundStyle(.dangerText)
                 }
-                if runtime.endedForInactivity && !runtime.hasSession && !runtime.connecting && activeDiagnosticCode == nil {
+                if runtime.endedForInactivity && !runtime.hasSession && !connecting && activeDiagnosticCode == nil {
                     Text("callEndedInactivity")
                         .font(.footnote)
                         .foregroundStyle(.secondaryText)
@@ -473,11 +497,12 @@ struct CallView: View {
                         Text(detail).font(.caption.monospaced()).foregroundStyle(.dangerText)
                     }
                     #endif
-                    if runtime.hasSession || runtime.connecting {
+                    if runtime.hasSession || connecting {
                         Button(role: .destructive, action: stop) {
                             HStack(spacing: 8) {
                                 Image(systemName: "phone.down.fill").accessibilityHidden(true)
                                 Text("callStop")
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -535,6 +560,7 @@ struct CallView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "phone.fill").accessibilityHidden(true)
                                 Text(LocalizedStringKey(runtime.callAISelection.usesScreenControl ? "callScreenControlStart" : "callStart"))
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             .frame(maxWidth: .infinity)
                         }

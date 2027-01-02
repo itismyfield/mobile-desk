@@ -2,14 +2,20 @@
   "numbers": {"a": [100, 999], "b": [100, 999]},
   "steps": [
     {"open": "app"},
-    {"share": true},
-    {"see": "^화면 조작 가능$", "within": 40},
-    {"say": "사파리에서 새 탭을 열고 주소 창에 http://100.100.100.100/?check={a}{b} 를 입력만 해. 이동하지 말고 키보드가 열린 채로 둬. 기존 탭은 읽거나 바꾸지 마."},
-    {"see": "^(?:http://)?100\\.100\\.100\\.100/\\?check={a}{b}$", "within": 90},
+    {"tap": "^설정$"},
+    {"tap": "^Mobile Desk VPN$"},
+    {"tap": "^Tailscale 상태"},
+    {"see": "^Tailscale 상태\\W+연결됨", "within": 60},
+    {"open": "safari"},
+    {"batch": [
+      {"op": "tap_text", "text": "새로운 탭", "exact": true},
+      {"op": "wait_for_text", "text": "이동", "exact": true},
+      {"op": "type", "text": "http://100.100.100.100/?check={a}{b}"}
+    ]},
+    {"see": "^(?:http://)?100\\.100\\.100\\.100/\\?check={a}{b}$"},
     {"gone": "^Tailscale\\b"},
     {"tap": "^(이동|Go)$"},
     {"gone": "^(이동|Go)$"},
-    {"see": "^Tailscale\\b", "within": 90},
-    {"hang_up": true}
+    {"see": "^Tailscale\\b", "within": 90}
   ]
 }
