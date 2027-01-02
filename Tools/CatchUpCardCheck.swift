@@ -382,6 +382,110 @@ enum CatchUpCardCheck {
         let bridgeChecks = try await runRealBridgeIntegrationChecks()
         checks += bridgeChecks
 
+        var dotEngine = CatchUpDeckEngine(cards: [twoOpt, threeOpt, CatchUpSampleData.doneCard()])
+        try check(
+            dotEngine.progressDots.count == 3 && dotEngine.progressDots.firstIndex(where: \.isCurrent) == 0,
+            "initial 1/3 shows 3 dots with index 0 highlighted"
+        )
+        _ = dotEngine.swipeCurrentCard(.right, now: t0)
+        try check(
+            dotEngine.progressCurrentPosition == 2 && dotEngine.progressTotal == 3
+                && dotEngine.progressDots.count == 3 && dotEngine.progressDots.firstIndex(where: \.isCurrent) == 1,
+            "after first swipe 2/3 shows 3 dots with index 1 highlighted"
+        )
+        let dotExID = dotEngine.beginInlineExchange(cardID: threeOpt.id, replyText: "질문 있어요", keepsDecisionOpen: true)
+        _ = dotEngine.advanceAfterOpinionSent(cardID: threeOpt.id, now: t0.addingTimeInterval(0.2))
+        try check(
+            dotEngine.progressCurrentPosition == 3 && dotEngine.progressTotal == 3
+                && dotEngine.progressDots.count == 3 && dotEngine.progressDots.firstIndex(where: \.isCurrent) == 2
+                && dotEngine.progressDots[1].triage == .awaitingAgentReply,
+            "after sending question 3/3 shows 3 dots with index 2 highlighted and question step blue"
+        )
+        dotEngine.deliverOpinionAgentReply(cardID: threeOpt.id, exchangeID: dotExID, replyText: "정리했습니다.")
+        try check(
+            dotEngine.progressCurrentPosition == 3 && dotEngine.progressTotal == 4
+                && dotEngine.progressDots.count == 4 && dotEngine.progressDots.firstIndex(where: \.isCurrent) == 2
+                && dotEngine.progressDots[3].triage == .agentReplyArrived,
+            "after reply arrives 3/4 shows 4 dots with index 2 highlighted and returned card at dot 3"
+        )
+        _ = dotEngine.swipeCurrentCard(.right, now: t0.addingTimeInterval(1.0))
+        try check(
+            dotEngine.progressCurrentPosition == 4 && dotEngine.progressTotal == 4
+                && dotEngine.progressDots.count == 4 && dotEngine.progressDots.firstIndex(where: \.isCurrent) == 3,
+            "advancing to 4/4 shows 4 dots with last dot highlighted"
+        )
+        _ = dotEngine.undo(now: t0.addingTimeInterval(1.2))
+        try check(
+            dotEngine.progressCurrentPosition == 3 && dotEngine.progressTotal == 4
+                && dotEngine.progressDots.count == 4 && dotEngine.progressDots.firstIndex(where: \.isCurrent) == 2,
+            "undoing from 4/4 restores 3/4 dots and index 2"
+        )
+
+        var reorderedDotEngine = CatchUpDeckEngine(cards: [CatchUpSampleData.doneCard(), twoOpt])
+        try check(
+            reorderedDotEngine.progressCurrentPosition == 1 && reorderedDotEngine.progressTotal == 2
+                && reorderedDotEngine.progressDots.count == 2 && reorderedDotEngine.progressDots.firstIndex(where: \.isCurrent) == 0,
+            "reordered initial queue highlights first dot for 1/2"
+        )
+        _ = reorderedDotEngine.swipeCurrentCard(.up, now: t0)
+        _ = reorderedDotEngine.swipeCurrentCard(.right, now: t0.addingTimeInterval(0.2))
+        reorderedDotEngine.reopenRemaining()
+        try check(
+            reorderedDotEngine.progressCurrentPosition == 1 && reorderedDotEngine.progressTotal == 1
+                && reorderedDotEngine.progressDots.count == 1 && reorderedDotEngine.progressDots.firstIndex(where: \.isCurrent) == 0,
+            "reopenRemaining resets progress dots to remaining cards only"
+        )
+
+        var emptyFailEngine = CatchUpDeckEngine(cards: [twoOpt])
+        let emptyFailEx = emptyFailEngine.beginInlineExchange(cardID: twoOpt.id, replyText: "확인", keepsDecisionOpen: true)
+        _ = emptyFailEngine.advanceAfterOpinionSent(cardID: twoOpt.id, now: t0)
+        emptyFailEngine.failOpinionSend(cardID: twoOpt.id, exchangeID: emptyFailEx, reason: "실패")
+        try check(
+            emptyFailEngine.progressCurrentPosition == 1 && emptyFailEngine.progressTotal == 1
+                && emptyFailEngine.progressDots.count == 1 && emptyFailEngine.progressDots.firstIndex(where: \.isCurrent) == 0,
+            "failed opinion on empty activeOrder restores single highlighted dot"
+        )
+
+        var twelveEngine = CatchUpDeckEngine(cards: CatchUpSampleData.twelveCardDeck())
+        try check(
+            twelveEngine.progressCurrentPosition == 1 && twelveEngine.progressTotal == 12
+                && twelveEngine.progressDots.count == 12 && twelveEngine.progressDots.firstIndex(where: \.isCurrent) == 0,
+            "12-card deck starts at 1/12 with 12 dots and index 0 highlighted"
+        )
+        _ = twelveEngine.swipeCurrentCard(.right, now: t0)
+        let twelveExID = twelveEngine.beginInlineExchange(cardID: threeOpt.id, replyText: "확인 부탁", keepsDecisionOpen: true)
+        _ = twelveEngine.advanceAfterOpinionSent(cardID: threeOpt.id, now: t0.addingTimeInterval(0.2))
+        twelveEngine.deliverOpinionAgentReply(cardID: threeOpt.id, exchangeID: twelveExID, replyText: "정리했습니다.")
+        try check(
+            twelveEngine.progressCurrentPosition == 3 && twelveEngine.progressTotal == 13
+                && twelveEngine.progressDots.count == 13 && twelveEngine.progressDots.firstIndex(where: \.isCurrent) == 2
+                && twelveEngine.progressDots[12].cardID == threeOpt.id && twelveEngine.progressDots[12].triage == .agentReplyArrived,
+            "after question reply on 12-card deck, 3/13 shows all 13 dots with index 2 highlighted"
+        )
+        for step in 1...5 {
+            _ = twelveEngine.swipeCurrentCard(.right, now: t0.addingTimeInterval(Double(step)))
+        }
+        try check(
+            twelveEngine.progressCurrentPosition == 8 && twelveEngine.progressTotal == 13
+                && twelveEngine.progressDots.count == 13 && twelveEngine.progressDots.firstIndex(where: \.isCurrent) == 7,
+            "advancing to 8/13 keeps all 13 dots with index 7 (8th dot) highlighted"
+        )
+        for step in 6...10 {
+            _ = twelveEngine.swipeCurrentCard(.right, now: t0.addingTimeInterval(Double(step)))
+        }
+        try check(
+            twelveEngine.progressCurrentPosition == 13 && twelveEngine.progressTotal == 13
+                && twelveEngine.progressDots.count == 13 && twelveEngine.progressDots.firstIndex(where: \.isCurrent) == 12,
+            "advancing to 13/13 keeps all 13 dots with index 12 (last dot) highlighted"
+        )
+
+        try check(
+            twoRight?.accessibilityHintText == "오른쪽으로 밀어도 됩니다"
+                && twoLeft?.accessibilityHintText == "왼쪽으로 밀어도 됩니다"
+                && twoUp?.accessibilityHintText == "위로 밀어도 됩니다",
+            "swipe actions expose directional accessibility hints"
+        )
+
         print("CatchUpCardCheck passed \(checks) checks")
     }
 

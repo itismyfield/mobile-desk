@@ -726,6 +726,9 @@
 "catchUpDictationStart" = "Start dictation";
 "catchUpSend" = "Send";
 "catchUpSelectionDone" = "Done";
+"catchUpSwipeLeftHint" = "You can also swipe left";
+"catchUpSwipeUpHint" = "You can also swipe up";
+"catchUpSwipeRightHint" = "You can also swipe right";
 "taildropOpenFileAccessibility" = "Open %@";
 "taildropShareFileAccessibility" = "Share %@";
 "taildropAvailableFooter" = "Received files are saved to Mobile Desk › Taildrop in the Files app. Tap a file here to open or share it.";
