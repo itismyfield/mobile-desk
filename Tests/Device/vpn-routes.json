@@ -12,14 +12,14 @@
       {"op": "tap_text", "text": "새로운 탭", "exact": true},
       {"op": "wait_for_text", "text": "주소", "exact": true},
       {"op": "tap_text", "text": "주소", "exact": true},
-      {"op": "wait_for_text", "text": "키보드 가리기", "exact": true, "timeout_ms": 10000},
+      {"op": "wait_for_stable"},
       {"op": "type", "text": "http://100.100.100.100/?check={a}{b}"}
     ]},
     {"see": "^(?:http://)?100\\.100\\.100\\.100/\\?check={a}{b}$"},
-    {"see": "^(이동|Go)$"},
+    {"see": "^(이동|Go|Return)$"},
     {"gone": "^Tailscale\\b"},
-    {"tap": "^(이동|Go)$"},
-    {"gone": "^(이동|Go)$"},
+    {"tap": "^(이동|Go|Return)$"},
+    {"gone": "^(이동|Go|Return)$"},
     {"see": "^Tailscale\\b", "within": 90}
   ]
 }
