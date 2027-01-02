@@ -163,7 +163,7 @@ final class CallRuntime: SkydiveCommandHost {
     #endif
     var pendingSetupDestination: CallSetupDestination?
     var setupNotice: String?
-    @ObservationIgnored private var controlImageNotice: String?
+    @ObservationIgnored private var controlDeliveryNotice: String?
     @ObservationIgnored private var explainedImages = Set<ControlImageProblem>()
     #if os(iOS) && canImport(WebRTC)
     let peerSlot = ActivePeerSlot()
@@ -173,7 +173,7 @@ final class CallRuntime: SkydiveCommandHost {
     let inkSpeaker = CallVoiceSpeaker()
     #endif
     private(set) var summary: Summary?
-    private(set) var macControlPauseFailed = false
+    private(set) var macControlStopFailed = false
     private(set) var callAISelection: CallAISelection
     private(set) var pcBridgeStatus: CallPCBridgeStatus
     private(set) var activeAudioMode: CallAudioRouteMode?
@@ -581,8 +581,8 @@ final class CallRuntime: SkydiveCommandHost {
         #endif
         #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
         liveActivity.endAllStale(onlyVoiceCall: true)
-        ControlActivityStopBus.shared.register { [weak self] in
-            await self?.stopControlAndPauseMac()
+        ControlActivityStopBus.shared.register { [weak self] turn in
+            await self?.stopControlAndMac(turn: turn)
         }
         #endif
         let machine = CellularControlStartMachine(
@@ -1409,14 +1409,14 @@ final class CallRuntime: SkydiveCommandHost {
         publish()
     }
 
-    func stopControlAndPauseMac() async {
-        let pause = Task { try await connectedTunnel.pauseMacControl() }
-        await stopControl()
+    func stopControlAndMac(turn: String = "") async {
+        let stop = Task { try await connectedTunnel.stopMacControl(turn: turn) }
+        if turn.isEmpty { await stopControl() }
         do {
-            try await pause.value
-            macControlPauseFailed = false
+            try await stop.value
+            macControlStopFailed = false
         } catch {
-            macControlPauseFailed = true
+            macControlStopFailed = true
         }
         publish()
     }
@@ -1529,7 +1529,7 @@ final class CallRuntime: SkydiveCommandHost {
             return .rejected(error is CancellationError ? .cancelled : .routeLost)
         }
         let result = await perform(step, driver: driver)
-        if connectionID == activeConnectionID { noteControlImage(result) }
+        if connectionID == activeConnectionID { await noteControlDelivery(result) }
         let routeBroken: Bool
         switch result {
         case .blocked(.routeLost, _), .rejected(.routeLost):
@@ -1545,6 +1545,27 @@ final class CallRuntime: SkydiveCommandHost {
         return result
     }
 
+    private func noteControlDelivery(_ result: ControlExecutionResult) async {
+        let delivery: ControlStepDelivery?
+        switch result {
+        case .completed(let report), .blocked(_, let report): delivery = report.lastDelivery
+        }
+        guard let delivery else { return }
+        if LiveControlDriver.isPhoneBusy(delivery.detail) {
+            let id = connectionID
+            let turn = await connectedTunnel.controlTurn() ?? ControlTurn()
+            guard connectionID == id else { return }
+            controlDeliveryNotice = turn.busyNotice(defaults: defaults ?? .standard)
+            setupNotice = controlDeliveryNotice
+        } else if let problem = ControlImageProblem(detail: delivery.detail) {
+            controlDeliveryNotice = problem.notice(defaults: defaults ?? .standard)
+            setupNotice = controlDeliveryNotice
+        } else if delivery.outcome != .notSent, let controlDeliveryNotice {
+            if setupNotice == controlDeliveryNotice { setupNotice = nil }
+            self.controlDeliveryNotice = nil
+        }
+    }
+
     func perform(_ step: ControlStep, driver: any ControlActionDriver) async -> ControlExecutionResult {
         let result = await ControlExecutor(coordinator: coordinator, driver: driver).execute([step])
         #if MOBILE_DESK_LOCAL_TUNNEL_TEST
@@ -1552,21 +1573,6 @@ final class CallRuntime: SkydiveCommandHost {
         #endif
         publish()
         return result
-    }
-
-    private func noteControlImage(_ result: ControlExecutionResult) {
-        let delivery: ControlStepDelivery?
-        switch result {
-        case .completed(let report), .blocked(_, let report): delivery = report.lastDelivery
-        }
-        guard let delivery else { return }
-        if let problem = ControlImageProblem(detail: delivery.detail) {
-            controlImageNotice = problem.notice(defaults: defaults ?? .standard)
-            setupNotice = controlImageNotice
-        } else if delivery.outcome != .notSent, let controlImageNotice {
-            if setupNotice == controlImageNotice { setupNotice = nil }
-            self.controlImageNotice = nil
-        }
     }
 
     private func explainControlImage(

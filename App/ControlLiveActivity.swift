@@ -11,6 +11,13 @@ enum ControlActivitySource: String, Codable, Hashable, Sendable {
         }
     }
 
+    func stopTarget(turn: String?) -> String {
+        switch self {
+        case .voiceCall: ""
+        case .homeAgent: turn.flatMap { $0.isEmpty ? nil : $0 } ?? "unnamed"
+        }
+    }
+
     var symbolName: String {
         switch self {
         case .voiceCall: "hand.tap.fill"
@@ -320,20 +327,20 @@ struct ControlActivityAttributes: ActivityAttributes {
 final class ControlActivityStopBus: @unchecked Sendable {
     static let shared = ControlActivityStopBus()
     private let lock = NSLock()
-    private var handler: (@MainActor @Sendable () async -> Void)?
-    private var fallbackHandler: (@MainActor @Sendable () async -> Void)?
+    private var handler: (@MainActor @Sendable (String) async -> Void)?
+    private var fallbackHandler: (@MainActor @Sendable (String) async -> Void)?
 
-    func register(_ handler: @escaping @MainActor @Sendable () async -> Void) {
+    func register(_ handler: @escaping @MainActor @Sendable (String) async -> Void) {
         lock.withLock { self.handler = handler }
     }
 
-    func registerFallback(_ handler: @escaping @MainActor @Sendable () async -> Void) {
+    func registerFallback(_ handler: @escaping @MainActor @Sendable (String) async -> Void) {
         lock.withLock { self.fallbackHandler = handler }
     }
 
-    func requestStop() async {
+    func requestStop(turn: String) async {
         let callback = lock.withLock { handler ?? fallbackHandler }
-        await callback?()
+        await callback?(turn)
     }
 }
 
@@ -342,10 +349,16 @@ struct StopControlLiveActivityIntent: LiveActivityIntent {
     static let description = IntentDescription("goalStopDescription")
     static let openAppWhenRun = false
 
+    @Parameter(title: "goalStopTurn") var turn: String?
+
     init() {}
 
+    init(turn: String?) {
+        self.turn = turn
+    }
+
     func perform() async throws -> some IntentResult {
-        await ControlActivityStopBus.shared.requestStop()
+        await ControlActivityStopBus.shared.requestStop(turn: turn ?? "")
         return .result()
     }
 }
@@ -472,10 +485,14 @@ final class ControlLiveActivityManager {
         await endHomeAgentImmediate { _ in true }
     }
 
+    static var homeAgentIDs: Set<String> {
+        Set(Activity<ControlActivityAttributes>.activities.compactMap { item in
+            item.content.state.source == .homeAgent ? item.id : nil
+        })
+    }
+
     static func endHomeAgentImmediate(where matches: (String) -> Bool) async {
-        let ids = Activity<ControlActivityAttributes>.activities.compactMap { item -> String? in
-            item.content.state.source == .homeAgent && matches(item.id) ? item.id : nil
-        }
+        let ids = homeAgentIDs.filter(matches)
         guard !ids.isEmpty else { return }
         let content = ActivityContent(
             state: ControlActivityAttributes.ContentState(active: false, goalText: String(localized: "goalStopped", defaultValue: "중지됨"), source: .homeAgent),
@@ -536,10 +553,13 @@ final class ActivityPushTokenObserver {
         }
     }
 
-    func observeGoal(id: String, token: String) {
+    @discardableResult
+    func observeGoal(id: String, token: String) -> String? {
+        let previous = activityID
         activityID = id
         activityPushToken = token
         pushCurrentIfAvailable()
+        return previous.isEmpty || previous == id || id.isEmpty ? nil : previous
     }
 
     func updateToken(_ token: String, for id: String) {
@@ -603,12 +623,12 @@ final class ActivityPushTokenObserver {
         }
         Task {
             for await activity in GoalActivity.activityUpdates {
-                observe(activity: activity)
+                observe(activity: activity, replacingPrevious: true)
             }
         }
     }
 
-    private func observe(activity: Activity<ControlActivityAttributes>) {
+    private func observe(activity: Activity<ControlActivityAttributes>, replacingPrevious: Bool = false) {
         guard activity.content.state.source == .homeAgent else { return }
         let id = activity.id
         let states = activity.activityStateUpdates
@@ -630,7 +650,10 @@ final class ActivityPushTokenObserver {
         tokenTask?.cancel()
         stateTask?.cancel()
         let updates = activity.pushTokenUpdates
-        observeGoal(id: id, token: activity.pushToken.map { Self.hex($0) } ?? "")
+        let previous = observeGoal(id: id, token: activity.pushToken.map { Self.hex($0) } ?? "")
+        if replacingPrevious, let previous {
+            Task { await ControlLiveActivityManager.endHomeAgentImmediate { $0 == previous } }
+        }
         tokenTask = Task {
             for await data in updates {
                 guard !Task.isCancelled else { return }

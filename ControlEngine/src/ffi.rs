@@ -594,10 +594,12 @@ impl Running<'_> {
                 let attached = async {
                     let wire = stream(fd.ok_or(Invalid)?, revoked.clone(), lifetime)?;
                     let (info, packets) =
-                        attach_proxy_stream(wire, &token).await.map_err(|error| {
-                            self.error_detail = Some(error.detail());
-                            error.status()
-                        })?;
+                        attach_proxy_stream(wire, &token, None)
+                            .await
+                            .map_err(|error| {
+                                self.error_detail = Some(error.detail());
+                                error.status()
+                            })?;
                     Session::open(
                         packets,
                         info.into(),

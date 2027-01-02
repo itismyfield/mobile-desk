@@ -87,6 +87,8 @@ type Status struct {
 	ControlPaused    bool             `json:"control_paused"`
 	AttachedPeerIP   string           `json:"attached_peer_ip,omitempty"`
 	AttachedOwner    string           `json:"attached_owner,omitempty"`
+	Turn             *TurnHolder      `json:"turn,omitempty"`
+	Waiting          int              `json:"waiting,omitempty"`
 	Configured       bool             `json:"configured"`
 	ListenPort       uint16           `json:"listen_port"`
 	ListenError      string           `json:"listen_error,omitempty"`
@@ -110,6 +112,7 @@ type persistedClaim struct {
 type persistedPeers struct {
 	PeerTokens    map[string]string         `json:"peer_tokens,omitempty"`
 	PendingClaims map[string]persistedClaim `json:"pending_claims,omitempty"`
+	ControlPaused bool                      `json:"control_paused,omitempty"`
 }
 
 type claimResponse struct {
@@ -136,8 +139,10 @@ func (LocalAttachCredential) String() string   { return "LocalAttachCredential(r
 func (LocalAttachCredential) GoString() string { return "LocalAttachCredential(redacted)" }
 
 type attachErrorResponse struct {
-	Error string `json:"error"`
-	Owner string `json:"owner,omitempty"`
+	Error  string      `json:"error"`
+	Owner  string      `json:"owner,omitempty"`
+	Holder *TurnHolder `json:"holder,omitempty"`
+	Ahead  int         `json:"ahead,omitempty"`
 }
 
 type DialInnerFunc func(ctx context.Context, port uint16) (net.Conn, error)
@@ -268,16 +273,10 @@ func (s *innerSession) writePacket(pkt []byte) error {
 type attachClient struct {
 	conn     net.Conn
 	owner    string
-	remoteIP netip.Addr
 	lastSeen atomic.Int64
 	sendCh   chan []byte
 	done     chan struct{}
 	once     sync.Once
-}
-
-func (c *attachClient) blocks(next *attachClient, now time.Time) bool {
-	sameOwner := c.owner == next.owner && c.remoteIP == next.remoteIP
-	return !sameOwner && now.Sub(time.Unix(0, c.lastSeen.Load())) < attachStaleAfter
 }
 
 func (c *attachClient) close() {
@@ -324,6 +323,12 @@ type Relay struct {
 	listenError      string
 	inner            *innerSession
 	attached         *attachClient
+	turn             *controlTurn
+	parked           *controlTurn
+	waiting          []turnWaiter
+	stoppedTurns     []string
+	turnTimer        *time.Timer
+	displayTurn      string
 	nextInnerID      uint64
 	hadInnerOnce     bool
 	reconnectCount   uint64
@@ -569,6 +574,7 @@ func (r *Relay) SetPeerStore(load func() ([]byte, error), save func([]byte) erro
 	}
 	now := r.now()
 	r.mu.Lock()
+	r.controlPaused = state.ControlPaused
 	for ipStr, tok := range state.PeerTokens {
 		addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
 		if err != nil || !isValidToken(tok) {
@@ -621,10 +627,10 @@ func (r *Relay) pruneExpiredClaimsLocked(now time.Time) bool {
 }
 
 func (r *Relay) marshalPeersLocked() ([]byte, error) {
-	if len(r.peerTokens) == 0 && len(r.pendingClaims) == 0 {
+	if len(r.peerTokens) == 0 && len(r.pendingClaims) == 0 && !r.controlPaused {
 		return nil, nil
 	}
-	state := persistedPeers{}
+	state := persistedPeers{ControlPaused: r.controlPaused}
 	if len(r.peerTokens) > 0 {
 		state.PeerTokens = make(map[string]string, len(r.peerTokens))
 		for ip, tok := range r.peerTokens {
@@ -734,12 +740,12 @@ func (r *Relay) RevokeMacPeer(peerIP string) error {
 		clear(entry.token)
 		delete(r.pendingClaims, ip)
 	}
-	var evicted *attachClient
+	fromPeer := func(t *turnRequest) bool { return t.owner == OwnerMac && t.remoteIP == ip }
 	var clearSeq uint64
 	clearGoal := false
-	if r.attached != nil && r.attached.owner == OwnerMac && r.attached.remoteIP == ip {
-		evicted = r.attached
-		r.attached = nil
+	held := r.turn != nil && fromPeer(&r.turn.turnRequest)
+	evicted := r.dropTurnsLocked(fromPeer)
+	if held {
 		clearSeq, clearGoal = r.clearGoalLocked()
 	}
 	saveFn := r.savePeers
@@ -988,39 +994,65 @@ func (r *Relay) consumeLocalToken(candidate string) bool {
 	return true
 }
 
-func (r *Relay) attachDenialLocked(owner string, remoteIP netip.Addr) string {
-	if owner == OwnerApp {
+func (r *Relay) attachDenialLocked(req *turnRequest) string {
+	if req.owner == OwnerApp {
 		return ""
 	}
-	if r.controlPaused {
+	if r.controlPaused && !r.isCallLocked(req) {
 		return "control_paused"
 	}
-	if !r.isPeerPermittedLocked(remoteIP, remoteIP.IsValid()) {
+	if !r.isPeerPermittedLocked(req.remoteIP, req.remoteIP.IsValid()) {
 		return "peer_not_allowed"
+	}
+	if req.id != "" && slices.Contains(r.stoppedTurns, req.id) {
+		return "turn_stopped"
 	}
 	return ""
 }
 
-func (r *Relay) SetControlPaused(paused bool) {
+func (r *Relay) SetControlPaused(paused bool) error {
+	_, err := r.setControlPaused(paused, false)
+	return err
+}
+
+func (r *Relay) setControlPaused(paused, onlyUnnamed bool) (bool, error) {
+	r.persistMu.Lock()
 	r.mu.Lock()
+	if onlyUnnamed && (!r.turnLiveLocked(r.now()) || r.turn.owner != OwnerMac || r.turn.named() || r.turn.call) {
+		r.mu.Unlock()
+		r.persistMu.Unlock()
+		return false, nil
+	}
+	previous := r.controlPaused
 	r.controlPaused = paused
 	var client *attachClient
 	var clearSeq uint64
 	clearGoal := false
 	if paused {
-		if r.attached != nil && r.attached.owner == OwnerMac {
-			client = r.attached
-			r.attached = nil
-		}
+		client = r.dropTurnsLocked(func(t *turnRequest) bool { return t.owner == OwnerMac && !t.call })
 		clearSeq, clearGoal = r.clearGoalLocked()
 	}
+	saveFn := r.savePeers
+	snapshot, err := r.marshalPeersLocked()
 	r.mu.Unlock()
+	if err == nil && saveFn != nil && previous != paused {
+		err = saveFn(snapshot)
+	}
+	clear(snapshot)
+	if err != nil {
+		r.mu.Lock()
+		r.controlPaused = previous
+		r.mu.Unlock()
+		err = ErrStateNotSaved
+	}
+	r.persistMu.Unlock()
 	if client != nil {
 		client.close()
 	}
 	if clearGoal {
 		go r.dispatchGoalClear(clearSeq)
 	}
+	return err == nil, err
 }
 
 func (r *Relay) Configure(trustRaw []byte, ports []uint16, memStats MemoryStatsFunc) error {
@@ -1072,7 +1104,7 @@ func (r *Relay) Clear() {
 	r.inner = nil
 	recorded := r.recordSessionEndLocked(inner, LinkEndReasonConfigurationCleared, "")
 	client := r.attached
-	r.attached = nil
+	r.forgetTurnsLocked()
 	r.activityTokens = ActivityPushTokens{}
 	r.endedActivity = ""
 	clearSeq, clearGoal := r.clearGoalLocked()
@@ -1097,15 +1129,22 @@ func (r *Relay) Status() Status {
 	r.pruneExpiredClaimsLocked(now)
 	configured := r.trust != nil
 	inner := r.inner
+	r.settleTurnsLocked(now)
 	attached := r.attached != nil
 	paused := r.controlPaused
 	var attachedPeerIP, attachedOwner string
-	if r.attached != nil {
+	if r.attached != nil && r.turn != nil {
 		attachedOwner = r.attached.owner
-		if r.attached.remoteIP.IsValid() {
-			attachedPeerIP = r.attached.remoteIP.String()
+		if r.turn.remoteIP.IsValid() {
+			attachedPeerIP = r.turn.remoteIP.String()
 		}
 	}
+	var holder *TurnHolder
+	if r.turnLiveLocked(now) {
+		holder = r.turn.holder()
+		holder.Key = r.turn.key()
+	}
+	waiting := len(r.waiting)
 	reconnects := r.reconnectCount
 	port := r.listenPort
 	listenErr := r.listenError
@@ -1141,6 +1180,8 @@ func (r *Relay) Status() Status {
 		ControlPaused:    paused,
 		AttachedPeerIP:   attachedPeerIP,
 		AttachedOwner:    attachedOwner,
+		Turn:             holder,
+		Waiting:          waiting,
 		Configured:       configured,
 		ListenPort:       port,
 		ListenError:      listenErr,
@@ -1333,10 +1374,7 @@ func (r *Relay) innerReadLoop(sess *innerSession) {
 		if r.inner == sess {
 			r.inner = nil
 			client = r.attached
-			r.attached = nil
-			if client != nil && client.owner == OwnerMac {
-				clearSeq, clearGoal = r.clearGoalLocked()
-			}
+			clearSeq, clearGoal = r.leaveLocked(client)
 			shouldReopen = !r.closing && r.innerEligible && r.trust != nil
 		}
 		r.mu.Unlock()
@@ -1392,19 +1430,10 @@ func (r *Relay) innerReadLoop(sess *innerSession) {
 
 func (r *Relay) detachClient(client *attachClient) {
 	r.mu.Lock()
-	var clearSeq uint64
-	clearGoal := false
-	if r.attached == client {
-		r.attached = nil
-		if client.owner == OwnerMac {
-			clearSeq, clearGoal = r.clearGoalLocked()
-		}
-	}
+	clearSeq, clearGoal := r.leaveLocked(client)
 	r.mu.Unlock()
 	client.close()
-	if clearGoal {
-		go r.dispatchGoalClear(clearSeq)
-	}
+	go r.refreshDisplay(clearSeq, clearGoal)
 }
 
 func (r *Relay) Serve(ln net.Listener) error {
@@ -1460,7 +1489,7 @@ func (r *Relay) CloseWithReason(detail string) {
 	listeners := r.listeners
 	r.listeners = nil
 	client := r.attached
-	r.attached = nil
+	r.forgetTurnsLocked()
 	inner := r.inner
 	r.inner = nil
 	recorded := r.recordSessionEndLocked(inner, LinkEndReasonVPNStopped, sanitizeStopDetail(detail))
@@ -1523,6 +1552,21 @@ func readBoundedLine(br *bufio.Reader, limit int) (string, error) {
 type controlCommand struct {
 	Op    string `json:"op"`
 	Token string `json:"token"`
+	Turn  string `json:"turn"`
+	Agent string `json:"agent"`
+	Task  string `json:"task"`
+	Call  bool   `json:"call"`
+}
+
+func (controlCommand) String() string   { return "controlCommand(redacted)" }
+func (controlCommand) GoString() string { return "controlCommand(redacted)" }
+
+func (c *controlCommand) turnRequest(owner string, conn net.Conn) turnRequest {
+	remoteIP, _ := extractRemoteAddr(conn.RemoteAddr())
+	if !validTurnID(c.Turn) {
+		return turnRequest{call: c.Call, owner: owner, remoteIP: remoteIP}
+	}
+	return newTurnRequest(c.Turn, c.Agent, c.Task, c.Call, owner, remoteIP)
 }
 
 func (r *Relay) handleLocalConn(conn net.Conn) {
@@ -1540,7 +1584,7 @@ func (r *Relay) handleLocalConn(conn net.Conn) {
 		return
 	}
 	_ = conn.SetDeadline(zeroTime)
-	r.handleAttach(conn, br, OwnerApp)
+	r.handleAttach(conn, br, cmd.turnRequest(OwnerApp, conn))
 }
 
 func (r *Relay) handleConn(conn net.Conn) {
@@ -1592,7 +1636,7 @@ func (r *Relay) handleConn(conn net.Conn) {
 		_ = conn.Close()
 	case "attach":
 		_ = conn.SetDeadline(zeroTime)
-		r.handleAttach(conn, br, OwnerMac)
+		r.handleAttach(conn, br, cmd.turnRequest(OwnerMac, conn))
 	default:
 		writeJSONLine(conn, map[string]string{"error": "unknown_op"})
 		_ = conn.Close()
@@ -1686,6 +1730,9 @@ func (r *Relay) handleHTTPPost(conn net.Conn, br *bufio.Reader, requestLine stri
 			return
 		case "/proxy/goal":
 			r.handleHTTPGoal(conn, br)
+			return
+		case "/proxy/turn":
+			r.handleHTTPTurn(conn, br)
 			return
 		}
 	}
@@ -2029,18 +2076,16 @@ func (r *Relay) rejectAttach(conn net.Conn, response attachErrorResponse) {
 	_ = conn.Close()
 }
 
-func (r *Relay) handleAttach(conn net.Conn, br *bufio.Reader, owner string) {
-	remoteIP, _ := extractRemoteAddr(conn.RemoteAddr())
+func (r *Relay) handleAttach(conn net.Conn, br *bufio.Reader, req turnRequest) {
 	client := &attachClient{
-		conn:     conn,
-		owner:    owner,
-		remoteIP: remoteIP,
-		sendCh:   make(chan []byte, macSendQueueCapacity),
-		done:     make(chan struct{}),
+		conn:   conn,
+		owner:  req.owner,
+		sendCh: make(chan []byte, macSendQueueCapacity),
+		done:   make(chan struct{}),
 	}
 	r.mu.Lock()
 	sess := r.inner
-	denial := r.attachDenialLocked(owner, remoteIP)
+	denial := r.attachDenialLocked(&req)
 	r.mu.Unlock()
 	if denial != "" {
 		r.rejectAttach(conn, attachErrorResponse{Error: denial})
@@ -2056,21 +2101,22 @@ func (r *Relay) handleAttach(conn net.Conn, br *bufio.Reader, owner string) {
 
 	r.mu.Lock()
 	sess = r.inner
-	prev := r.attached
 	now := r.now()
+	var prev *attachClient
 	var rejection attachErrorResponse
 	var clearSeq uint64
 	clearGoal := false
-	if denial := r.attachDenialLocked(owner, remoteIP); denial != "" {
+	if denial := r.attachDenialLocked(&req); denial != "" {
 		rejection.Error = denial
 	} else if dialErr != nil || sess == nil || r.closing {
 		rejection.Error = "inner_unavailable"
-	} else if prev != nil && prev.blocks(client, now) {
-		rejection = attachErrorResponse{Error: "busy", Owner: prev.owner}
+	} else if changed, refusal := r.claimTurnLocked(req, now); refusal != nil {
+		rejection = *refusal
 	} else {
 		client.lastSeen.Store(now.UnixNano())
+		prev = r.attached
 		r.attached = client
-		if owner == OwnerApp || (prev != nil && prev.owner == OwnerMac && prev.remoteIP != remoteIP) {
+		if changed {
 			clearSeq, clearGoal = r.clearGoalLocked()
 		}
 	}
@@ -2085,6 +2131,7 @@ func (r *Relay) handleAttach(conn net.Conn, br *bufio.Reader, owner string) {
 	if clearGoal {
 		r.dispatchGoalClear(clearSeq)
 	}
+	go r.refreshDisplay(0, false)
 
 	headerBytes, err := json.Marshal(AttachHeader{
 		ClientAddress: sess.info.ClientAddress,

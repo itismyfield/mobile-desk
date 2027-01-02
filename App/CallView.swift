@@ -144,8 +144,8 @@ struct CallView: View {
                             canStop: true,
                             onStop: {
                                 Task {
-                                    await runtime.stopControlAndPauseMac()
-                                    AppHaptics.shared.finished(!runtime.macControlPauseFailed)
+                                    await runtime.stopControlAndMac()
+                                    AppHaptics.shared.finished(!runtime.macControlStopFailed)
                                 }
                             }
                         )
@@ -323,6 +323,7 @@ struct CallView: View {
         case .notEnrolled: "cellularErrorNotEnrolled"
         case .tunnelUnavailable: "cellularErrorTunnelUnavailable"
         case .timedOut: "cellularErrorTimedOut"
+        case .inUse: "cellularErrorInUse"
         case .imageMissing: "cellularErrorImageMissing"
         case .imageMountFailed: "cellularErrorImageMountFailed"
         case .cancelled, .failed: "cellularErrorFailed"
@@ -412,7 +413,7 @@ struct CallView: View {
                 if let errorMessage, !hidesAccountError, errorMessage != status {
                     Text(errorMessage).foregroundStyle(.dangerText)
                 }
-                if runtime.macControlPauseFailed {
+                if runtime.macControlStopFailed {
                     Text("callMacPauseFailed").foregroundStyle(.dangerText)
                 }
                 if runtime.endedForInactivity && !runtime.hasSession && !connecting && activeDiagnosticCode == nil {

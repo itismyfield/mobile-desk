@@ -153,9 +153,9 @@ private final class DeviceEngine: @unchecked Sendable {
 
     private func exchange(_ command: TunnelCommand) throws -> TunnelReply {
         switch command {
-        case .setMacControlPaused(true):
-            record("pauseMac")
-            return .macControlUpdated
+        case .stopMacControl(let turn):
+            record("stopMac" + turn)
+            return .macControlStopped(true)
         case .status:
             return .status(.init(state: "ready", tailscaleIPs: tailscaleIPs, peers: 0, ready: true, armed: false,
                                  subnetConflict: false, txPackets: 0, rxPackets: 0, reflectedPackets: 0,
@@ -293,6 +293,7 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
     func isolate(_ isolated: Bool) { isolation.append(isolated) }
     var actions: [ControlStep] = []
     var delivery = ControlDeliveryOutcome.accepted
+    var deliveryDetail: String?
     var policies: [CallAudioRouteMode] = []
     var deactivated: [CallAudioRouteMode] = []
     var armed: [UUID] = []
@@ -449,7 +450,7 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
     func execute(_ step: ControlStep, stepID: UUID, screenRevision: Int, deadline: ContinuousClock.Instant) async -> ControlStepDelivery {
         actions.append(step)
         await duringInput?()
-        return .init(stepID: stepID, outcome: delivery, reason: nil)
+        return .init(stepID: stepID, outcome: delivery, reason: nil, detail: deliveryDetail)
     }
     func activate(policy: CallAudioPolicy) async throws { policies.append(policy.routeMode) }
     func deactivate(policy: CallAudioPolicy) async { deactivated.append(policy.routeMode) }
@@ -1543,6 +1544,17 @@ private enum CallRuntimeCheck {
             throw Failure(scenario: "immediate input", line: #line)
         }
         try check(runtime.ownerConsent == nil && d.actions.count == 1, "no startup question")
+        d.delivery = .notSent
+        d.deliveryDetail = "attach_busy:mac"
+        _ = await runtime.execute(.tap(x: 0.3, y: 0.5))
+        try check(runtime.setupNotice?.isEmpty == false, "the owner hears that an agent is using the phone")
+        d.delivery = .accepted
+        d.deliveryDetail = nil
+        _ = await runtime.execute(.tap(x: 0.3, y: 0.5))
+        try check(runtime.setupNotice == nil, "the notice goes away when control works again")
+        let korean = UserDefaults(suiteName: "turn-check-\(UUID().uuidString)") ?? .standard
+        let notice = ControlTurn(agent: "비서", task: "날씨 확인").busyNotice(defaults: korean)
+        try check(notice.contains("비서") && notice.contains("날씨 확인"), "the notice names the agent and its task")
         await runtime.screenLocked()
         try check(!runtime.canControl && d.disarmed == [grant] && !runtime.hasSession &&
                   runtime.state == .ended(.ownerStop) && runtime.connectionID == nil &&
@@ -1645,15 +1657,18 @@ private enum CallRuntimeCheck {
         let input = try JSONSerialization.jsonObject(with: engine.steps[0]) as? [String: Any]
         let step = input?["step"] as? [String: Any]
         try check(step?["x"] as? Double == 0.25 && step?["y"] as? Double == 0.5, "rotated frame mapping")
+        await runtime.stopControlAndMac(turn: "-a1")
+        try check(engine.events == prepared + ["stopMac-a1"] && runtime.canControl,
+                  "stopping one agent names its turn and leaves the call in control")
         await runtime.stopControl()
-        try check(!engine.events.dropFirst(prepared.count).contains("pauseMac"),
-                  "internal stopControl (used by hangup) must not pause the Mac relay")
-        await runtime.stopControlAndPauseMac()
+        try check(!engine.events.dropFirst(prepared.count).contains("stopMac"),
+                  "internal stopControl (used by hangup) must not stop the Mac")
+        await runtime.stopControlAndMac()
         let stopped = engine.events
-        try check(stopped.filter { $0 != "pauseMac" } == prepared + ["close", "disarm"] && runtime.isScreenSharing,
+        try check(stopped.filter { !$0.hasPrefix("stopMac") } == prepared + ["close", "disarm"] && runtime.isScreenSharing,
                   "revoke closes before release")
-        try check(stopped.dropFirst(prepared.count).contains("pauseMac") && !runtime.macControlPauseFailed,
-                  "explicit stopControlAndPauseMac also pauses the Mac relay")
+        try check(stopped.dropFirst(prepared.count).contains("stopMac") && !runtime.macControlStopFailed,
+                  "explicit stopControlAndMac also stops the Mac")
         try await send("launch", ["type": "computer.text", "text": "[[mobiledesk:open_app:사파리]]"])
         try await reply(6, false)
         try check(engine.events == stopped, "stop remains in force")
@@ -4623,10 +4638,11 @@ private enum CallRuntimeCheck {
             let denyDeadline = ContinuousClock.now + .seconds(30)
             let denyChannel = denyEngine.ipc { _ in TunnelPorts(client: 49162, service: 49152) }
             try await denyChannel.open(grantID: denyGrant, expiresAt: denyDeadline, purpose: .deviceControl)
+            let busy = LiveControlDriver.isPhoneBusy(detail)
             let denyDriver = LiveControlDriver(ddi: .init(
                 cachedPath: { nil }, fetchFresh: { _ in nil }, invalidateForRetry: {},
                 recordFailure: { _ in }, recordSuccess: {}
-            )) { _, grantID, expiry in
+            ), busyWait: .milliseconds(200), busyRetry: .milliseconds(20)) { _, grantID, expiry in
                 let engine = ControlEngineBridge(version: ControlEngineBridge.abiVersion) { request, _, _, callback in
                     denyState.run { $0.attachCalls += 1 }
                     callback(.completed(.init(
@@ -4655,11 +4671,53 @@ private enum CallRuntimeCheck {
             )
             try check(denied.outcome == .notSent && denied.reason == expectedReason,
                       "\(label) blocks without fallback")
-            try check(denyState.run { $0.attachCalls == 1 && $0.directSteps == 0 },
-                      "\(label) never calls discover")
+            try check(denied.detail == detail && denyDriver.isPhoneBusy == busy, "\(label) keeps the reason")
+            try check(denyState.run { (busy ? $0.attachCalls > 1 : $0.attachCalls == 1) && $0.directSteps == 0 },
+                      "\(label) waits for its turn only when busy and never calls discover")
             await denyDriver.close()
             await denyChannel.disarm(grantID: denyGrant)
         }
+
+        let turnState = AttachFallbackState()
+        let turnEngine = DeviceEngine()
+        let turnGrant = UUID()
+        let turnDeadline = ContinuousClock.now + .seconds(30)
+        let turnChannel = turnEngine.ipc { _ in TunnelPorts(client: 49162, service: 49152) }
+        try await turnChannel.open(grantID: turnGrant, expiresAt: turnDeadline, purpose: .deviceControl)
+        let turnDriver = LiveControlDriver(ddi: .init(
+            cachedPath: { nil }, fetchFresh: { _ in nil }, invalidateForRetry: {},
+            recordFailure: { _ in }, recordSuccess: {}
+        ), busyRetry: .milliseconds(10)) { _, grantID, expiry in
+            let engine = ControlEngineBridge(version: ControlEngineBridge.abiVersion) { request, _, _, callback in
+                let connecting = request.kind == .connect
+                let busy = connecting && turnState.run { $0.attachCalls += 1; return $0.attachCalls < 3 }
+                callback(.completed(.init(
+                    operationID: request.operationID, stepID: request.stepID,
+                    status: busy ? .blocked : .ok, delivery: request.kind == .runStep ? .accepted : .notSent,
+                    acceptedCount: request.kind == .runStep ? 1 : 0,
+                    stage: busy ? 5 : 0, errorDetail: busy ? "attach_busy:mac" : nil
+                )))
+                return .success(.init(supply: { _, _, _ in .ok }, cancel: {}, release: {}))
+            }
+            return .init(
+                transport: ControlEngineWireTransport(
+                    connectionGeneration: UUID(), grantID: grantID, expiresAt: expiry,
+                    panel: .init(width: 1488, height: 2266, rotation: 270),
+                    engine: engine, bind: turnEngine.bind
+                ) { _, _ in throw ControlRouteError.invalidGrant },
+                credential: .init(port: 49202, token: String(repeating: "a1", count: 32))
+            )
+        }
+        turnDriver.bind(channel: turnChannel, grantID: turnGrant) { _, _, _ in
+            throw Failure(scenario: "waiting for a turn must not fall back", line: #line)
+        }
+        let turnDelivery = await turnDriver.execute(
+            .tap(x: 0.5, y: 0.5), stepID: UUID(), screenRevision: 1, deadline: turnDeadline
+        )
+        try check(turnDelivery.outcome == .accepted && !turnDriver.isPhoneBusy && turnState.run { $0.attachCalls } == 3,
+                  "a call waits for the Mac agent and then controls the phone")
+        await turnDriver.close()
+        await turnChannel.disarm(grantID: turnGrant)
     }
 }
 #endif

@@ -3,6 +3,18 @@ import Foundation
 import UIKit
 #endif
 
+extension ControlTurn {
+    func busyNotice(defaults: UserDefaults) -> String {
+        if agent.isEmpty {
+            return AppStrings.text("controlBusyUnnamed", defaultValue: "Mac의 다른 프로그램이 화면을 조작하고 있어 이번 조작은 하지 않았습니다.", defaults: defaults)
+        }
+        let format = task.isEmpty
+            ? AppStrings.text("controlBusyAgent", defaultValue: "‘%@’ 에이전트가 화면을 조작하고 있어 이번 조작은 하지 않았습니다.", defaults: defaults)
+            : AppStrings.text("controlBusyAgentTask", defaultValue: "‘%1$@’ 에이전트가 ‘%2$@’ 작업으로 화면을 조작하고 있어 이번 조작은 하지 않았습니다.", defaults: defaults)
+        return task.isEmpty ? String(format: format, agent) : String(format: format, agent, task)
+    }
+}
+
 enum ControlImageProblem: Sendable, Equatable {
     case missing, mountFailed
 
@@ -63,6 +75,8 @@ final class LiveControlDriver: ControlActionDriver {
     typealias Attach = @MainActor (TunnelIPC, UUID, ContinuousClock.Instant) async -> Attachment?
     private let ddi: DDIProvider
     private let attach: Attach
+    private let busyWait: Duration
+    private let busyRetry: Duration
     private var binding: (channel: TunnelIPC, id: UUID, discover: Discover)?
     private var transport: ControlEngineWireTransport?
     private var pinned: PinnedControlDriver?
@@ -72,6 +86,12 @@ final class LiveControlDriver: ControlActionDriver {
     private(set) var prepareDetail: String?
     private var frontQuery: Task<Int?, Never>?
     var isConnected: Bool { pinned != nil && !closed }
+    var isPhoneBusy: Bool { Self.isPhoneBusy(prepareDetail) }
+
+    nonisolated static func isPhoneBusy(_ detail: String?) -> Bool {
+        detail?.hasPrefix("attach_busy") == true
+    }
+
     #if MOBILE_DESK_LOCAL_TUNNEL_TEST
     static var lastAttachDiag = "none"
 
@@ -91,9 +111,14 @@ final class LiveControlDriver: ControlActionDriver {
     }
     #endif
 
-    init(ddi: DDIProvider = .live, attach: @escaping Attach = LiveControlDriver.attachToRelay) {
+    init(
+        ddi: DDIProvider = .live, busyWait: Duration = .seconds(30), busyRetry: Duration = .seconds(1),
+        attach: @escaping Attach = LiveControlDriver.attachToRelay
+    ) {
         self.ddi = ddi
         self.attach = attach
+        self.busyWait = busyWait
+        self.busyRetry = busyRetry
     }
 
     func bind(channel: TunnelIPC, grantID: UUID, discover: @escaping Discover) {
@@ -147,7 +172,11 @@ final class LiveControlDriver: ControlActionDriver {
         limit: ContinuousClock.Instant,
         ddiPath: String?
     ) async throws -> ControlEngineWireTransport.PrepareResult {
-        if let attachment = await attach(binding.channel, binding.id, limit) {
+        #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+        Self.lastAttachDiag = UnifiedControlTunnel.isEnabled() ? "attach=nil" : "off"
+        #endif
+        let busyLimit = min(limit, .now + busyWait)
+        while let attachment = await attach(binding.channel, binding.id, limit) {
             let wire = attachment.transport
             guard !closed, !Task.isCancelled else {
                 await wire.close()
@@ -167,11 +196,12 @@ final class LiveControlDriver: ControlActionDriver {
                 return attached
             }
             await resetConnection()
+            if Self.isPhoneBusy(attached.detail), .now + busyRetry < busyLimit {
+                try await Task.sleep(for: busyRetry)
+                continue
+            }
             guard attached.allowsDirectFallback else { return attached }
-        } else {
-            #if MOBILE_DESK_LOCAL_TUNNEL_TEST
-            Self.lastAttachDiag = UnifiedControlTunnel.isEnabled() ? "attach=nil" : "off"
-            #endif
+            break
         }
         guard !closed, !Task.isCancelled else {
             return .init(reason: .cancelled, stage: 0, detail: nil)

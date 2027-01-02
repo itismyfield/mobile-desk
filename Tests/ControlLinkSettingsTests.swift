@@ -32,6 +32,14 @@ final class ControlLinkSettingsTests: XCTestCase {
         XCTAssertTrue(vpnLink.waitForExistence(timeout: 5))
         vpnLink.tap()
 
+        let agent = app.descendants(matching: .any)["controlTurnAgent"].firstMatch
+        XCTAssertTrue(agent.waitForExistence(timeout: 5))
+        XCTAssertTrue("\(agent.label) \(agent.value as? String ?? "")".contains("Desk"))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "turn-\(language)"
+        shot.lifetime = .keepAlways
+        add(shot)
+
         let lastEnd = app.descendants(matching: .any)["proxyLastLinkEndValue"].firstMatch
         reveal(lastEnd, in: app)
         XCTAssertTrue(lastEnd.waitForExistence(timeout: 5))

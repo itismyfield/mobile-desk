@@ -218,6 +218,11 @@ enum SharedWidgetLink: Equatable, Sendable {
     }
 }
 
+struct SharedControlAgent: Codable, Sendable, Equatable {
+    let name: String
+    let turn: String
+}
+
 struct SharedWidgetStore: Sendable {
     private static let itemFileName = "item.json"
 
@@ -248,6 +253,7 @@ struct SharedWidgetStore: Sendable {
     }
 
     private var snapshotURL: URL { directory.appendingPathComponent("status.json") }
+    private var controlAgentURL: URL { directory.appendingPathComponent("control-agent") }
     private var queueURL: URL { directory.appendingPathComponent("handoffs", isDirectory: true) }
     private var stagingRootURL: URL { directory.appendingPathComponent("staging", isDirectory: true) }
 
@@ -267,6 +273,19 @@ struct SharedWidgetStore: Sendable {
     func recordNotification(id: String, kind: String, agentID: String, title: String) -> Bool {
         guard let updated = loadSnapshot()?.adding(id: id, kind: kind, agentID: agentID, title: title) else { return false }
         return (try? write(updated, to: snapshotURL)) != nil
+    }
+
+    func saveControlAgent(_ agent: SharedControlAgent?) {
+        guard let agent else {
+            try? FileManager.default.removeItem(at: controlAgentURL)
+            return
+        }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(agent).write(to: controlAgentURL, options: .atomic)
+    }
+
+    func controlAgent() -> SharedControlAgent? {
+        try? JSONDecoder().decode(SharedControlAgent.self, from: Data(contentsOf: controlAgentURL))
     }
 
     func loadSnapshot() -> SharedAgentStatusSnapshot? {

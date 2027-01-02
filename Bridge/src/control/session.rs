@@ -6,7 +6,9 @@ use crate::control::changes::ScreenLog;
 use crate::control::coords::DisplayMetrics;
 use crate::control::device::{INNER_UNAVAILABLE_GUIDANCE, LiveDeviceSession};
 use crate::control::goal::fetch_proxy_activity_tokens;
+use crate::control::turn::{refusal_body, unnamed_claim};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use mobile_desk_control::proxy::TurnClaim;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -57,6 +59,8 @@ pub struct DeviceRequest {
     pub proxy_addr: String,
     pub in_call: bool,
     pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnClaim>,
     pub command: DeviceCommand,
 }
 
@@ -76,6 +80,9 @@ pub trait Device: ControlDriver + Send + 'static {
 }
 
 pub fn failure(err: &BatchError) -> Value {
+    if let BatchError::Refused(refusal) = err {
+        return refusal_body(refusal);
+    }
     let error = err.to_string();
     if error.contains("inner_unavailable") {
         return json!({
@@ -193,7 +200,10 @@ pub async fn run_command<D: Device>(
 
 pub trait DeviceLine: Send + Sync + 'static {
     type Device: Device;
-    fn connect(&self) -> impl Future<Output = Result<Self::Device, BatchError>> + Send;
+    fn connect(
+        &self,
+        claim: &TurnClaim,
+    ) -> impl Future<Output = Result<Self::Device, BatchError>> + Send;
     fn should_let_go(&self, in_call: bool) -> impl Future<Output = bool> + Send;
 }
 
@@ -205,8 +215,8 @@ pub struct ProxyLine {
 impl DeviceLine for ProxyLine {
     type Device = LiveDeviceSession;
 
-    async fn connect(&self) -> Result<LiveDeviceSession, BatchError> {
-        LiveDeviceSession::connect_proxy(&self.addr, &self.token).await
+    async fn connect(&self, claim: &TurnClaim) -> Result<LiveDeviceSession, BatchError> {
+        LiveDeviceSession::connect_proxy(&self.addr, &self.token, claim).await
     }
 
     async fn should_let_go(&self, in_call: bool) -> bool {
@@ -228,9 +238,17 @@ struct Job {
     reply: oneshot::Sender<CommandResult>,
 }
 
+enum Ask {
+    Run(Box<Job>),
+    Release {
+        turn: String,
+        reply: oneshot::Sender<bool>,
+    },
+}
+
 #[derive(Clone)]
 pub struct DeviceHandle {
-    jobs: mpsc::Sender<Job>,
+    jobs: mpsc::Sender<Ask>,
     stop: Arc<watch::Sender<bool>>,
 }
 
@@ -243,7 +261,8 @@ impl DeviceHandle {
             idle_close,
             device: None,
             log: ScreenLog::default(),
-            in_call: false,
+            unnamed: unnamed_claim(false),
+            claim: TurnClaim::default(),
             saved: VecDeque::new(),
         };
         tokio::spawn(keeper.run(queue, stopping));
@@ -264,10 +283,15 @@ impl DeviceHandle {
             on_ready: Box::new(on_ready),
             reply,
         };
-        if self.jobs.send(job).await.is_err() {
+        if self.jobs.send(Ask::Run(Box::new(job))).await.is_err() {
             return Err(stopped());
         }
         result.await.unwrap_or_else(|_| Err(stopped()))
+    }
+
+    pub async fn release(&self, turn: String) -> bool {
+        let (reply, result) = oneshot::channel();
+        self.jobs.send(Ask::Release { turn, reply }).await.is_ok() && result.await.unwrap_or(false)
     }
 
     pub async fn close(&self) {
@@ -281,7 +305,8 @@ struct Keeper<L: DeviceLine> {
     idle_close: Duration,
     device: Option<L::Device>,
     log: ScreenLog,
-    in_call: bool,
+    unnamed: TurnClaim,
+    claim: TurnClaim,
     saved: VecDeque<(String, CommandResult)>,
 }
 
@@ -293,18 +318,28 @@ async fn unused<L: DeviceLine>(line: &L, in_call: bool, idle_close: Duration) {
 }
 
 impl<L: DeviceLine> Keeper<L> {
-    async fn run(mut self, mut queue: mpsc::Receiver<Job>, mut stopping: watch::Receiver<bool>) {
+    async fn run(mut self, mut queue: mpsc::Receiver<Ask>, mut stopping: watch::Receiver<bool>) {
         loop {
-            let job = tokio::select! {
+            let ask = tokio::select! {
                 _ = stopping.changed() => break,
-                job = queue.recv() => job,
-                _ = unused(&self.line, self.in_call, self.idle_close), if self.device.is_some() => {
+                ask = queue.recv() => ask,
+                _ = unused(&self.line, self.claim.call, self.idle_close), if self.device.is_some() => {
                     self.release().await;
                     continue;
                 }
             };
-            let Some(job) = job else { break };
-            self.serve(job, &mut stopping).await;
+            match ask {
+                Some(Ask::Run(job)) => self.serve(*job, &mut stopping).await,
+                Some(Ask::Release { turn, reply }) => {
+                    let last = self.claim.turn == turn;
+                    if last {
+                        self.release().await;
+                        self.claim = TurnClaim::default();
+                    }
+                    let _ = reply.send(last);
+                }
+                None => break,
+            }
             if *stopping.borrow() {
                 break;
             }
@@ -353,7 +388,10 @@ impl<L: DeviceLine> Keeper<L> {
         on_ready: OnReady,
         started: &mut bool,
     ) -> CommandResult {
-        self.in_call = request.in_call;
+        let claim = request.turn.clone().unwrap_or_else(|| TurnClaim {
+            call: request.in_call,
+            ..self.unnamed.clone()
+        });
         let saved = self.saved.iter().find(|(id, _)| *id == request.id);
         let saved = saved.map(|(_, result)| result.clone());
         if let Some(Ok(mut body)) = saved {
@@ -364,7 +402,7 @@ impl<L: DeviceLine> Keeper<L> {
             body["repeated_id"] = json!(true);
             if body["delivery_uncertain"] == json!(true)
                 && body.get("screen").is_none()
-                && let Ok(device) = self.ready().await
+                && let Ok(device) = self.ready(&claim).await
                 && let Ok(screen) = read_settled_screen(device).await
             {
                 let orientation = device.display().current_orientation;
@@ -373,7 +411,7 @@ impl<L: DeviceLine> Keeper<L> {
             return Err(body);
         }
 
-        if let Err(err) = self.ready().await {
+        if let Err(err) = self.ready(&claim).await {
             return Err(failure(&err));
         }
         let Some(device) = self.device.as_mut() else {
@@ -386,7 +424,16 @@ impl<L: DeviceLine> Keeper<L> {
         result
     }
 
-    async fn ready(&mut self) -> Result<&mut L::Device, BatchError> {
+    async fn ready(&mut self, claim: &TurnClaim) -> Result<&mut L::Device, BatchError> {
+        if self.device.is_some() && self.claim.turn != claim.turn {
+            if claim.call {
+                self.release().await;
+            } else {
+                let next = self.line.connect(claim).await?;
+                self.release().await;
+                self.device = Some(next);
+            }
+        }
         let lost = match self.device.as_mut() {
             Some(device) => match timeout(ALIVE_TIMEOUT, device.refresh_display()).await {
                 Ok(alive) => alive.err(),
@@ -406,8 +453,9 @@ impl<L: DeviceLine> Keeper<L> {
             }
         }
         if self.device.is_none() {
-            self.device = Some(self.line.connect().await?);
+            self.device = Some(self.line.connect(claim).await?);
         }
+        self.claim = claim.clone();
         self.device
             .as_mut()
             .ok_or_else(|| BatchError::Driver("device session disconnected".into()))

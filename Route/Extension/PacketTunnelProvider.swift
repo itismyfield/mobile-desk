@@ -32,6 +32,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             session = ReflectionSession()
             loginRequestedAt = nil
             goalPresenter.clear()
+            SharedWidgetStore.live().saveControlAgent(nil)
             return generation
         }
         let initial = NetworkPlan()
@@ -136,7 +137,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             }
             return Self.deliverLocalNotification(request)
         }, goal: { [goalPresenter] event in
-            goalPresenter.apply(event)
+            SharedWidgetStore.live().saveControlAgent(event.agent.isEmpty ? nil : .init(name: event.agent, turn: event.turn))
+            return goalPresenter.apply(event)
         }, file: { file in
             Self.notifyReceived(file)
         })
@@ -218,6 +220,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             bridge?.stop(reason: reason.linkEndDetail)
             bridge = nil
             goalPresenter.clear()
+            SharedWidgetStore.live().saveControlAgent(nil)
             applying = false
             loginRequestedAt = nil
             backend = BackendState(state: "Stopped")
@@ -353,6 +356,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         case .setMacControlPaused(let paused):
             guard bridge?.setMacControlPaused(paused) == true else { return .rejected(.unavailable) }
             return .macControlUpdated
+        case .stopMacControl(let turn):
+            guard let stopped = bridge?.stopMacControl(turn: turn) else { return .rejected(.unavailable) }
+            return .macControlStopped(stopped)
         case .setCallActive(let active):
             guard bridge?.setCallActive(active) == true else { return .rejected(.unavailable) }
             return .callStateUpdated

@@ -94,10 +94,15 @@ final class NotificationMacGoalPresenter: MacGoalPresenting {
             clear()
             return .delivered
         case "set":
-            guard let goal = MacGoalSanitizer.sanitize(event.goal) else {
+            let korean = isKorean()
+            let agent = MacGoalSanitizer.sanitize(event.agent)
+            let withoutTask = agent != nil && event.goal.isEmpty
+            guard let goal = withoutTask
+                ? (korean ? "화면 조작 중" : "Controlling the screen")
+                : MacGoalSanitizer.sanitize(event.goal)
+            else {
                 return .failed("sensitive_goal")
             }
-            let korean = isKorean()
             sink.ensureStopCategory(
                 categoryIdentifier: MacGoalNotification.category,
                 stopActionIdentifier: MacGoalNotification.stopAction,
@@ -106,11 +111,11 @@ final class NotificationMacGoalPresenter: MacGoalPresenting {
             let payload = MacGoalNotificationPayload(
                 identifier: MacGoalNotification.identifier,
                 categoryIdentifier: MacGoalNotification.category,
-                title: korean ? "집 에이전트" : "Mac Agent",
+                title: agent ?? (korean ? "집 에이전트" : "Mac Agent"),
                 body: goal,
                 silent: true,
                 passive: event.isUpdate,
-                userInfo: ["kind": MacGoalNotification.kind]
+                userInfo: ["kind": MacGoalNotification.kind, MacGoalNotification.turn: event.turn]
             )
             return sink.post(payload)
         default:

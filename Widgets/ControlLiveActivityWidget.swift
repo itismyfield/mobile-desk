@@ -15,9 +15,11 @@ struct MobileDeskWidgetBundle: WidgetBundle {
 struct ControlLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ControlActivityAttributes.self) { context in
+            let agent = context.state.source.controlAgent
+            let title = agent?.name ?? context.state.source.displayTitle
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label(context.state.source.displayTitle, systemImage: context.state.source.symbolName)
+                    Label(title, systemImage: context.state.source.symbolName)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
                     Text(context.state.goalText)
@@ -26,13 +28,15 @@ struct ControlLiveActivityWidget: Widget {
                         .accessibilityLabel(context.state.goalText)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                StopControlButton()
+                StopControlButton(turn: context.state.source.stopTarget(turn: agent?.turn))
             }
             .padding()
             .activityBackgroundTint(Color(uiColor: .systemBackground))
             .activitySystemActionForegroundColor(.primary)
         } dynamicIsland: { context in
             let needsAnswer = context.state.urgency == .needsAnswer
+            let agent = context.state.source.controlAgent
+            let title = agent?.name ?? context.state.source.displayTitle
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 8) {
@@ -43,7 +47,7 @@ struct ControlLiveActivityWidget: Widget {
                             Text("callTaskNeedsAnswer")
                                 .foregroundStyle(.orange)
                         } else {
-                            Text(context.state.source.displayTitle)
+                            Text(title)
                         }
                     }
                     .font(.subheadline.weight(.semibold))
@@ -52,7 +56,7 @@ struct ControlLiveActivityWidget: Widget {
                     .frame(minHeight: 44)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    StopControlButton()
+                    StopControlButton(turn: context.state.source.stopTarget(turn: agent?.turn))
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -69,7 +73,7 @@ struct ControlLiveActivityWidget: Widget {
             } compactLeading: {
                 Image(systemName: needsAnswer ? "questionmark.circle.fill" : context.state.source.symbolName)
                     .foregroundStyle(needsAnswer ? .orange : .green)
-                    .accessibilityLabel(needsAnswer ? Text("callTaskNeedsAnswer") : Text(context.state.source.displayTitle))
+                    .accessibilityLabel(needsAnswer ? Text("callTaskNeedsAnswer") : Text(title))
             } compactTrailing: {
                 if needsAnswer {
                     Text("callTaskNeedsAnswer")
@@ -91,15 +95,23 @@ struct ControlLiveActivityWidget: Widget {
             } minimal: {
                 Image(systemName: needsAnswer ? "questionmark.circle.fill" : context.state.source.symbolName)
                     .foregroundStyle(needsAnswer ? .orange : .primary)
-                    .accessibilityLabel(needsAnswer ? Text("callTaskNeedsAnswer") : Text(context.state.source.displayTitle))
+                    .accessibilityLabel(needsAnswer ? Text("callTaskNeedsAnswer") : Text(title))
             }
         }
     }
 }
 
+private extension ControlActivitySource {
+    var controlAgent: SharedControlAgent? {
+        self == .homeAgent ? SharedWidgetStore.live().controlAgent() : nil
+    }
+}
+
 private struct StopControlButton: View {
+    let turn: String?
+
     var body: some View {
-        Button(intent: StopControlLiveActivityIntent()) {
+        Button(intent: StopControlLiveActivityIntent(turn: turn)) {
             Text("goalStop")
                 .font(.subheadline.weight(.semibold))
                 .frame(minWidth: 44, minHeight: 44)

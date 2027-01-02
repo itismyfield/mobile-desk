@@ -253,6 +253,7 @@ extension CallRuntime {
                 await live.close()
                 await connectedTunnel.disarm(grantID: grantID)
                 if prewarmedGrantID == grantID { prewarmedGrantID = nil }
+                if live.isPhoneBusy { throw CellularControlError.inUse }
                 if let problem = ControlImageProblem(detail: live.prepareDetail) {
                     throw problem == .missing ? CellularControlError.imageMissing : .imageMountFailed
                 }
@@ -1105,17 +1106,21 @@ final class ConnectedTunnel: TunnelControlMessenger {
         #endif
     }
 
-    func pauseMacControl() async throws {
+    func stopMacControl(turn: String) async throws {
         if let channel {
-            try await channel.setMacControlPaused(true)
+            try await channel.stopMacControl(turn: turn)
             return
         }
         #if os(iOS) && canImport(NetworkExtension)
         guard let id = TunnelIPC.providerBundleIdentifier(),
               let manager = try await TunnelIPC.existing(providerBundleIdentifier: id),
               manager.connection.status == .connected else { return }
-        try await TunnelIPC(manager: manager, ports: { _ in nil }).setMacControlPaused(true)
+        try await TunnelIPC(manager: manager, ports: { _ in nil }).stopMacControl(turn: turn)
         #endif
+    }
+
+    func controlTurn() async -> ControlTurn? {
+        try? await channel?.proxyStatus().turn
     }
 
     @discardableResult

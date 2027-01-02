@@ -54,6 +54,7 @@ impl Resident {
             proxy_addr: ADDR.into(),
             in_call,
             goal: None,
+            turn: None,
             command: DeviceCommand::Batch {
                 spec: input.into_spec(),
                 full: false,

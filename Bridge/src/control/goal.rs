@@ -419,20 +419,20 @@ pub fn validate_goal(raw: &str, typed_texts: &[&str]) -> Result<String, GoalErro
     Ok(bounded)
 }
 
-pub async fn send_proxy_goal(
+pub(crate) async fn proxy_request(
     proxy_addr: &str,
     token: &str,
-    payload: &ProxyGoalPayload,
-) -> Result<ProxyGoalResponse, GoalError> {
-    if proxy_addr.bytes().any(|b| b.is_ascii_control()) {
-        return Err(GoalError::InvalidAddress(
-            "address must not contain control characters".to_owned(),
-        ));
-    }
+    target: &str,
+    body: Option<&[u8]>,
+    ended_hash: &str,
+) -> Result<(u16, String), GoalError> {
     let trimmed = proxy_addr.trim();
-    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_whitespace()) {
+    if trimmed.is_empty()
+        || proxy_addr.bytes().any(|b| b.is_ascii_control())
+        || trimmed.bytes().any(|b| b.is_ascii_whitespace())
+    {
         return Err(GoalError::InvalidAddress(
-            "address must not be empty or contain whitespace".to_owned(),
+            "address must not be empty or contain whitespace or control characters".to_owned(),
         ));
     }
     if token.is_empty()
@@ -443,25 +443,26 @@ pub async fn send_proxy_goal(
             "token must be non-empty single-line ASCII".to_owned(),
         ));
     }
-    let body_bytes = serde_json::to_vec(payload)
-        .map_err(|e| GoalError::Protocol(format!("failed serializing goal payload: {e}")))?;
-    if body_bytes.len() > MAX_GOAL_BODY_BYTES {
-        return Err(GoalError::Protocol("goal payload too large".to_owned()));
-    }
-
     let mut stream = tokio::time::timeout(GOAL_IO_TIMEOUT, TcpStream::connect(trimmed))
         .await
         .map_err(|_| GoalError::Transport("connection timed out".to_owned()))?
         .map_err(|e| GoalError::Transport(e.to_string()))?;
 
+    let content = body.map_or_else(String::new, |body| {
+        format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        )
+    });
+    let ended = if ended_hash.is_empty() {
+        String::new()
+    } else {
+        format!("X-Ended-Activity: {ended_hash}\r\n")
+    };
     let head = format!(
-        "POST /proxy/goal HTTP/1.1\r\nHost: {trimmed}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body_bytes.len()
+        "{target} HTTP/1.1\r\nHost: {trimmed}\r\nAuthorization: Bearer {token}\r\n{content}{ended}Connection: close\r\n\r\n"
     );
-    let mut wire = Vec::with_capacity(head.len() + body_bytes.len());
-    wire.extend_from_slice(head.as_bytes());
-    wire.extend_from_slice(&body_bytes);
-
+    let wire = [head.as_bytes(), body.unwrap_or_default()].concat();
     tokio::time::timeout(GOAL_IO_TIMEOUT, stream.write_all(&wire))
         .await
         .map_err(|_| GoalError::Transport("write timed out".to_owned()))?
@@ -475,36 +476,52 @@ pub async fn send_proxy_goal(
         .map_err(|e| GoalError::Transport(e.to_string()))?;
     if raw.len() > MAX_GOAL_RESPONSE_BYTES {
         return Err(GoalError::Protocol(
-            "goal response exceeded size limit".to_owned(),
+            "response exceeded size limit".to_owned(),
         ));
     }
-    parse_goal_http_response(&raw)
+    parse_http_response(&raw)
 }
 
-fn parse_goal_http_response(raw: &[u8]) -> Result<ProxyGoalResponse, GoalError> {
+fn parse_http_response(raw: &[u8]) -> Result<(u16, String), GoalError> {
     if raw.is_empty() {
         return Err(GoalError::Transport("proxy closed connection".to_owned()));
     }
     let text = std::str::from_utf8(raw)
-        .map_err(|_| GoalError::Protocol("non-UTF-8 goal response".to_owned()))?;
+        .map_err(|_| GoalError::Protocol("non-UTF-8 response".to_owned()))?;
     let (head, body) = text
         .split_once("\r\n\r\n")
         .or_else(|| text.split_once("\n\n"))
         .ok_or_else(|| GoalError::Protocol("malformed HTTP response".to_owned()))?;
-    let status_line = head
+    let status = head
         .lines()
         .next()
-        .ok_or_else(|| GoalError::Protocol("missing HTTP status line".to_owned()))?;
-    let status_code: u16 = status_line
-        .split_whitespace()
-        .nth(1)
+        .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
         .ok_or_else(|| GoalError::Protocol("invalid HTTP status code".to_owned()))?;
-    let trimmed_body = body.trim();
-    match status_code {
+    match status {
         401 => Err(GoalError::Unauthorized),
         403 => Err(GoalError::PeerNotAllowed),
-        200 | 400 | 409 | 500 | 503 => serde_json::from_str::<ProxyGoalResponse>(trimmed_body)
+        _ => Ok((status, body.trim().to_owned())),
+    }
+}
+
+pub async fn send_proxy_goal(
+    proxy_addr: &str,
+    token: &str,
+    payload: &ProxyGoalPayload,
+) -> Result<ProxyGoalResponse, GoalError> {
+    let body = serde_json::to_vec(payload)
+        .map_err(|e| GoalError::Protocol(format!("failed serializing goal payload: {e}")))?;
+    if body.len() > MAX_GOAL_BODY_BYTES {
+        return Err(GoalError::Protocol("goal payload too large".to_owned()));
+    }
+    let response = proxy_request(proxy_addr, token, "POST /proxy/goal", Some(&body), "").await?;
+    parse_goal_response(response)
+}
+
+fn parse_goal_response((status, body): (u16, String)) -> Result<ProxyGoalResponse, GoalError> {
+    match status {
+        200 | 400 | 409 | 500 | 503 => serde_json::from_str::<ProxyGoalResponse>(&body)
             .map_err(|e| GoalError::Protocol(format!("invalid goal JSON: {e}"))),
         other => Err(GoalError::Protocol(format!(
             "unexpected HTTP status {other}"
@@ -591,87 +608,14 @@ pub struct ProxyHealthResponse {
     pub link_ends: Vec<ProxyLinkEndRecord>,
 }
 
-async fn fetch_proxy_get(
-    proxy_addr: &str,
-    token: &str,
-    path: &str,
-    extra_headers: &str,
-) -> Result<(u16, String), GoalError> {
-    let trimmed = proxy_addr.trim();
-    if trimmed.is_empty()
-        || trimmed
-            .bytes()
-            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-    {
-        return Err(GoalError::InvalidAddress(
-            "invalid proxy address".to_owned(),
-        ));
-    }
-    if token.is_empty()
-        || token.len() > 1024
-        || token.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
-    {
-        return Err(GoalError::InvalidToken(
-            "token must be non-empty single-line ASCII".to_owned(),
-        ));
-    }
-    let mut stream = tokio::time::timeout(GOAL_IO_TIMEOUT, TcpStream::connect(trimmed))
-        .await
-        .map_err(|_| GoalError::Transport("connection timed out".to_owned()))?
-        .map_err(|e| GoalError::Transport(e.to_string()))?;
-    let wire = format!(
-        "GET {path} HTTP/1.1\r\nHost: {trimmed}\r\nAuthorization: Bearer {token}\r\n{extra_headers}Connection: close\r\n\r\n"
-    );
-    tokio::time::timeout(GOAL_IO_TIMEOUT, stream.write_all(wire.as_bytes()))
-        .await
-        .map_err(|_| GoalError::Transport("write timed out".to_owned()))?
-        .map_err(|e| GoalError::Transport(e.to_string()))?;
-    let mut raw = Vec::new();
-    let mut limited = stream.take((MAX_GOAL_RESPONSE_BYTES + 1) as u64);
-    tokio::time::timeout(GOAL_IO_TIMEOUT, limited.read_to_end(&mut raw))
-        .await
-        .map_err(|_| GoalError::Transport("read timed out".to_owned()))?
-        .map_err(|e| GoalError::Transport(e.to_string()))?;
-    if raw.len() > MAX_GOAL_RESPONSE_BYTES {
-        return Err(GoalError::Protocol(
-            "proxy response exceeded size limit".to_owned(),
-        ));
-    }
-    if raw.is_empty() {
-        return Err(GoalError::Transport("proxy closed connection".to_owned()));
-    }
-    let text = std::str::from_utf8(&raw)
-        .map_err(|_| GoalError::Protocol("non-UTF-8 proxy response".to_owned()))?;
-    let (head, body) = text
-        .split_once("\r\n\r\n")
-        .or_else(|| text.split_once("\n\n"))
-        .ok_or_else(|| GoalError::Protocol("malformed HTTP response".to_owned()))?;
-    let status_code: u16 = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|c| c.parse::<u16>().ok())
-        .ok_or_else(|| GoalError::Protocol("invalid HTTP status code".to_owned()))?;
-    match status_code {
-        401 => Err(GoalError::Unauthorized),
-        403 => Err(GoalError::PeerNotAllowed),
-        code => Ok((code, body.trim().to_owned())),
-    }
-}
-
 pub(crate) async fn fetch_proxy_activity_tokens(
     proxy_addr: &str,
     token: &str,
     ended_hash: &str,
 ) -> Result<ProxyActivityTokensResponse, GoalError> {
-    let extra_headers = if ended_hash.is_empty() {
-        String::new()
-    } else {
-        format!("X-Ended-Activity: {ended_hash}\r\n")
-    };
-    let (status_code, body) =
-        fetch_proxy_get(proxy_addr, token, "/proxy/activity-tokens", &extra_headers).await?;
-    match status_code {
+    let target = "GET /proxy/activity-tokens";
+    let (status, body) = proxy_request(proxy_addr, token, target, None, ended_hash).await?;
+    match status {
         200 | 409 => serde_json::from_str::<ProxyActivityTokensResponse>(&body)
             .map_err(|e| GoalError::Protocol(format!("invalid activity tokens JSON: {e}"))),
         other => Err(GoalError::Protocol(format!(
@@ -684,7 +628,8 @@ pub async fn fetch_proxy_health(
     proxy_addr: &str,
     token: &str,
 ) -> Result<ProxyHealthResponse, GoalError> {
-    let (status_code, body) = fetch_proxy_get(proxy_addr, token, "/proxy/health", "").await?;
+    let (status_code, body) =
+        proxy_request(proxy_addr, token, "GET /proxy/health", None, "").await?;
     match status_code {
         200 => serde_json::from_str::<ProxyHealthResponse>(&body)
             .map_err(|e| GoalError::Protocol(format!("invalid health JSON: {e}"))),

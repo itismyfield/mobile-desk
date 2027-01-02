@@ -15,6 +15,10 @@ enum ControlLiveActivityCheck {
             checks += 1
         }
 
+        try check(ControlActivitySource.voiceCall.stopTarget(turn: nil) == "", "stop a call")
+        try check(ControlActivitySource.homeAgent.stopTarget(turn: nil) == "unnamed", "unnamed activity")
+        try check(ControlActivitySource.homeAgent.stopTarget(turn: "") == "unnamed", "unnamed notification")
+        try check(ControlActivitySource.homeAgent.stopTarget(turn: "a1") == "a1", "stop only the displayed turn")
         try check(ControlActivitySource.voiceCall.displayTitle == "Mobile Desk", "voiceCall title")
         try check(ControlActivitySource.homeAgent.displayTitle == "집 에이전트", "homeAgent title")
         try check(ControlActivitySource.voiceCall.symbolName == "hand.tap.fill", "voiceCall icon")
@@ -107,6 +111,16 @@ enum ControlLiveActivityCheck {
         for _ in 0..<50 where tokens.count < 3 { await Task.yield() }
         try check(tokens.map(\.activityID) == ["first", "", "second"], "only the matching goal ends")
         try check(tokens.map(\.activityPushToken) == ["old", "", "new"], "a late token cannot restore an ended goal")
+
+        let handoff = ActivityPushTokenObserver(environment: "sandbox", bundleID: "test")
+        try check(handoff.observeGoal(id: "a", token: "one") == nil, "the first goal replaces nothing")
+        try check(handoff.observeGoal(id: "a", token: "rotated") == nil, "a token change keeps the goal")
+        let first = handoff.observeGoal(id: "b", token: "two")
+        let second = handoff.observeGoal(id: "c", token: "three")
+        try check(first == "a" && second == "b", "each handoff ends only its predecessor")
+        handoff.endGoal(id: "a")
+        handoff.updateToken("late", for: "b")
+        try check(handoff.observeGoal(id: "d", token: "four") == "c", "late events leave the newest goal alone")
 
         var delivered = [ControlLiveActivitySnapshot]()
         var firstGate: CheckedContinuation<Void, Never>?

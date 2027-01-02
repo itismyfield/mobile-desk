@@ -33,6 +33,7 @@ void RouteEngineLinkChange(void);
 void RouteEngineStop(char *);
 int RouteEngineConfigureProxy(uint8_t *, int, uint16_t *, int, RouteEngineMemoryCB);
 int RouteEngineSetMacControlPaused(int);
+int RouteEngineStopMacControl(char *);
 int RouteEngineBackendState(uint8_t **, int *);
 int RouteEngineAuthorizeMacPeer(char *, int64_t *);
 int RouteEngineRevokeMacPeer(char *);

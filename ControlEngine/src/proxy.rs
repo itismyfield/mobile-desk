@@ -1,5 +1,5 @@
 use crate::{Secret, Status, device::tunnel_parameters_valid};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fmt, io,
@@ -51,15 +51,56 @@ impl ProxyTunnelInfo {
     }
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnClaim {
+    pub turn: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub task: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub call: bool,
+}
+
+impl fmt::Debug for TurnClaim {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TurnClaim(redacted)")
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnHolder {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub task: String,
+    #[serde(default)]
+    pub since: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub call: bool,
+}
+
+impl fmt::Debug for TurnHolder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TurnHolder(redacted)")
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Refusal {
+    pub error: String,
+    pub owner: Option<String>,
+    pub holder: Option<TurnHolder>,
+    #[serde(default)]
+    pub ahead: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttachError {
     Token,
     Transport(io::ErrorKind),
     Header,
-    Rejected {
-        error: String,
-        owner: Option<String>,
-    },
+    Rejected(Box<Refusal>),
 }
 
 impl From<io::Error> for AttachError {
@@ -74,8 +115,8 @@ impl AttachError {
             Self::Token => Status::Invalid,
             Self::Transport(_) => Status::Transport,
             Self::Header => Status::Protocol,
-            Self::Rejected { error, .. } if error == "busy" => Status::Blocked,
-            Self::Rejected { .. } => Status::Transport,
+            Self::Rejected(refusal) if refusal.error == "busy" => Status::Blocked,
+            Self::Rejected(_) => Status::Transport,
         }
     }
 
@@ -84,13 +125,15 @@ impl AttachError {
             Self::Token => "attach_token".into(),
             Self::Transport(_) => "attach_transport".into(),
             Self::Header => "attach_header".into(),
-            Self::Rejected { error, owner } => {
-                let code = match error.as_str() {
+            Self::Rejected(refusal) => {
+                let code = match refusal.error.as_str() {
                     "busy" | "unauthorized" | "inner_unavailable" | "control_paused"
-                    | "peer_not_allowed" | "bad_request" | "unknown_op" => error.as_str(),
+                    | "turn_stopped" | "peer_not_allowed" | "bad_request" | "unknown_op" => {
+                        refusal.error.as_str()
+                    }
                     _ => "rejected",
                 };
-                match owner.as_deref() {
+                match refusal.owner.as_deref() {
                     Some("app") => format!("attach_{code}:app"),
                     Some("mac") => format!("attach_{code}:mac"),
                     _ => format!("attach_{code}"),
@@ -103,16 +146,21 @@ impl AttachError {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Reply {
-    Rejected {
-        error: String,
-        owner: Option<String>,
-    },
+    Rejected(Box<Refusal>),
     Attached(ProxyTunnelInfo),
+}
+
+#[derive(Serialize)]
+struct AttachRequest<'a> {
+    op: &'static str,
+    token: &'a str,
+    #[serde(flatten)]
+    claim: Option<&'a TurnClaim>,
 }
 
 fn parse_reply(line: &[u8]) -> Result<ProxyTunnelInfo, AttachError> {
     match serde_json::from_slice(line).map_err(|_| AttachError::Header)? {
-        Reply::Rejected { error, owner } => Err(AttachError::Rejected { error, owner }),
+        Reply::Rejected(refusal) => Err(AttachError::Rejected(refusal)),
         Reply::Attached(info)
             if tunnel_parameters_valid(
                 info.client_address,
@@ -130,14 +178,14 @@ fn parse_reply(line: &[u8]) -> Result<ProxyTunnelInfo, AttachError> {
 pub async fn attach_proxy_stream<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     token: &str,
+    claim: Option<&TurnClaim>,
 ) -> Result<(ProxyTunnelInfo, ProxyPacketStream<BufReader<S>>), AttachError> {
     if token.is_empty() || token.chars().any(char::is_control) {
         return Err(AttachError::Token);
     }
-    let mut request = Secret::new(
-        serde_json::to_vec(&serde_json::json!({"op": "attach", "token": token}))
-            .map_err(|_| AttachError::Token)?,
-    );
+    let op = "attach";
+    let request = AttachRequest { op, token, claim };
+    let mut request = Secret::new(serde_json::to_vec(&request).map_err(|_| AttachError::Token)?);
     request.push(b'\n');
     let mut stream = BufReader::new(stream);
     stream.write_all(&request).await?;

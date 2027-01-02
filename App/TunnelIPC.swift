@@ -447,6 +447,34 @@ final class TunnelIPC: TunnelControlMessenger {
         }
     }
 
+    func stopMacControl(
+        turn: String,
+        homeAgentIDs: @MainActor () -> Set<String> = TunnelIPC.homeAgentIDs,
+        dismiss: @MainActor (Set<String>) async -> Void = TunnelIPC.dismissHomeAgents
+    ) async throws {
+        let displayed = turn.isEmpty ? [] : homeAgentIDs()
+        guard case .macControlStopped(let stopped) = try await send(.stopMacControl(turn: turn)) else {
+            throw ControlRouteError.tunnelUnavailable
+        }
+        if stopped && !displayed.isEmpty {
+            await dismiss(displayed)
+        }
+    }
+
+    private static func homeAgentIDs() -> Set<String> {
+        #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
+        ControlLiveActivityManager.homeAgentIDs
+        #else
+        []
+        #endif
+    }
+
+    private static func dismissHomeAgents(_ ids: Set<String>) async {
+        #if os(iOS) && canImport(ActivityKit) && canImport(AppIntents)
+        await ControlLiveActivityManager.endHomeAgentImmediate { ids.contains($0) }
+        #endif
+    }
+
     func setCallActive(_ active: Bool) async throws {
         guard case .callStateUpdated = try await send(.setCallActive(active)) else {
             throw ControlRouteError.tunnelUnavailable
@@ -459,12 +487,12 @@ final class TunnelIPC: TunnelControlMessenger {
         }
     }
 
-    static func pauseMacControlIfConnected() async {
+    static func stopMacControlIfConnected(turn: String) async {
         #if os(iOS) && canImport(NetworkExtension)
         guard let id = providerBundleIdentifier(),
               let manager = try? await existing(providerBundleIdentifier: id),
               manager.connection.status == .connected else { return }
-        try? await TunnelIPC(manager: manager, ports: { _ in nil }).setMacControlPaused(true)
+        try? await TunnelIPC(manager: manager, ports: { _ in nil }).stopMacControl(turn: turn)
         #endif
     }
 

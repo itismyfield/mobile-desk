@@ -5,7 +5,7 @@ use idevice::{
     IdeviceError,
     xpc::{Dictionary, XPCMessage, XPCObject},
 };
-use mobile_desk_control::{Secret, ddi::DdiError};
+use mobile_desk_control::{Secret, ddi::DdiError, proxy::Refusal};
 use serde_json::json;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -333,9 +333,12 @@ async fn a_mounted_image_is_left_alone() {
 
 #[test]
 fn proxy_failures_keep_their_messages_and_retries() {
-    let rejected = |error: &str| AttachError::Rejected {
-        error: error.into(),
-        owner: Some("app".into()),
+    let rejected = |error: &str| {
+        AttachError::Rejected(Box::new(Refusal {
+            error: error.into(),
+            owner: Some("app".into()),
+            ..Refusal::default()
+        }))
     };
     for (err, message, retried) in [
         (AttachError::Token, "invalid proxy token", false),

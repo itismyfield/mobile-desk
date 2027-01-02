@@ -52,7 +52,9 @@ To do this without the Mac, keep the image on your own HTTPS server and enter it
 
 If your Mac stops controlling the device without clearing the goal, the goal stays for about 10 minutes and then disappears. During that time your Mac does not connect to the device to check it. If iOS never shows a goal, your Mac stops checking after 3 minutes. If iOS shows it more than 2 minutes late, the app removes it.
 
-Tapping Stop ends control at once. On a locked device, iOS asks you to unlock first. Goal text passes through Apple's servers, so a goal that seems to contain a password, code or token is not shown, but control continues.
+**Taking turns:** When several agents want the device, they take turns. Settings > Mobile Desk VPN shows who is in control and for what. Calls go first.
+
+Tapping Stop ends the turn of the agent in control at once, and that agent cannot continue the same task. Other agents can still take their turns. To keep all of them out, turn on **Block All Agents** in Settings > Mobile Desk VPN. On a locked device, iOS asks you to unlock first. Goal text passes through Apple's servers, so a goal that seems to contain a password, code or token is not shown, but control continues.
 
 **Off, unfinished or untested:**
 
@@ -172,7 +174,9 @@ Mac 없이 하려면 이미지를 본인의 HTTPS 서버에 두고 앱의 **설�
 
 Mac이 목표를 지우지 않고 조작을 멈추면 목표는 약 10분 동안 남아 있다가 사라집니다. 그동안 Mac은 목표를 확인하려고 기기에 연결하지 않습니다. iOS가 목표를 띄우지 않으면 Mac은 3분 뒤 확인을 멈춥니다. 2분 넘게 늦게 뜬 목표는 앱이 지웁니다.
 
-`멈추기`를 누르면 조작이 바로 멈춥니다. 잠긴 기기에서는 iOS가 먼저 잠금을 풀라고 합니다. 목표 글은 Apple 서버를 거치므로 비밀번호, 인증 번호, 토큰이 든 것으로 보이면 표시하지 않습니다. 그래도 조작은 계속됩니다.
+**차례로 쓰기:** 여러 에이전트가 기기를 쓰려고 하면 차례대로 조작합니다. 누가 무엇에 쓰는지는 설정 > Mobile Desk VPN에서 볼 수 있습니다. 통화가 먼저입니다.
+
+`멈추기`를 누르면 지금 조작하는 에이전트의 차례가 바로 끝나고, 그 에이전트는 같은 작업을 이어 할 수 없습니다. 다른 에이전트는 차례가 오면 조작할 수 있습니다. 모두 막으려면 설정 > Mobile Desk VPN에서 `모든 에이전트 막기`를 켜세요. 잠긴 기기에서는 iOS가 먼저 잠금을 풀라고 합니다. 목표 글은 Apple 서버를 거치므로 비밀번호, 인증 번호, 토큰이 든 것으로 보이면 표시하지 않습니다. 그래도 조작은 계속됩니다.
 
 **꺼져 있거나, 완성되지 않았거나, 시험하지 않은 기능:**
 

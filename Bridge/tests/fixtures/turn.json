@@ -1,0 +1,11 @@
+{
+  "attach": {"op": "attach", "token": "session", "turn": "turn-1", "agent": "desk", "task": "Check the weather"},
+  "attach_in_call": {"op": "attach", "token": "session", "turn": "turn-1", "agent": "desk", "task": "Check the weather", "call": true},
+  "take": {"op": "take", "turn": "turn-1", "agent": "desk", "task": "Check the weather"},
+  "take_other": {"op": "take", "turn": "turn-2", "agent": "mail", "task": "Read the inbox"},
+  "release": {"op": "release", "turn": "turn-1"},
+  "taken": {"ok": true, "turn": {"agent": "desk", "task": "Check the weather", "since": 1700000000}},
+  "busy": {"ok": false, "error": "busy", "owner": "mac", "holder": {"agent": "desk", "task": "Check the weather", "since": 1700000000}, "ahead": 1},
+  "released": {"ok": true, "released": true},
+  "stopped": {"ok": false, "error": "turn_stopped"}
+}

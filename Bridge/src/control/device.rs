@@ -24,7 +24,7 @@ use idevice::{
 };
 use mobile_desk_control::ddi::{AppleTss, ImageSource, LiveDdiBackend, TssTransport, ensure_image};
 use mobile_desk_control::input::{HID_READY_WAIT, Point, launch_url_allowed};
-use mobile_desk_control::proxy::{AttachError, attach_proxy_stream};
+use mobile_desk_control::proxy::{AttachError, TurnClaim, attach_proxy_stream};
 use mobile_desk_control::screen_text::{self, Screen};
 use mobile_desk_control::{Cancel, Deadline, Status};
 use plist::Value;
@@ -66,14 +66,19 @@ type Wire = Box<dyn ReadWrite>;
 
 fn attach_failed(err: AttachError) -> BatchError {
     BatchError::Driver(match err {
+        AttachError::Rejected(refusal)
+            if refusal.holder.is_some() || refusal.error == "turn_stopped" =>
+        {
+            return BatchError::Refused(refusal);
+        }
         AttachError::Token => "invalid proxy token".into(),
         AttachError::Header => "invalid proxy header".into(),
         AttachError::Transport(io::ErrorKind::UnexpectedEof) => "proxy closed before header".into(),
         AttachError::Transport(kind) => format!("proxy attach failed: {kind}"),
-        AttachError::Rejected { error, .. } if error == "inner_unavailable" => {
+        AttachError::Rejected(refusal) if refusal.error == "inner_unavailable" => {
             INNER_UNAVAILABLE_GUIDANCE.into()
         }
-        AttachError::Rejected { error, .. } => format!("proxy error: {error}"),
+        AttachError::Rejected(refusal) => format!("proxy error: {}", refusal.error),
     })
 }
 
@@ -284,8 +289,14 @@ struct ActiveKeyboard {
 
 #[derive(Clone)]
 enum ReconnectTarget {
-    Usbmuxd { udid: String },
-    Proxy { addr: String, token: String },
+    Usbmuxd {
+        udid: String,
+    },
+    Proxy {
+        addr: String,
+        token: String,
+        claim: TurnClaim,
+    },
 }
 
 struct SessionTransport {
@@ -445,7 +456,11 @@ impl LiveDeviceSession {
         }
     }
 
-    async fn connect_proxy_once(addr: &str, token: &str) -> Result<Self, BatchError> {
+    async fn connect_proxy_once(
+        addr: &str,
+        token: &str,
+        claim: &TurnClaim,
+    ) -> Result<Self, BatchError> {
         if addr.trim().is_empty() {
             return Err(BatchError::Driver("proxy address required".into()));
         }
@@ -454,33 +469,44 @@ impl LiveDeviceSession {
             .map_err(|_| BatchError::Driver("proxy TCP connect timed out".into()))?
             .map_err(|err| BatchError::Driver(format!("proxy TCP connect failed: {err}")))?;
         let _ = stream.set_nodelay(true);
-        let mut session = Self::connect_proxy_stream(stream, token).await?;
+        let mut session = Self::connect_proxy_stream(stream, token, Some(claim)).await?;
         session.reconnect_target = Some(ReconnectTarget::Proxy {
             addr: addr.to_owned(),
             token: token.to_owned(),
+            claim: claim.clone(),
         });
         Ok(session)
     }
 
-    pub async fn connect_proxy(addr: &str, token: &str) -> Result<Self, BatchError> {
-        match Self::connect_proxy_once(addr, token).await {
+    pub async fn connect_proxy(
+        addr: &str,
+        token: &str,
+        claim: &TurnClaim,
+    ) -> Result<Self, BatchError> {
+        match Self::connect_proxy_once(addr, token, claim).await {
             Ok(session) => Ok(session),
             Err(err) if is_retriable_presend_error(&err) => {
-                Self::connect_proxy_once(addr, token).await
+                Self::connect_proxy_once(addr, token, claim).await
             }
             Err(err) => Err(err),
         }
     }
 
-    pub async fn connect_proxy_stream<S>(stream: S, token: &str) -> Result<Self, BatchError>
+    pub async fn connect_proxy_stream<S>(
+        stream: S,
+        token: &str,
+        claim: Option<&TurnClaim>,
+    ) -> Result<Self, BatchError>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + Sync + fmt::Debug + 'static,
     {
-        let (info, packet_stream) =
-            timeout(PROXY_ATTACH_TIMEOUT, attach_proxy_stream(stream, token))
-                .await
-                .map_err(|_| BatchError::Driver("proxy attach handshake timed out".into()))?
-                .map_err(attach_failed)?;
+        let (info, packet_stream) = timeout(
+            PROXY_ATTACH_TIMEOUT,
+            attach_proxy_stream(stream, token, claim),
+        )
+        .await
+        .map_err(|_| BatchError::Driver("proxy attach handshake timed out".into()))?
+        .map_err(attach_failed)?;
         let mut tcp = Adapter::new(
             Box::new(packet_stream),
             info.client_address.into(),
@@ -507,8 +533,8 @@ impl LiveDeviceSession {
         self.app_service = None;
         self.transport = None;
         let fresh = match target {
-            ReconnectTarget::Proxy { addr, token } => {
-                Self::connect_proxy_once(&addr, &token).await?
+            ReconnectTarget::Proxy { addr, token, claim } => {
+                Self::connect_proxy_once(&addr, &token, &claim).await?
             }
             ReconnectTarget::Usbmuxd { udid } => Self::connect_usbmuxd_once(&udid).await?,
         };

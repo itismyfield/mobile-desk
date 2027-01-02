@@ -1504,7 +1504,7 @@ async fn connect_proxy_retries_once_on_presend_transport_eof_and_stops_on_nonret
         }
     });
 
-    let err = LiveDeviceSession::connect_proxy(&addr.to_string(), "tok")
+    let err = LiveDeviceSession::connect_proxy(&addr.to_string(), "tok", &Default::default())
         .await
         .err()
         .expect("second connection returns inner_unavailable");
@@ -1526,7 +1526,7 @@ async fn connect_proxy_retries_once_on_presend_transport_eof_and_stops_on_nonret
         }
     });
 
-    let err2 = LiveDeviceSession::connect_proxy(&addr2.to_string(), "tok")
+    let err2 = LiveDeviceSession::connect_proxy(&addr2.to_string(), "tok", &Default::default())
         .await
         .err()
         .expect("two consecutive EOFs should fail after single retry");

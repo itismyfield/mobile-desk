@@ -920,16 +920,16 @@ final class QuestionNotifications: NSObject, UNUserNotificationCenterDelegate {
         let decision = ProxyNotificationRequest(decision: response.notification.request.content)
         let agentID = (userInfo["agent_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let channelID = (userInfo["channel_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let turn = ControlActivitySource.homeAgent.stopTarget(turn: userInfo[MacGoalNotification.turn] as? String)
         let completion = NotificationCompletion(completionHandler)
         Task { @MainActor in
             if let decision, action != UNNotificationDefaultActionIdentifier {
                 _ = await self.shortcuts?.respond(toAction: action, on: decision)
             } else if categoryID == MacGoalNotification.category && action == MacGoalNotification.stopAction {
-                self.removeMacGoal()
                 if let runtime = self.runtime {
-                    await runtime.stopControlAndPauseMac()
+                    await runtime.stopControlAndMac(turn: turn)
                 } else {
-                    await TunnelIPC.pauseMacControlIfConnected()
+                    await TunnelIPC.stopMacControlIfConnected(turn: turn)
                 }
             } else if categoryID == CallNotificationAction.messageCategory {
                 if action == CallNotificationAction.reply {

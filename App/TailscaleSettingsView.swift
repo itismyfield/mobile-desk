@@ -28,6 +28,7 @@ struct TailscaleSettingsView: View {
     #endif
     @State private var proxyNotice: String?
     @State private var proxyError: String?
+    @State private var controlError: String?
     @State private var pendingTogglePeerIP: String?
     @State private var respondingBridgeIPs: Set<String> = []
     @State private var probingBridgePeers = false
@@ -69,6 +70,9 @@ struct TailscaleSettingsView: View {
 
     var body: some View {
         List {
+            if isConnected, let proxyStatus {
+                controlSection(proxyStatus)
+            }
             Section(t("Connection", "연결 상태")) {
                 LabeledContent(t("VPN Status", "VPN 상태"), value: vpnStatusLabel)
                 LabeledContent(t("Tailscale State", "Tailscale 상태"), value: tailscaleStateLabel)
@@ -189,22 +193,6 @@ struct TailscaleSettingsView: View {
                     .accessibilityIdentifier("proxyAirplaneModeHint")
                 }
 
-                if isConnected && proxyStatus?.controlPaused == true {
-                    Button(t("Resume control from authorized Macs", "허용한 Mac에서 기기 조작 재개")) {
-                        Task {
-                            busy = true
-                            defer { busy = false }
-                            proxyError = nil
-                            do {
-                                proxyStatus = try await TunnelProxyProvisioner.resumeMacControl()
-                            } catch {
-                                proxyError = t("Couldn’t resume Mac control.", "Mac 조작을 재개하지 못했습니다.")
-                            }
-                            AppHaptics.shared.finished(proxyError == nil)
-                        }
-                    }
-                    .disabled(busy)
-                }
                 if isConnected && isEnrolled && proxyStatus?.innerConnected != true {
                     Button {
                         Task {
@@ -327,6 +315,10 @@ struct TailscaleSettingsView: View {
             await refresh()
             #endif
         }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            await followProxyStatus()
+        }
         .onDisappear {
             isShown = false
             cancelTailscaleWatch()
@@ -338,6 +330,105 @@ struct TailscaleSettingsView: View {
                 Task { await refresh() }
             }
         }
+    }
+
+    private func controlSection(_ proxy: TunnelProxyStatus) -> some View {
+        Section {
+            if let turn = proxy.turn {
+                LabeledContent(
+                    t("In Use By", "조작 중"),
+                    value: !turn.agent.isEmpty ? turn.agent
+                        : turn.call ? t("Call", "통화") : t("Unnamed program", "이름 없는 프로그램")
+                )
+                .accessibilityIdentifier("controlTurnAgent")
+                if !turn.task.isEmpty {
+                    LabeledContent(t("Task", "할 일"), value: turn.task)
+                        .accessibilityIdentifier("controlTurnTask")
+                }
+                if let startedAt = turn.startedAt {
+                    LabeledContent(t("Started", "시작")) {
+                        Text(startedAt, format: .dateTime.hour().minute())
+                    }
+                    .accessibilityIdentifier("controlTurnStarted")
+                }
+                if proxy.waiting > 0 {
+                    LabeledContent(t("Waiting", "차례 대기")) {
+                        Text(verbatim: t("\(proxy.waiting)", "\(proxy.waiting)개")).monospacedDigit()
+                    }
+                    .accessibilityIdentifier("controlTurnWaiting")
+                }
+                if !turn.agent.isEmpty {
+                    Button(role: .destructive) {
+                        Task {
+                            await updateControl(failure: t(
+                                "Couldn’t stop this agent. Try again.",
+                                "이 에이전트를 멈추지 못했습니다. 다시 누르세요."
+                            )) { try await $0.stopMacControl(turn: turn.key) }
+                        }
+                    } label: {
+                        actionLabel(t("Stop This Agent", "이 에이전트 멈추기"), systemImage: "stop.fill", destructive: true, disabled: busy)
+                    }
+                    .disabled(busy)
+                    .accessibilityIdentifier("controlTurnStopButton")
+                }
+            } else {
+                Text(t("No agent is controlling this device.", "지금 이 기기를 조작하는 에이전트가 없습니다."))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("controlTurnEmpty")
+            }
+            Toggle(t("Block All Agents", "모든 에이전트 막기"), isOn: Binding(
+                get: { proxy.controlPaused },
+                set: { paused in
+                    Task {
+                        await updateControl(failure: t(
+                            "Couldn’t change this setting. Try again.",
+                            "설정을 바꾸지 못했습니다. 다시 누르세요."
+                        )) { try await $0.setMacControlPaused(paused) }
+                    }
+                }
+            ))
+            .disabled(busy)
+            .accessibilityIdentifier("controlPausedToggle")
+            if let controlError {
+                Text(controlError)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier("controlErrorMessage")
+            }
+        } header: {
+            Text(t("Agent Control", "에이전트 조작"))
+        } footer: {
+            Text(t(
+                "Agents on your Macs take turns. Block All Agents stays on after the VPN or this device restarts. It doesn’t block control you ask for during a call.",
+                "Mac의 에이전트들이 차례로 이 기기를 조작합니다. ‘모든 에이전트 막기’는 VPN이나 기기를 다시 켜도 유지되고, 통화에서 시킨 조작은 막지 않습니다."
+            ))
+        }
+    }
+
+    private func updateControl(
+        failure: String, _ update: @MainActor (TunnelIPC) async throws -> Void
+    ) async {
+        busy = true
+        defer { busy = false }
+        controlError = nil
+        do {
+            proxyStatus = try await TunnelProxyProvisioner.updateMacControl(update)
+        } catch {
+            controlError = failure
+        }
+        AppHaptics.shared.finished(controlError == nil)
+    }
+
+    private func followProxyStatus() async {
+        #if canImport(NetworkExtension)
+        while (try? await Task.sleep(for: .seconds(2))) != nil {
+            guard !busy, isConnected, let manager,
+                  let latest = try? await TunnelIPC(manager: manager, ports: { _ in nil }).proxyStatus(),
+                  !busy, !Task.isCancelled, latest != proxyStatus else { continue }
+            proxyStatus = latest
+        }
+        #endif
     }
 
     private var taildropSection: some View {
@@ -827,6 +918,9 @@ struct TailscaleSettingsView: View {
     private func refresh() async {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-vpn-link-demo") {
+            #if canImport(NetworkExtension)
+            vpnStatus = .connected
+            #endif
             isEnrolled = true
             let nowEpoch = Int64(Date().timeIntervalSince1970)
             proxyStatus = TunnelProxyStatus(
@@ -838,6 +932,8 @@ struct TailscaleSettingsView: View {
                 listenPort: 49202,
                 footprint: 12_500_000,
                 peakFootprint: 15_000_000,
+                turn: ControlTurn(agent: "Desk", task: "Calendar", since: nowEpoch - 120, key: "demo"),
+                waiting: 2,
                 linkEnds: [
                     TunnelLinkEndRecord(
                         reason: "vpn_stopped",

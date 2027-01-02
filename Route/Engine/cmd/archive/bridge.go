@@ -282,7 +282,25 @@ func RouteEngineSetMacControlPaused(paused C.int) C.int {
 	if n == nil || n.relay == nil {
 		return 1
 	}
-	n.relay.SetControlPaused(paused != 0)
+	if n.relay.SetControlPaused(paused != 0) != nil {
+		return 2
+	}
+	return 0
+}
+
+//export RouteEngineStopMacControl
+func RouteEngineStopMacControl(turn *C.char) C.int {
+	n := live.Load()
+	if n == nil || n.relay == nil || turn == nil {
+		return 1
+	}
+	stopped, err := n.relay.StopControl(C.GoString(turn))
+	if err != nil {
+		return 2
+	}
+	if !stopped {
+		return 3
+	}
 	return 0
 }
 

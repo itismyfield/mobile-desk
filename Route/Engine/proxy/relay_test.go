@@ -1996,11 +1996,16 @@ func newOwnershipRelay(t *testing.T) (*Relay, *mockRemotePairingDevice, *atomic.
 
 func startAttach(t *testing.T, handle func(net.Conn), ip, token string) (net.Conn, *bufio.Reader, string) {
 	t.Helper()
+	return sendAttach(t, handle, ip, fmt.Sprintf("{\"op\":\"attach\",\"token\":\"%s\"}", token))
+}
+
+func sendAttach(t *testing.T, handle func(net.Conn), ip, request string) (net.Conn, *bufio.Reader, string) {
+	t.Helper()
 	client, server := net.Pipe()
 	t.Cleanup(func() { _ = client.Close() })
 	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
 	go handle(&spoofedAddrConn{Conn: server, remote: &net.TCPAddr{IP: net.ParseIP(ip), Port: 50001}})
-	if _, err := fmt.Fprintf(client, "{\"op\":\"attach\",\"token\":\"%s\"}\n", token); err != nil {
+	if _, err := fmt.Fprintln(client, request); err != nil {
 		t.Fatal(err)
 	}
 	br := bufio.NewReader(client)

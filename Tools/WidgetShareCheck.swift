@@ -21,6 +21,11 @@ enum WidgetShareCheck {
         let store = SharedWidgetStore(directory: root, isShared: true)
 
         try check(store.loadSnapshot() == nil, "missing snapshot is empty")
+        try check(store.controlAgent() == nil, "no agent is using the phone")
+        store.saveControlAgent(.init(name: "비서", turn: "a1"))
+        try check(store.controlAgent() == .init(name: "비서", turn: "a1"), "agent using the phone")
+        store.saveControlAgent(nil)
+        try check(store.controlAgent() == nil, "agent name is removed")
         try check(store.pendingHandoffs().isEmpty, "missing queue is empty")
 
         let updatedAt = Date(timeIntervalSince1970: 1_798_706_681)

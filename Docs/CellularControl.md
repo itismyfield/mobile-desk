@@ -41,6 +41,25 @@ control-ctl --proxy-addr "$PROXY_ADDR" --goal-sock "$GOAL_SOCK" batch '[{"op":"h
 - Mobile Desk VPN이 꺼져 있거나 앱이 예전 버전이면 어느 기기인지 알 수 없다. 이때 연결된 기기가 둘 이상이면 `call_device_unknown`으로 거절한다.
 - 연결된 기기가 하나면 브리지에 설정한 대상을 그대로 쓴다. 설정한 대상이 다른 기기의 Tailscale 주소일 때만 통화를 건 기기로 바꾼다.
 
+## 여러 에이전트가 차례로 쓰기
+
+에이전트는 이름과 할 일을 밝히고 폰을 얻은 뒤, 끝나면 놓는다. 번호는 작업마다 새로 만들어 그 작업의 모든 명령에 같은 값을 쓴다.
+
+```sh
+export CONTROL_CTL_TURN="$(uuidgen)" CONTROL_CTL_AGENT="비서" CONTROL_CTL_TASK="내일 날씨 확인"
+control-ctl --proxy-addr "$PROXY_ADDR" turn take --wait 120
+control-ctl --proxy-addr "$PROXY_ADDR" batch '[{"op":"home"}]'
+control-ctl --proxy-addr "$PROXY_ADDR" turn release
+```
+
+- 다른 에이전트가 쓰고 있으면 누가, 무엇에, 언제부터 쓰는지와 앞에서 기다리는 수를 알려 준다. `--wait`을 주면 그 시간만큼 차례를 기다린다. 쓰고 있는 에이전트를 끊는 방법은 없다.
+- 지금 누가 쓰는지만 보려면 `turn status`를 쓴다.
+- 명령이 2분 동안 없으면 차례가 비워진다. 에이전트가 놓지 않고 사라져도 다음 에이전트가 쓸 수 있다.
+- 폰에서 멈추면 그 번호로는 더 조작할 수 없고 `turn_stopped`를 받는다. 다시 쓰려면 새 번호로 얻는다.
+- 통화가 폰을 쓰기 시작하면 통화가 먼저다. 통화가 끝나면 쓰던 차례로 돌아온다.
+- 이름과 번호 없이 보낸 명령은 그 명령 하나가 한 차례다.
+- `control-ctl`과 앱을 함께 업데이트한다. 둘 중 하나가 이전 버전이면 차례를 나누지 못한다.
+
 ## 화면 읽기와 글자 넣기
 
 `control-ctl`은 조작에 쓰는 연결로 Apple의 원격 손쉬운 사용 서비스를 열어 화면의 글자, 값, 위치를 읽는다. 따로 설정할 외부 명령은 없다.

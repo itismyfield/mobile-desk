@@ -216,6 +216,34 @@ struct TunnelProxyConfiguration: Codable, Sendable, Equatable, CustomStringConve
     var description: String { "TunnelProxyConfiguration(redacted)" }
 }
 
+struct ControlTurn: Codable, Sendable, Equatable, CustomStringConvertible {
+    let agent: String
+    let task: String
+    let since: Int64
+    let call: Bool
+    let key: String
+
+    var startedAt: Date? { since > 0 ? Date(timeIntervalSince1970: TimeInterval(since)) : nil }
+    var description: String { "ControlTurn(redacted)" }
+
+    init(agent: String = "", task: String = "", since: Int64 = 0, call: Bool = false, key: String = "") {
+        self.agent = agent
+        self.task = task
+        self.since = since
+        self.call = call
+        self.key = key
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        agent = try container.decodeIfPresent(String.self, forKey: .agent) ?? ""
+        task = try container.decodeIfPresent(String.self, forKey: .task) ?? ""
+        since = try container.decodeIfPresent(Int64.self, forKey: .since) ?? 0
+        call = try container.decodeIfPresent(Bool.self, forKey: .call) ?? false
+        key = try container.decodeIfPresent(String.self, forKey: .key) ?? ""
+    }
+}
+
 struct TunnelLinkEndRecord: Codable, Sendable, Equatable {
     let reason: String
     let detail: String?
@@ -373,6 +401,8 @@ struct TunnelProxyStatus: Codable, Sendable, Equatable {
     let peakFootprint: UInt64
     let authorizedMacIPs: [String]
     let pendingClaimIPs: [String: Int64]
+    let turn: ControlTurn?
+    let waiting: Int
     let linkEnds: [TunnelLinkEndRecord]
 
     init(
@@ -389,6 +419,8 @@ struct TunnelProxyStatus: Codable, Sendable, Equatable {
         peakFootprint: UInt64,
         authorizedMacIPs: [String] = [],
         pendingClaimIPs: [String: Int64] = [:],
+        turn: ControlTurn? = nil,
+        waiting: Int = 0,
         linkEnds: [TunnelLinkEndRecord] = []
     ) {
         self.innerConnected = innerConnected
@@ -404,6 +436,8 @@ struct TunnelProxyStatus: Codable, Sendable, Equatable {
         self.peakFootprint = peakFootprint
         self.authorizedMacIPs = authorizedMacIPs
         self.pendingClaimIPs = pendingClaimIPs
+        self.turn = turn
+        self.waiting = waiting
         self.linkEnds = linkEnds
     }
 
@@ -421,6 +455,8 @@ struct TunnelProxyStatus: Codable, Sendable, Equatable {
         case peakFootprint = "peak_footprint"
         case authorizedMacIPs = "authorized_mac_ips"
         case pendingClaimIPs = "pending_claim_ips"
+        case turn
+        case waiting
         case linkEnds = "link_ends"
     }
 
@@ -443,6 +479,8 @@ struct TunnelProxyStatus: Codable, Sendable, Equatable {
         peakFootprint = try container.decode(UInt64.self, forKey: .peakFootprint)
         authorizedMacIPs = try container.decodeIfPresent([String].self, forKey: .authorizedMacIPs) ?? []
         pendingClaimIPs = try container.decodeIfPresent([String: Int64].self, forKey: .pendingClaimIPs) ?? [:]
+        turn = try container.decodeIfPresent(ControlTurn.self, forKey: .turn)
+        waiting = try container.decodeIfPresent(Int.self, forKey: .waiting) ?? 0
         linkEnds = try container.decodeIfPresent([TunnelLinkEndRecord].self, forKey: .linkEnds) ?? []
     }
 }
@@ -520,20 +558,29 @@ enum MacGoalNotification {
     static let category = "mobileDesk.macGoal"
     static let stopAction = "stop_control"
     static let kind = "mac_goal"
+    static let turn = "turn"
 }
 
-struct ProxyGoalEvent: Codable, Equatable, Sendable {
+struct ProxyGoalEvent: Codable, Equatable, Sendable, CustomStringConvertible {
     let action: String
     let goal: String
     let isUpdate: Bool
+    let agent: String
+    let turn: String
+
+    var description: String { "ProxyGoalEvent(redacted)" }
 
     enum CodingKeys: String, CodingKey {
         case action
         case goal
         case isUpdate = "is_update"
+        case agent
+        case turn
     }
 
-    init(action: String, goal: String = "", isUpdate: Bool = false) {
+    init(action: String, goal: String = "", isUpdate: Bool = false, agent: String = "", turn: String = "") {
+        self.agent = agent
+        self.turn = turn
         self.action = action
         self.goal = goal
         self.isUpdate = isUpdate
@@ -544,6 +591,8 @@ struct ProxyGoalEvent: Codable, Equatable, Sendable {
         action = try container.decode(String.self, forKey: .action)
         goal = try container.decodeIfPresent(String.self, forKey: .goal) ?? ""
         isUpdate = try container.decodeIfPresent(Bool.self, forKey: .isUpdate) ?? false
+        agent = try container.decodeIfPresent(String.self, forKey: .agent) ?? ""
+        turn = try container.decodeIfPresent(String.self, forKey: .turn) ?? ""
     }
 }
 
@@ -584,6 +633,7 @@ enum TunnelCommand: Codable, Sendable, Equatable {
     case loginURL
     case logout
     case setMacControlPaused(Bool)
+    case stopMacControl(turn: String)
     case setCallActive(Bool)
     case setActivityPushTokens(ActivityPushTokens)
     case capabilities
@@ -713,6 +763,7 @@ enum TunnelReply: Codable, Sendable, Equatable {
     case loginURL(URL?)
     case loggedOut(serverConfirmed: Bool)
     case macControlUpdated
+    case macControlStopped(Bool)
     case callStateUpdated
     case activityPushTokensUpdated
     case rejected(TunnelRejection)
