@@ -352,8 +352,16 @@ func TestCallMarkCountsOnlyDuringACall(t *testing.T) {
 	if _, _, line := mail.attach(); !strings.Contains(line, `"server_rsd_port"`) {
 		t.Fatalf("expected the agent of the call to attach, got %q", line)
 	}
-	if tokens := fetchActivityTokens(relay, mail.ip, mail.token); strings.Contains(tokens, `"error"`) {
-		t.Fatalf("a call must keep its connection while control is paused: %s", tokens)
+	start, previous, current := strings.Repeat("ab", 32), strings.Repeat("cd", 32), strings.Repeat("ef", 32)
+	ended := "X-Ended-Activity: " + activityHash(previous)
+	for _, token := range []string{previous, current} {
+		if err := relay.SetActivityPushTokens(ActivityPushTokens{PushToStartToken: start, ActivityToken: token}); err != nil {
+			t.Fatal(err)
+		}
+		tokens := fetchActivityTokens(relay, mail.ip, mail.token, ended)
+		if !strings.Contains(tokens, start) || strings.Contains(tokens, previous) || strings.Contains(tokens, current) != (token == current) {
+			t.Fatal("ending an earlier activity must keep the call and its newer activity while control is paused")
+		}
 	}
 	if _, err := relay.StopControl(""); err != nil {
 		t.Fatal(err)

@@ -161,7 +161,7 @@ async fn ask(
 ) -> Result<TurnReply, TurnError> {
     let broken = |e: serde_json::Error| GoalError::Protocol(format!("invalid turn JSON: {e}"));
     let body = serde_json::to_vec(&TurnRequest { op, claim }).map_err(broken)?;
-    let (status, reply) = proxy_request(addr, token, "POST /proxy/turn", Some(&body)).await?;
+    let (status, reply) = proxy_request(addr, token, "POST /proxy/turn", Some(&body), "").await?;
     match status {
         200 => Ok(serde_json::from_str(&reply).map_err(broken)?),
         400 | 409 => Err(TurnError::Refused(
@@ -218,7 +218,7 @@ pub async fn turn_status(addr: &str, token: &str) -> Result<Value, TurnError> {
         #[serde(default)]
         waiting: u32,
     }
-    let (status, reply) = proxy_request(addr, token, "GET /proxy/health", None).await?;
+    let (status, reply) = proxy_request(addr, token, "GET /proxy/health", None, "").await?;
     if status != 200 {
         return Err(GoalError::Protocol(format!("unexpected HTTP status {status}")).into());
     }

@@ -91,6 +91,37 @@ enum ControlLiveActivityCheck {
         try check(!isLate(1_000, seen: "new", at: 1_200), "goal seen in time stays after the app restarts")
         try check(!isLate(nil, at: 1_200), "goal without a deadline stays")
 
+        var tokens = [ActivityPushTokenSnapshot]()
+        var unblock: CheckedContinuation<Void, Never>?
+        let observer = ActivityPushTokenObserver(environment: "sandbox", bundleID: "test") { snapshot in
+            if snapshot.activityID == "first" {
+                await withCheckedContinuation { unblock = $0 }
+            }
+            tokens.append(snapshot)
+        }
+        observer.observeGoal(id: "first", token: "old")
+        for _ in 0..<20 where unblock == nil { await Task.yield() }
+        try check(unblock != nil, "first token is in flight")
+        observer.endGoal(id: "first")
+        observer.updateToken("late", for: "first")
+        observer.observeGoal(id: "second", token: "new")
+        observer.endGoal(id: "first")
+        observer.updateToken("late", for: "first")
+        unblock?.resume()
+        for _ in 0..<50 where tokens.count < 3 { await Task.yield() }
+        try check(tokens.map(\.activityID) == ["first", "", "second"], "only the matching goal ends")
+        try check(tokens.map(\.activityPushToken) == ["old", "", "new"], "a late token cannot restore an ended goal")
+
+        let handoff = ActivityPushTokenObserver(environment: "sandbox", bundleID: "test")
+        try check(handoff.observeGoal(id: "a", token: "one") == nil, "the first goal replaces nothing")
+        try check(handoff.observeGoal(id: "a", token: "rotated") == nil, "a token change keeps the goal")
+        let first = handoff.observeGoal(id: "b", token: "two")
+        let second = handoff.observeGoal(id: "c", token: "three")
+        try check(first == "a" && second == "b", "each handoff ends only its predecessor")
+        handoff.endGoal(id: "a")
+        handoff.updateToken("late", for: "b")
+        try check(handoff.observeGoal(id: "d", token: "four") == "c", "late events leave the newest goal alone")
+
         var delivered = [ControlLiveActivitySnapshot]()
         var firstGate: CheckedContinuation<Void, Never>?
         var gateArmed = false

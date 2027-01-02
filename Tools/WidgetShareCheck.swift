@@ -553,8 +553,16 @@ enum WidgetShareCheck {
                 .appendingPathComponent("Widgets/AgentStatusWidget.swift"),
             encoding: .utf8
         )
+        try check(source.contains("showsTopItem: renderingMode != .vibrant"),
+                  "the small widget on the iPad Lock Screen must hide agent names")
+        guard let first = source.range(of: "private var circular: some View"),
+              let last = source.range(of: "private struct StatusSummaryColumn") else {
+            throw Failure(description: "missing accessory views")
+        }
+        try check(!source[first.upperBound..<last.lowerBound].contains("topItems"),
+                  "Lock Screen accessories must not render agent names or message titles")
         let rows = source.components(separatedBy: "item.stateText").dropFirst()
-        try check(rows.count == 3, "every agent row is covered")
+        try check(rows.count == 2, "both Home Screen agent rows are covered")
         for row in rows {
             let lines = row.components(separatedBy: "} else {")[0].components(separatedBy: ".accessibilityElement")[0]
             try check(lines.contains(".privacySensitive()"), "agent row is privacy sensitive")

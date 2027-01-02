@@ -220,7 +220,7 @@ impl DeviceLine for ProxyLine {
     }
 
     async fn should_let_go(&self, in_call: bool) -> bool {
-        match fetch_proxy_activity_tokens(&self.addr, &self.token).await {
+        match fetch_proxy_activity_tokens(&self.addr, &self.token, "").await {
             Ok(reply) => match reply.error.as_deref() {
                 Some(error) => matches!(error, "not_owner" | "busy" | "control_paused"),
                 None => reply.call_active && !in_call,

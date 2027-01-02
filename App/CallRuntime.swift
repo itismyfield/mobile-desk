@@ -176,7 +176,6 @@ final class CallRuntime: SkydiveCommandHost {
     private(set) var macControlStopFailed = false
     private(set) var callAISelection: CallAISelection
     private(set) var pcBridgeStatus: CallPCBridgeStatus
-    private(set) var openCallAISelectorNonce = 0
     private(set) var activeAudioMode: CallAudioRouteMode?
     private(set) var stopping = false
     private(set) var endedForInactivity = false
@@ -582,16 +581,6 @@ final class CallRuntime: SkydiveCommandHost {
         ControlActivityStopBus.shared.register { [weak self] turn in
             await self?.stopControlAndMac(turn: turn)
         }
-        let tokenTunnel = connectedTunnel
-        pushTokenObserver.start { snapshot in
-            await tokenTunnel.setActivityPushTokens(ActivityPushTokens(
-                environment: snapshot.environment,
-                bundleID: snapshot.bundleID,
-                pushToStartToken: snapshot.pushToStartToken,
-                activityPushToken: snapshot.activityPushToken,
-                activityID: snapshot.activityID
-            ))
-        }
         #endif
         let machine = CellularControlStartMachine(
             openControlLink: { [weak self] in
@@ -609,10 +598,6 @@ final class CallRuntime: SkydiveCommandHost {
         if registerIntents {
             registerIntentHandlers()
         }
-    }
-
-    func incrementCallAISelectorNonce() {
-        openCallAISelectorNonce += 1
     }
 
     func setCallAISelection(_ next: CallAISelection) {

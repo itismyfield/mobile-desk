@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -292,13 +293,50 @@ func TestGoalClearedOnRevokeAndActivityPushTokensEndpoint(t *testing.T) {
 	}
 }
 
-func fetchActivityTokens(relay *Relay, ip, tok string) string {
+func fetchActivityTokens(relay *Relay, ip, tok string, headers ...string) string {
 	s, c := net.Pipe()
 	go relay.handleConn(&spoofedAddrConn{Conn: s, remote: &net.TCPAddr{IP: net.ParseIP(ip), Port: 54322}})
-	_, _ = io.WriteString(c, "GET /proxy/activity-tokens HTTP/1.1\r\nHost: 100.64.0.1:49202\r\nAuthorization: Bearer "+tok+"\r\n\r\n")
+	_, _ = io.WriteString(c, "GET /proxy/activity-tokens HTTP/1.1\r\nHost: 100.64.0.1:49202\r\nAuthorization: Bearer "+strings.Join(append([]string{tok}, headers...), "\r\n")+"\r\n\r\n")
 	out, _ := io.ReadAll(c)
 	_ = c.Close()
 	return string(out)
+}
+
+func TestEndedActivityTokenIsRetiredEvenWhileTheAppIsAsleep(t *testing.T) {
+	relay, _, cleanup := newAttachTestRelay(t)
+	defer cleanup()
+	mac := "100.64.0.10"
+	auth := authorizeAndClaim(t, relay, mac)
+	start, old, next := strings.Repeat("ab", 32), strings.Repeat("cd", 32), strings.Repeat("ef", 32)
+	publish := func(token, id string) {
+		t.Helper()
+		if err := relay.SetActivityPushTokens(ActivityPushTokens{PushToStartToken: start, ActivityToken: token, ActivityID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish(old, "first")
+	ended := fmt.Sprintf("X-Ended-Activity: %x", sha256.Sum256([]byte(old)))
+	fetchActivityTokens(relay, mac, "wrong", ended)
+	if !strings.Contains(fetchActivityTokens(relay, mac, auth), old) {
+		t.Fatal("an unauthenticated request retired the activity")
+	}
+	raw := fetchActivityTokens(relay, mac, auth, ended)
+	if !strings.Contains(raw, "not_owner") || strings.Contains(raw, old) || strings.Contains(raw, "first") {
+		t.Fatal("the disconnected owner still received the ended activity")
+	}
+	conn, _, _ := startAttach(t, relay.handleConn, mac, auth)
+	defer conn.Close()
+	publish(old, "first")
+	raw = fetchActivityTokens(relay, mac, auth)
+	if !strings.Contains(raw, start) || strings.Contains(raw, old) || strings.Contains(raw, "first") {
+		t.Fatal("a delayed snapshot restored the ended activity or lost the start token")
+	}
+	publish(next, "second")
+	publish(old, "first")
+	raw = fetchActivityTokens(relay, mac, auth, ended)
+	if !strings.Contains(raw, next) || !strings.Contains(raw, "second") {
+		t.Fatal("a late acknowledgement retired the next activity")
+	}
 }
 
 func TestActivityTokenToEndAGoalOutlivesTheControlConnection(t *testing.T) {

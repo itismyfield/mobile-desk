@@ -34,7 +34,7 @@ Every build needs iOS 27 or iPadOS 27 or later.
 
 **Sharing:** Send text, links, photos or files to an agent from another app. When your Mac is reachable and Keychain Sharing is configured, the share sheet sends right away; otherwise it queues delivery for the next time you open Mobile Desk. There is no limit on the number or size of files you attach. Update the app and the bridge on your Mac together.
 
-**Widgets:** Home Screen and Lock Screen widgets show the last status the app saved, not live data. The app updates it when you open it and in the background, at most about every 30 minutes, when iOS allows and your Mac is reachable. Background updates stop if you turn off Background App Refresh or swipe the app away in the app switcher. If your Mac is unreachable, the last status and its time stay. A notification that arrives through Mobile Desk VPN also updates the widget without opening the app. Decision titles can appear on the Lock Screen.
+**Widgets:** Home Screen and Lock Screen widgets show the last status the app saved, not live data. The app updates it when you open it and in the background, at most about every 30 minutes, when iOS allows and your Mac is reachable. Background updates stop if you turn off Background App Refresh or swipe the app away in the app switcher. If your Mac is unreachable, the last status and its time stay. When a notification arrives through Mobile Desk VPN, the widget requests an update without opening the app. iOS may delay the display. Lock Screen widgets show counts without agent names or message titles.
 
 **Decisions in notifications:** A notification about a decision lists its options. Touch and hold it to answer without opening the app. If a decision has more than four options, allows several answers or was sent only by direct message, tap the notification to open its card. If your answer does not go through, a new notification says why and you can answer again. Option names can appear on the Lock Screen. Update the app and the bridge on your Mac together.
 
@@ -62,7 +62,7 @@ Tapping Stop ends the turn of the agent in control at once, and that agent canno
 - Screen control is a ChatGPT mode that looks at screenshots and controls the device one step at a time. You can choose it instead of the default, Skydive, when you pick the AI for calls. It uses your ChatGPT plan, so you allow that once when you sign in. If the same action would run a third time on an unchanged screen, it stops and asks you what to do. We tested it on an iPad with a real ChatGPT account by having it finish a multiplication in Calculator. We have not tested other apps yet.
 - Connecting a device directly to an AgentDesk server, and answering agent cards from the app, is off by default. The server side is still in development. When you turn it on with `--device-status-base-url`, a call ends if the bridge cannot check for revoked devices for 10 minutes.
 
-**Device verification:** Automated checks use synthetic data and do not prove behavior on physical hardware. We have used live ChatGPT calls, enrollment, screen sharing and control on our own iPads, including one over cellular. On an iPad, we also received a 300 MB Taildrop file and a notification while the app was closed, and saw goals appear, change and disappear on the Lock Screen. On an iPhone over cellular, a Mac read the screen and opened apps, a repeated notification appeared only once, a goal appeared expanded in the Dynamic Island and on the Lock Screen, and Stop on the Lock Screen paused control. Treat these as **unverified on device**: every other feature on iPhone, Korean text entry in other apps, sharing, widgets, the call Live Activity on a locked device, Bluetooth audio, and the battery and memory use of agent icons.
+**Device verification:** Automated checks use synthetic data and do not prove behavior on physical hardware. We have used live ChatGPT calls, enrollment, screen sharing and control on our own iPads, including one over cellular. On an iPad, we also received a 300 MB Taildrop file and a notification while the app was closed, and saw goals appear, change and disappear on the Lock Screen. On an iPhone over cellular, a Mac read the screen and opened apps, a repeated notification appeared only once, a goal appeared expanded in the Dynamic Island and on the Lock Screen, and Stop on the Lock Screen paused control. On a test iPad with a simulated bridge, we checked Home Screen widget updates and the Lock Screen preview. We haven’t verified the scheduled wake time or the widget on a locked device. Treat these as **unverified on device**: every other feature on iPhone, Korean text entry in other apps, sharing, the call Live Activity on a locked device, Bluetooth audio, and the battery and memory use of agent icons.
 
 ### Build for the simulator
 
@@ -89,7 +89,7 @@ mobile-call-bridge --adk-config "${ADK_CONFIG:?}" --adk-url http://127.0.0.1:879
   --public-origin "https://${BRIDGE_HOST:?}:8446"
 ```
 
-Keep the server running. In a second terminal at the repository root, use a TLS front end such as Tailscale Serve for the device listener only. Keep port 18447 on loopback. If the upstream requires a token, supply it to the server through `MOBILE_CALL_BRIDGE_ADK_TOKEN`. For owner actions, complete the AgentDesk approval prompted by login. Until you log in, or after the login expires, Catch-Up hides decisions that AgentDesk sent you only by direct message and says so. Notifications, widgets and the Lock Screen show only the title of these decisions.
+Keep the server running. In a second terminal at the repository root, use a TLS front end such as Tailscale Serve for the device listener only. Keep port 18447 on loopback. If the upstream requires a token, supply it to the server through `MOBILE_CALL_BRIDGE_ADK_TOKEN`. For owner actions, complete the AgentDesk approval prompted by login. Until you log in, or after the login expires, Catch-Up hides decisions that AgentDesk sent you only by direct message and says so. Notifications and Home Screen widgets can show the title of these decisions.
 
 ```sh
 tailscale serve --bg --https=8446 http://127.0.0.1:8447
@@ -156,7 +156,7 @@ Mobile Desk는 **App Store 배포용이 아닙니다**. 소스를 받아 직접 
 
 **공유하기:** 다른 앱에서 글, 링크, 사진, 파일을 에이전트에게 보낼 수 있습니다. Mac에 연결돼 있고 키체인 공유가 설정돼 있으면 공유 창에서 바로 보내고, 연결되지 않으면 다음에 Mobile Desk를 열 때 전송합니다. 파일 개수와 크기에는 제한이 없습니다. 앱과 Mac의 브리지는 함께 업데이트하세요.
 
-**위젯:** 홈 화면과 잠금 화면 위젯은 앱이 마지막으로 저장한 상태를 보여 줍니다. 실시간 정보가 아닙니다. 앱을 열 때 새로 고치고, 앱을 열지 않아도 Mac에 닿고 iOS가 허용하면 백그라운드에서 빨라야 30분 간격으로 새로 고칩니다. 백그라운드 앱 새로 고침을 끄거나 앱 전환기에서 앱을 밀어 끄면 멈춥니다. Mac에 닿지 않으면 마지막 상태와 그 시각을 그대로 보여 줍니다. 새 알림이 왔다고 위젯이 바로 바뀌지는 않습니다. 잠금 화면에 결정할 일의 제목이 보일 수 있습니다.
+**위젯:** 홈 화면과 잠금 화면 위젯은 앱이 마지막으로 저장한 상태를 보여 줍니다. 실시간 정보가 아닙니다. 앱을 열 때 새로 고치고, 앱을 열지 않아도 Mac에 닿고 iOS가 허용하면 백그라운드에서 빨라야 30분 간격으로 새로 고칩니다. 백그라운드 앱 새로 고침을 끄거나 앱 전환기에서 앱을 밀어 끄면 멈춥니다. Mac에 닿지 않으면 마지막 상태와 그 시각을 그대로 보여 줍니다. Mobile Desk VPN으로 알림이 오면 앱을 열지 않아도 위젯 갱신을 요청합니다. iOS가 화면에 반영하기까지 시간이 걸릴 수 있습니다. 잠금 화면 위젯에는 개수만 표시하고 에이전트 이름과 메시지 제목은 숨깁니다.
 
 **알림에서 결정에 답하기:** 결정 알림에 선택지 이름이 나옵니다. 알림을 길게 누르면 앱을 열지 않고 답할 수 있습니다. 선택지가 네 개보다 많거나, 여러 개를 고를 수 있거나, DM으로만 온 결정은 알림을 누르면 그 카드가 열립니다. 답이 가지 않으면 이유를 적은 알림이 다시 뜨고, 거기서 다시 답할 수 있습니다. 잠금 화면에 선택지 이름이 보일 수 있습니다. 앱과 Mac의 브리지는 함께 업데이트하세요.
 
@@ -184,7 +184,7 @@ Mac이 목표를 지우지 않고 조작을 멈추면 목표는 약 10분 동안
 - 화면 보고 조작은 ChatGPT가 화면 사진을 보고 한 단계씩 조작하는 방식입니다. 통화할 AI를 고를 때 기본값인 Skydive 대신 선택할 수 있습니다. ChatGPT 구독 사용량을 쓰므로 로그인할 때 한 번 허용해야 합니다. 화면이 그대로인데 같은 조작을 세 번째 하려고 하면 멈추고 어떻게 할지 묻습니다. iPad에서 실제 ChatGPT 계정으로 계산기 곱셈을 끝까지 시켜 확인했습니다. 다른 앱은 아직 시험하지 않았습니다.
 - 기기를 AgentDesk 서버에 직접 연결하는 기능과 앱에서 카드에 답하는 기능은 기본으로 꺼져 있습니다. 서버 쪽은 아직 만들고 있습니다. `--device-status-base-url`로 켜면, 브리지가 연결이 끊긴 기기 목록을 10분 동안 확인하지 못할 때 통화를 끝냅니다.
 
-**실제 기기 확인 상태:** 자동 시험은 가상 데이터로 실행하므로 실제 기기에서 잘 된다는 뜻은 아닙니다. ChatGPT 실시간 통화, 기기 등록, 화면 공유와 조작은 저희 iPad에서 써 봤고, 한 대에서는 셀룰러로도 확인했습니다. iPad에서 Taildrop으로 300MB 파일을 받는 것과 앱이 꺼져 있을 때 알림이 오는 것, 잠금 화면에서 목표가 뜨고 바뀌고 사라지는 것도 확인했습니다. iPhone에서는 셀룰러로 Mac이 화면을 읽고 앱을 여는 것, 같은 알림이 한 번만 뜨는 것, 다이내믹 아일랜드의 펼친 모습과 잠금 화면에 목표가 뜨는 것, 잠금 화면의 `멈추기`로 조작이 멈추는 것을 확인했습니다. 다음은 **실제 기기에서 확인하기 전**입니다. 그 밖에 iPhone에서의 모든 기능, 다른 앱에 한글 입력, 공유하기, 위젯, 잠긴 기기에서 통화의 실시간 현황, 블루투스 오디오, 에이전트 아이콘의 배터리와 메모리 사용량.
+**실제 기기 확인 상태:** 자동 시험은 가상 데이터로 실행하므로 실제 기기에서 잘 된다는 뜻은 아닙니다. ChatGPT 실시간 통화, 기기 등록, 화면 공유와 조작은 저희 iPad에서 써 봤고, 한 대에서는 셀룰러로도 확인했습니다. iPad에서 Taildrop으로 300MB 파일을 받는 것과 앱이 꺼져 있을 때 알림이 오는 것, 잠금 화면에서 목표가 뜨고 바뀌고 사라지는 것도 확인했습니다. iPhone에서는 셀룰러로 Mac이 화면을 읽고 앱을 여는 것, 같은 알림이 한 번만 뜨는 것, 다이내믹 아일랜드의 펼친 모습과 잠금 화면에 목표가 뜨는 것, 잠금 화면의 `멈추기`로 조작이 멈추는 것을 확인했습니다. 시험용 iPad에서는 가상 브리지로 홈 화면 위젯 갱신과 잠금 화면 미리보기를 확인했습니다. iOS가 예약된 작업을 실행하는 시점과 실제로 잠긴 상태에서의 위젯 표시는 확인하지 못했습니다. 다음은 **실제 기기에서 확인하기 전**입니다. 그 밖에 iPhone에서의 모든 기능, 다른 앱에 한글 입력, 공유하기, 잠긴 기기에서 통화의 실시간 현황, 블루투스 오디오, 에이전트 아이콘의 배터리와 메모리 사용량.
 
 ### 시뮬레이터에서 실행하기
 
@@ -211,7 +211,7 @@ mobile-call-bridge --adk-config "${ADK_CONFIG:?}" --adk-url http://127.0.0.1:879
   --public-origin "https://${BRIDGE_HOST:?}:8446"
 ```
 
-서버를 켜 둔 채 새 터미널을 열고 저장소 최상위 폴더에서 기기용 포트에만 TLS를 설정합니다. 아래 예시는 Tailscale Serve를 씁니다. 소유자용 포트 18447은 Mac 안에서만 접속할 수 있게 두세요. AgentDesk가 토큰을 요구하면 서버를 시작할 때 환경 변수 `MOBILE_CALL_BRIDGE_ADK_TOKEN`으로 전달합니다. 소유자 권한이 필요한 작업은 로그인 명령을 실행한 뒤 AgentDesk 안내에 따라 승인하세요. 로그인하지 않았거나 로그인이 만료되면 AgentDesk가 DM으로만 보낸 결정은 앱에 나오지 않고, 숨겨져 있다는 안내가 나옵니다. 알림, 위젯, 잠금 화면에는 이런 결정의 제목만 표시합니다.
+서버를 켜 둔 채 새 터미널을 열고 저장소 최상위 폴더에서 기기용 포트에만 TLS를 설정합니다. 아래 예시는 Tailscale Serve를 씁니다. 소유자용 포트 18447은 Mac 안에서만 접속할 수 있게 두세요. AgentDesk가 토큰을 요구하면 서버를 시작할 때 환경 변수 `MOBILE_CALL_BRIDGE_ADK_TOKEN`으로 전달합니다. 소유자 권한이 필요한 작업은 로그인 명령을 실행한 뒤 AgentDesk 안내에 따라 승인하세요. 로그인하지 않았거나 로그인이 만료되면 AgentDesk가 DM으로만 보낸 결정은 앱에 나오지 않고, 숨겨져 있다는 안내가 나옵니다. 알림과 홈 화면 위젯에는 이런 결정의 제목만 표시합니다.
 
 ```sh
 tailscale serve --bg --https=8446 http://127.0.0.1:8447

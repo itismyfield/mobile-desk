@@ -424,6 +424,7 @@ pub(crate) async fn proxy_request(
     token: &str,
     target: &str,
     body: Option<&[u8]>,
+    ended_hash: &str,
 ) -> Result<(u16, String), GoalError> {
     let trimmed = proxy_addr.trim();
     if trimmed.is_empty()
@@ -453,8 +454,13 @@ pub(crate) async fn proxy_request(
             body.len()
         )
     });
+    let ended = if ended_hash.is_empty() {
+        String::new()
+    } else {
+        format!("X-Ended-Activity: {ended_hash}\r\n")
+    };
     let head = format!(
-        "{target} HTTP/1.1\r\nHost: {trimmed}\r\nAuthorization: Bearer {token}\r\n{content}Connection: close\r\n\r\n"
+        "{target} HTTP/1.1\r\nHost: {trimmed}\r\nAuthorization: Bearer {token}\r\n{content}{ended}Connection: close\r\n\r\n"
     );
     let wire = [head.as_bytes(), body.unwrap_or_default()].concat();
     tokio::time::timeout(GOAL_IO_TIMEOUT, stream.write_all(&wire))
@@ -509,7 +515,7 @@ pub async fn send_proxy_goal(
     if body.len() > MAX_GOAL_BODY_BYTES {
         return Err(GoalError::Protocol("goal payload too large".to_owned()));
     }
-    let response = proxy_request(proxy_addr, token, "POST /proxy/goal", Some(&body)).await?;
+    let response = proxy_request(proxy_addr, token, "POST /proxy/goal", Some(&body), "").await?;
     parse_goal_response(response)
 }
 
@@ -559,12 +565,13 @@ impl fmt::Debug for ProxyActivityTokensResponse {
     }
 }
 
-pub async fn fetch_proxy_activity_tokens(
+pub(crate) async fn fetch_proxy_activity_tokens(
     proxy_addr: &str,
     token: &str,
+    ended_hash: &str,
 ) -> Result<ProxyActivityTokensResponse, GoalError> {
     let target = "GET /proxy/activity-tokens";
-    let (status, body) = proxy_request(proxy_addr, token, target, None).await?;
+    let (status, body) = proxy_request(proxy_addr, token, target, None, ended_hash).await?;
     match status {
         200 | 409 => serde_json::from_str::<ProxyActivityTokensResponse>(&body)
             .map_err(|e| GoalError::Protocol(format!("invalid activity tokens JSON: {e}"))),
