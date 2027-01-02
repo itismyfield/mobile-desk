@@ -189,13 +189,26 @@ final class AccessibilityAuditTests: XCTestCase {
                 "-appearance-demo", look.dark ? "dark" : "light"
             ]
             app.launch()
-            defer { app.terminate() }
+            defer {
+                app.terminate()
+                if look.largestText { fixedText.removeAll() }
+            }
             if !tab.isEmpty {
                 let item = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@ OR identifier IN %@", tab, tab)).firstMatch
-                XCTAssertTrue(item.waitForExistence(timeout: 10), "\(screen) \(look.name)")
+                guard item.waitForExistence(timeout: 10) else {
+                    XCTFail("\(screen) \(look.name) could not find \(tab)")
+                    continue
+                }
+                let nextPage = app.buttons.matching(NSPredicate(format: "label IN %@", ["Next Page", "다음 페이지"])).firstMatch
+                if nextPage.exists, item.frame.intersects(nextPage.frame) {
+                    nextPage.tap()
+                }
                 item.tap()
             }
-            XCTAssertTrue(ready(app).waitForExistence(timeout: 10), "\(screen) \(look.name) did not open")
+            guard ready(app).waitForExistence(timeout: 10) else {
+                XCTFail("\(screen) \(look.name) did not open")
+                continue
+            }
             let permission = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
             if screen == "call", permission.waitForExistence(timeout: 2) { permission.buttons.firstMatch.tap() }
             Thread.sleep(forTimeInterval: 1)
@@ -234,7 +247,6 @@ final class AccessibilityAuditTests: XCTestCase {
             }
             if look.largestText {
                 for text in fixedText where heights[text.label, default: 0] < text.height * 1.3 { XCTFail(text.message) }
-                fixedText = []
             }
         }
     }
