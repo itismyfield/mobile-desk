@@ -26,6 +26,10 @@ enum ChatDemoMode {
         isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-origins")
     }
 
+    static var failsSendOffline: Bool {
+        isEnabled && ProcessInfo.processInfo.arguments.contains("-chat-demo-offline-send")
+    }
+
     static func makeOriginTurns(from start: Date, channelID: String?) -> [BridgeMessage] {
         let report = BridgeMessageAttachment(
             id: "demo-origin-file", filename: "overnight-report.txt", mimeType: "text/plain",

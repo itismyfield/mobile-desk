@@ -19,6 +19,18 @@ struct ChatComposer: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 8) {
+                if model.connected {
+                    if let notice = model.notice {
+                        ChatNoticeBanner(model: model, key: notice)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
+                    } else if model.offlineCache {
+                        ChatOfflineBanner(model: model)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
+                    }
+                }
+
                 if voice.playing {
                     HStack {
                         Label("speechPlaying", systemImage: "speaker.wave.2.fill")
