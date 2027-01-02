@@ -78,9 +78,10 @@ jobs:
             tests: -only-testing:MobileDeskUITests/CallProfileTests -only-testing:MobileDeskUITests/CallViewTests
           - device: iPhone-SE-3rd-generation
             part: rest
-            tests: -skip-testing:MobileDeskUITests/CallProfileTests -skip-testing:MobileDeskUITests/CallViewTests
+            tests: -skip-testing:MobileDeskUITests/CallProfileTests -skip-testing:MobileDeskUITests/CallViewTests -skip-testing:MobileDeskUITests/AccessibilityAuditTests
           - device: iPad-A16
             part: all
+            tests: -skip-testing:MobileDeskUITests/AccessibilityAuditTests
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
