@@ -176,7 +176,6 @@ final class CallRuntime: SkydiveCommandHost {
     private(set) var macControlPauseFailed = false
     private(set) var callAISelection: CallAISelection
     private(set) var pcBridgeStatus: CallPCBridgeStatus
-    private(set) var openCallAISelectorNonce = 0
     private(set) var activeAudioMode: CallAudioRouteMode?
     private(set) var stopping = false
     private(set) var endedForInactivity = false
@@ -609,10 +608,6 @@ final class CallRuntime: SkydiveCommandHost {
         if registerIntents {
             registerIntentHandlers()
         }
-    }
-
-    func incrementCallAISelectorNonce() {
-        openCallAISelectorNonce += 1
     }
 
     func setCallAISelection(_ next: CallAISelection) {
