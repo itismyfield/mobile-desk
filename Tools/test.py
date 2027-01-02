@@ -291,6 +291,7 @@ def localization_check():
         "App/ControlTargetTestView.swift",
         "App/DictationEndpoint.swift",
         "App/EchoBargeInFilter.swift",
+        "App/PressRequest.swift",
         "App/ScreenControlLoop.swift",
         "App/InstalledAppResolver.swift",
         "App/MementoView.swift",
@@ -375,7 +376,7 @@ def call_runtime_check():
         sdk = tool("xcrun", "--sdk", "iphoneos", "--show-sdk-path", output=PIPE).decode().strip()
         sdk_flags = ("-sdk", sdk)
     runtime_sources = (
-        "App/ScreenControlAuth.swift", "App/ScreenControlClient.swift", "App/ScreenControlLoop.swift",
+        "App/ScreenControlAuth.swift", "App/ScreenControlClient.swift", "App/PressRequest.swift", "App/ScreenControlLoop.swift",
         "App/CallProfile.swift", "App/SkillDocument.swift",
         "App/CallSessionCore.swift", "App/CallAction.swift", "App/CallInstructionAssembler.swift", "App/ControlConsentGuard.swift", "App/CallTransport.swift",
         "App/SkydiveHistory.swift", "App/SkydiveAccount.swift", "App/CallAudioPolicy.swift",
@@ -747,7 +748,7 @@ def main():
               "App/CallTransport.swift", "App/SkydiveHistory.swift", "App/ScreenShareCapture.swift",
               "App/SkydiveChannelCodec.swift", "App/InstalledAppResolver.swift", "App/SkydiveCommandAdapter.swift",
               "App/SkydiveAccount.swift", "App/SkydiveAuth.swift", "App/SkydiveBrowserAuth.swift", "App/ScreenControlAuth.swift",
-              "App/ScreenControlClient.swift", "App/ScreenControlLoop.swift", "Tools/ScreenControlCheck.swift", "-o", "build/screen-control-check")
+              "App/ScreenControlClient.swift", "App/PressRequest.swift", "App/ScreenControlLoop.swift", "Tools/ScreenControlCheck.swift", "-o", "build/screen-control-check")
         check("build/screen-control-check")
         agent_actions_check()
     swift_check(debug=True)

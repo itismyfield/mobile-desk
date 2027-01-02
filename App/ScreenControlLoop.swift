@@ -264,6 +264,37 @@ actor ScreenControlCallLoop {
         func finished(_ outcome: String) async {
             await hooks.onFinish?(outcome, turnIndex, (ContinuousClock.now - runStart).milliseconds)
         }
+        if prior.dialogue.isEmpty, let names = PressRequest.names(in: prompt) {
+            try Task.checkCancellation()
+            let before = await hooks.look()
+            try Task.checkCancellation()
+            updateWork(id, completed: completed, failure: "press may have partly run.")
+            do {
+                guard try await hooks.dispatch(.press(names: names)) else {
+                    throw ScreenControlError.actionFailed
+                }
+                lastAction = .init(before: before, opensApp: false, completed: .now)
+                try Task.checkCancellation()
+                endWork(id)
+                onSent()
+                await finished("press")
+                return
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch ScreenControlError.nameNotUnique {
+                try Task.checkCancellation()
+                updateWork(id, completed: completed, failure: failure)
+            } catch ScreenControlError.notSent(let reason) {
+                try Task.checkCancellation()
+                failure = "press was not sent because \(reason)."
+                updateWork(id, completed: completed, failure: failure)
+            } catch {
+                try Task.checkCancellation()
+                lastAction = .init(before: before, opensApp: false, completed: .now)
+                failure = "press failed and may have partly run."
+                updateWork(id, completed: completed, failure: failure)
+            }
+        }
         while true {
             try Task.checkCancellation()
             turnIndex += 1

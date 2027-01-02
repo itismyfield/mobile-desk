@@ -22,7 +22,7 @@ private enum ControlEngineBridgeCheck {
             case attached, attachRejected, attachFollowUp, attachedAfterCancel
             case normal, wrongSource, changedSource, denied, waitingForGrant, rejectStart, rejectSupply, badEvent
             case submitted, interruptedSubmission, countedSubmission
-            case failed, textMissing, textHeldBack, uncertain, mismatched, invalidCount, unknown, cancelled, expired
+            case failed, textMissing, textHeldBack, nameNotUnique, uncertain, mismatched, invalidCount, unknown, cancelled, expired
         }
 
         struct State {
@@ -161,6 +161,7 @@ private enum ControlEngineBridgeCheck {
                 case .failed: finish(.protocolError, .failed)
                 case .textMissing: finish(.textUnconfirmed, .failed, stage: 8)
                 case .textHeldBack: finish(.textUnconfirmed, .notSent, stage: 8)
+                case .nameNotUnique: finish(.nameNotUnique, .notSent, stage: 8)
                 case .uncertain: finish(.ok, .uncertain)
                 case .mismatched: finish(.ok, .accepted, 1, stepID: UUID())
                 case .invalidCount: finish(.ok, .accepted, 0)
@@ -477,6 +478,28 @@ private enum ControlEngineBridgeCheck {
                   fixture.snapshot.requests.filter({ $0.kind == .runStep }).count == 1
             else { throw Failure.delivery }
         }
+
+        guard Engine.Status(rawValue: 13) == .nameNotUnique,
+              Engine.Status.nameNotUnique.reason == .nameNotUnique else { throw Failure.abi }
+        let pressID = UUID()
+        let encoded = try Wire.encode(step: .press(names: ["확인 버튼", "확인"]), stepID: pressID, panel: panel)
+        let decoded = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        let stepObj = decoded?["step"] as? [String: Any]
+        guard stepObj?["type"] as? String == "press_named",
+              stepObj?["id"] as? String == pressID.uuidString,
+              stepObj?["names"] as? [String] == ["확인 버튼", "확인"] else { throw Failure.encoding }
+        for bad in [[String](), [" "], ["ok\n"]] {
+            guard !ControlStep.press(names: bad).isValid,
+                  (try? Wire.encode(step: .press(names: bad), stepID: UUID(), panel: panel)) == nil
+            else { throw Failure.encoding }
+        }
+        let pressFixture = Fixture(.nameNotUnique)
+        let pressWire = try await prepared(pressFixture)
+        let notUniqueID = UUID()
+        guard await submit(pressWire, .press(names: ["확인"]), id: notUniqueID)
+                == .init(stepID: notUniqueID, outcome: .notSent, reason: .nameNotUnique),
+              pressFixture.snapshot.requests.filter({ $0.kind == .runStep }).count == 1
+        else { throw Failure.delivery }
     }
 
     static func checkCancellation() async throws {

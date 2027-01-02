@@ -1160,6 +1160,47 @@ fn unconfirmed_text_keeps_control() {
 }
 
 #[test]
+fn name_not_unique_keeps_control_and_hides_names() {
+    let _guard = SESSION_TEST.lock().unwrap();
+    let device = prepared_hid();
+    let stop = Arc::new(Cancel::default());
+    let limit = Deadline::after(60_000_000_000);
+    let (tx, rx) = mpsc::channel::<Reply>();
+    let work = Work {
+        task: Task::Close,
+        binding: device.binding,
+        deadline: limit,
+        started: now(),
+        operation_id: Uuid::new_v4().into_bytes(),
+        step_id: Uuid::new_v4().into_bytes(),
+        peer: None,
+        on_event: None,
+        on_completion: callback,
+        context: ptr::from_ref(&tx) as usize,
+    };
+    let restore = Reservation::take(device.binding, Access::Input, stop.clone()).unwrap();
+    finish_work(
+        Running {
+            op: &Operation {
+                stop,
+                follow: Mutex::new(None),
+            },
+            work: &work,
+            stage: Stage::Input,
+            delivery: Delivery::NotSent,
+            limit,
+            restore: Some(restore),
+            error_detail: None,
+        },
+        Err(NameNotUnique),
+    );
+    let reply = rx.try_recv().unwrap();
+    assert_eq!((reply.0, reply.1), (13, Delivery::NotSent as i32));
+    assert!(reply.5.is_empty());
+    device.assert_tap(257, 1);
+}
+
+#[test]
 fn front_app_is_read_on_one_connection_and_close_says_goodbye() {
     let _guard = SESSION_TEST.lock().unwrap();
     let device = prepared_hid();

@@ -73,6 +73,7 @@ impl Page {
             value: text.clone(),
             focused: self.focus == Some(index),
             y: Self::top(index),
+            ..Shown::default()
         };
         self.fields.iter().enumerate().map(field).collect()
     }

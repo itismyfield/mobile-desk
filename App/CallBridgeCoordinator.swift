@@ -389,6 +389,10 @@ extension CallRuntime {
                 throw ScreenControlError.notSent("screen sharing is not on")
             }
             let result = await self.execute(step)
+            try Task.checkCancellation()
+            if case .blocked(.nameNotUnique, _) = result {
+                throw ScreenControlError.nameNotUnique
+            }
             if case .blocked(let reason, let report) = result, reason != .textUnconfirmed, report.effect == .notChecked {
                 throw ScreenControlError.notSent(ControlImageProblem(detail: report.lastDelivery?.detail)?.modelReason
                     ?? "device control was not available (\(reason))")

@@ -389,6 +389,7 @@ pub struct Element {
     pub center: Option<(f64, f64)>,
     pub enabled: bool,
     pub focused: bool,
+    pub foreign: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -396,7 +397,63 @@ pub struct Screen {
     pub app: i64,
     pub width: f64,
     pub height: f64,
+    pub complete: bool,
     pub elements: Vec<Element>,
+}
+
+fn normalize_name(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn is_pressable(element: &Element) -> bool {
+    element.enabled
+        && (matches!(
+            element.kind,
+            "Button"
+                | "Checkbox"
+                | "Switch"
+                | "Toggle"
+                | "Link"
+                | "Icon"
+                | "MenuItem"
+                | "Cell"
+                | "Tab"
+        ) || takes_text(element.kind)
+            || (element.kind == "Key" && !element.foreign))
+}
+
+impl Screen {
+    pub fn only_control(&self, names: &[String]) -> Option<(f64, f64)> {
+        if !self.complete {
+            return None;
+        }
+        let wanted: Vec<String> = names
+            .iter()
+            .map(|name| normalize_name(name))
+            .filter(|name| !name.is_empty())
+            .collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        let mut matched: Option<Option<(f64, f64)>> = None;
+        for element in &self.elements {
+            if !is_pressable(element) {
+                continue;
+            }
+            let label = normalize_name(&element.label);
+            if label.is_empty() || !wanted.iter().any(|name| name == &label) {
+                continue;
+            }
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(element.center);
+        }
+        matched.flatten()
+    }
 }
 
 struct Item {
@@ -425,7 +482,7 @@ impl Item {
         self.answer.entry(key)?.int().map(|v| v != 0)
     }
 
-    fn element(&self, frame: Option<Frame>, bounds: Frame) -> Option<Element> {
+    fn element(&self, frame: Option<Frame>, bounds: Frame, foreign: bool) -> Option<Element> {
         if self.flag(attribute::VISIBLE) == Some(false) {
             return None;
         }
@@ -469,6 +526,7 @@ impl Item {
             enabled: self.flag(attribute::ENABLED) != Some(false)
                 && traits & traits::NOT_ENABLED == 0,
             focused: self.flag(attribute::FOCUSED) == Some(true),
+            foreign,
         })
     }
 }
@@ -494,7 +552,7 @@ fn flatten(items: &[Item], bounds: Frame) -> Vec<Element> {
                 ..own
             })
         };
-        out.extend(item.element(frame, bounds));
+        out.extend(item.element(frame, bounds, item.pid != app));
         stack.extend(item.children.iter().rev());
     }
     out
@@ -628,6 +686,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             app: items[0].pid,
             width: bounds.width,
             height: bounds.height,
+            complete: waiting.is_empty(),
             elements: flatten(&items, bounds),
         })
     }

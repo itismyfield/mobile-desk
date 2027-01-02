@@ -214,7 +214,7 @@ M2              06 01 02  03 20 <server_eph_pk>  05 63 <encrypted_data>
 | 화면 정보 | `com.apple.coredevice.deviceinfo`용 전용 화면 조회 메서드는 없다. 아래의 범용 CoreDevice 호출과 응답 검증이 필요하다. |
 | 화면 정보와 HID | `com.apple.coredevice.deviceinfo`를 서비스 이름으로 열어 `getdisplayinfo`로 내장 화면 정보(크기·회전·선택적 `uniqueId`)를 읽은 뒤, `com.apple.coredevice.hid.universalhidservice`에 직접 연결해 입력 표면 목록을 조회한다. `uniqueId`가 있으면 `usage_page == 13`, `usage == 4`이며 제품 이름이 `touchscreen(<uniqueId>)`로 끝나는 표면을 고르고, `uniqueId`가 없거나 일치 항목이 없으면 기본 터치스크린 제품 ID `257`을 사용한다(중복 일치는 거절). `com.apple.coredevice.displayservice` 미디어 스트림은 오디오 점유·화면 공유 표시·통화 충돌 문제가 있으므로 입력 전제 조건으로 요구하지 않는다. 입력 연결을 연 직후의 입력은 기기가 버리거나 짧게 받고 준비됐다는 신호도 주지 않으므로, 누르기와 키보드 연결마다 연 뒤 700ms가 지나야 첫 입력을 보낸다. 연결은 동작 사이에 유지하고 이후 입력은 기다리지 않는다. 첫 HID 보고 전송 전에 연결이 끊겼을 때만 1회 재연결하고, 1건이라도 전송한 뒤에는 되풀이하지 않는다. 단방향 전송이므로 자체 표적 시험에서는 실제 `tapCount` 증가로 전달을 판정한다. 시험 입력으로 가용성을 검사하지 않는다. |
 | 홈 이동(`home`) | `com.apple.coredevice.hid.universalhidservice`의 `MainKeyboard`로 `Command+H`(`0xE3` 누름 → `0x0B` 누름·뗌 → `0xE3` 뗌)를 보낸다(`com.apple.coredevice.hid.indigo`의 `0x0C`/`0x40`은 iPadOS 27에서 무시됨). 응답이 없는 단방향 전송이므로 반환값은 로컬 쓰기 결과일 뿐이다. 전원·음량·잠금 등 시스템 하드웨어 버튼 코드는 지원하지 않는다. |
-| 접근성 | `com.apple.accessibility.axAuditDaemon.remoteAXService`에 앞에 있는 앱의 프로세스 번호를 묻는다(`front_app`). 화면 글자는 글을 넣을 때만 읽는다([글 입력 확인](#글-입력-확인)). 연결은 조작 연결과 함께 유지하고, 조작 연결을 닫을 때 접근성 사용을 끈다. 답은 0.3초, 새로 연결할 때는 1초까지 기다린다. 화면 글자는 10초까지 기다린다. 답이 없으면 `null`을 돌려주고 조작을 막지 않으며, 두 질문을 합쳐 세 번 연속 답이 없으면 그 조작 연결에서는 더 묻지 않는다. |
+| 접근성 | `com.apple.accessibility.axAuditDaemon.remoteAXService`에 앞에 있는 앱의 프로세스 번호를 묻는다(`front_app`). 화면 글자는 글을 넣을 때([글 입력 확인](#글-입력-확인))와 이름으로 바로 누를 때(`press_named`, 1초 한도)만 읽는다. 읽은 이름은 결과·오류·로그에 넣지 않는다. 연결은 조작 연결과 함께 유지하고, 조작 연결을 닫을 때 접근성 사용을 끈다. 답은 0.3초, 새로 연결할 때는 1초까지 기다린다. 글 입력 확인의 화면 읽기는 10초까지 기다린다. 답이 없으면 `null` 또는 `NAME_NOT_UNIQUE`를 돌려주고 조작을 막지 않으며, 세 번 연속 답이 없으면 그 조작 연결에서는 더 묻지 않는다. |
 | URL 전달 | 일반 앱 실행에는 URL 전용 인자가 없다. 아래의 별도 요청 형식이 검증된 환경에서만 허용한다. 임의 실행 인자나 클립보드로 대체하지 않는다. |
 
 미디어의 수신 주소는 보호 터널 내부로 한정한다. 외부 UDP 반사나 원격 전송을 추가하지 않는다. 프레임은 허용된 로컬 판정에만 사용하고 즉시 폐기한다. 이미 다른 사용자가 소유한 스트림을 중단하거나 가로채지 않는다. 스트림이나 표면이 바뀌면 입력 준비를 무효화한다.
@@ -841,6 +841,14 @@ enum TunnelReply: Codable, Sendable, Equatable {
         },
         {
           "type": "object", "additionalProperties": false,
+          "required": ["id", "type", "names"],
+          "properties": {
+            "id": { "$ref": "#/$defs/id" }, "type": { "const": "press_named" },
+            "names": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/label" } }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
           "required": ["id", "type", "app_name"],
           "properties": {
             "id": { "$ref": "#/$defs/id" }, "type": { "const": "open_app" }, "app_name": { "$ref": "#/$defs/label" }
@@ -1052,7 +1060,8 @@ enum {
     MD_CONTROL_IDENTITY_MISMATCH = 9,
     MD_CONTROL_PROTOCOL_ERROR = 10,
     MD_CONTROL_INTERNAL_ERROR = 11,
-    MD_CONTROL_TEXT_UNCONFIRMED = 12
+    MD_CONTROL_TEXT_UNCONFIRMED = 12,
+    MD_CONTROL_NAME_NOT_UNIQUE = 13
 };
 
 typedef int32_t md_control_delivery;
@@ -1203,5 +1212,6 @@ void md_control_release(md_control_operation *operation);
 | `TRUST_REJECTED`, `IDENTITY_UNVERIFIED`, `IDENTITY_MISMATCH` | `.trustRejected`, `.identityUnverified`, `.identityMismatch` |
 | `PROTOCOL_ERROR`, `INTERNAL_ERROR` | `.driverFailed` |
 | `TEXT_UNCONFIRMED` | `.textUnconfirmed`. 글을 보내지 않았으면 `NOT_SENT`, 보냈지만 확인하지 못했으면 `FAILED`와 함께 온다. 연결과 키보드는 유지하고 자동으로 다시 넣지 않는다. |
+| `NAME_NOT_UNIQUE` | `.nameNotUnique`. `NOT_SENT`와 함께 오며 연결을 유지한다. 화면에서 읽은 이름은 결과·오류에 넣지 않는다. |
 
 `delivery`가 `UNCERTAIN`이면 위 표보다 `.deliveryUncertain`이 우선한다. 다만 소유자 중지·잠금·만료처럼 Swift가 먼저 확정한 철회 사유는 그대로 보고하고 `last_delivery`에 불확실을 남긴다.

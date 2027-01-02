@@ -45,6 +45,7 @@ enum ControlStep: Sendable, Equatable {
     case openURL(url: String, receiverName: String, receiverBundleID: String?)
     case openSetting(ControlSettingsScreen)
     case wait(milliseconds: Int)
+    case press(names: [String])
 }
 
 struct ControlTarget: Sendable, Hashable {
@@ -65,7 +66,7 @@ enum ControlBlockReason: Sendable, Equatable {
     case notArmed, expired, cancelled, driverFailed
     case invalidRequest, unsupportedVersion, unsupported
     case duplicateStep, routeLost, trustRejected, identityUnverified, identityMismatch, deliveryUncertain
-    case textUnconfirmed
+    case textUnconfirmed, nameNotUnique
 }
 
 enum ControlDeliveryOutcome: String, Codable, Sendable, Equatable {
@@ -147,6 +148,10 @@ extension ControlStep {
                   parts.user == nil, parts.password == nil else { return false }
             return true
         case .wait(let ms): return ms > 0
+        case .press(let names):
+            return !names.isEmpty && names.allSatisfy {
+                label($0) && $0.rangeOfCharacter(from: .controlCharacters) == nil
+            }
         case .home, .key, .openSetting: return true
         }
     }

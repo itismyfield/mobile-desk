@@ -28,6 +28,7 @@ pub enum Status {
     Protocol = 10,
     Internal = 11,
     TextUnconfirmed = 12,
+    NameNotUnique = 13,
 }
 
 #[repr(u32)]

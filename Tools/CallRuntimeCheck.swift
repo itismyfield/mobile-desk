@@ -107,6 +107,10 @@ private final class DeviceEngine: @unchecked Sendable {
     func allowConnecting() { lock.withLock { failure = nil } }
     private var textLoss: ControlDeliveryOutcome?
     func loseText(_ outcome: ControlDeliveryOutcome?) { lock.withLock { textLoss = outcome } }
+    private var stepStatus: ControlEngineBridge.Status?
+    func failStep(_ status: ControlEngineBridge.Status?) { lock.withLock { stepStatus = status } }
+    private var discoverExpiryOverride: ContinuousClock.Instant?
+    func setNextDiscoverExpiry(_ instant: ContinuousClock.Instant?) { lock.withLock { discoverExpiryOverride = instant } }
     var isHoldingFrontApp: Bool { lock.withLock { heldFrontApp != nil } }
     func holdFrontApp() { lock.withLock { holdsFrontApp = true } }
     func releaseFrontApp() {
@@ -196,7 +200,8 @@ private final class DeviceEngine: @unchecked Sendable {
         try await channel.reflect(.endDiscovery(discoveryID: id), grantID: grant)
         let engine = ControlEngineBridge(version: ControlEngineBridge.abiVersion, start: start)
         let trust = ControlConnectionTrust(record: .init(bytes: Data([1]), m2Verified: true), store: .init())
-        let session = ControlPairingSession(grant: grant, deadline: expiry)
+        let sessionExpiry = lock.withLock { discoverExpiryOverride.take() } ?? expiry
+        let session = ControlPairingSession(grant: grant, deadline: sessionExpiry)
         let wire = session.transport(panel: .init(width: 1488, height: 2266, rotation: 270),
                                      channel: channel, trust: trust, engine: engine, bind: bind)
         return .init(transport: wire, primaryPort: 50000, trust: trust)
@@ -234,6 +239,9 @@ private final class DeviceEngine: @unchecked Sendable {
             if let loss = lock.withLock({ textLoss }) {
                 callback(.completed(.init(operationID: request.operationID, stepID: request.stepID, status: .textUnconfirmed,
                                           delivery: loss, acceptedCount: 0, stage: 8)))
+            } else if let status = lock.withLock({ stepStatus }) {
+                callback(.completed(.init(operationID: request.operationID, stepID: request.stepID, status: status,
+                                          delivery: .notSent, acceptedCount: 0, stage: 8)))
             } else {
                 finish(.accepted)
             }
@@ -289,6 +297,7 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
     func isolate(_ isolated: Bool) { isolation.append(isolated) }
     var actions: [ControlStep] = []
     var delivery = ControlDeliveryOutcome.accepted
+    var deliveryReason: ControlBlockReason?
     var policies: [CallAudioRouteMode] = []
     var deactivated: [CallAudioRouteMode] = []
     var armed: [UUID] = []
@@ -444,7 +453,7 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
     func execute(_ step: ControlStep, stepID: UUID, screenRevision: Int, deadline: ContinuousClock.Instant) async -> ControlStepDelivery {
         actions.append(step)
         await duringInput?()
-        return .init(stepID: stepID, outcome: delivery, reason: nil)
+        return .init(stepID: stepID, outcome: delivery, reason: deliveryReason)
     }
     func activate(policy: CallAudioPolicy) async throws { policies.append(policy.routeMode) }
     func deactivate(policy: CallAudioPolicy) async { deactivated.append(policy.routeMode) }
@@ -823,7 +832,42 @@ private enum CallRuntimeCheck {
         engine.loseText(nil)
         try check(await tap() == .accepted && engine.events.filter { $0 == "connect" }.count == 1,
                   "lost text keeps the control connection")
+        engine.failStep(.nameNotUnique)
+        let beforePress = engine.steps.count
+        let ambiguous = await driver.execute(.press(names: ["확인"]), stepID: UUID(), screenRevision: 1, deadline: deadline)
+        try check(ambiguous.outcome == .notSent && ambiguous.reason == .nameNotUnique
+                  && engine.steps.count == beforePress + 1 && engine.events.filter { $0 == "connect" }.count == 1,
+                  "nameNotUnique does not reconnect or retry and keeps the control connection")
+        engine.failStep(nil)
         await driver.close()
+
+        let freshDriver = LiveControlDriver(ddi: .init(
+            cachedPath: { nil }, fetchFresh: { _ in nil }, invalidateForRetry: {},
+            recordFailure: { _ in }, recordSuccess: {}
+        )) { _, _, _ in nil }
+        freshDriver.bind(channel: channel, grantID: grant, discover: engine.discover)
+        let connectsBeforeFresh = engine.events.filter { $0 == "connect" }.count
+        let firstPress = await freshDriver.execute(.press(names: ["확인"]), stepID: UUID(), screenRevision: 1, deadline: deadline)
+        try check(firstPress.outcome == .accepted && engine.events.filter { $0 == "connect" }.count == connectsBeforeFresh + 1,
+                  "first press opens the control connection and presses")
+        await freshDriver.close()
+
+        let expiringDriver = LiveControlDriver(ddi: .init(
+            cachedPath: { nil }, fetchFresh: { _ in nil }, invalidateForRetry: {},
+            recordFailure: { _ in }, recordSuccess: {}
+        )) { _, _, _ in nil }
+        expiringDriver.bind(channel: channel, grantID: grant, discover: engine.discover)
+        engine.setNextDiscoverExpiry(.now + .milliseconds(80))
+        let connectsBeforeExpired = engine.events.filter { $0 == "connect" }.count
+        try check(await expiringDriver.prewarm(limit: deadline) == nil, "prewarm short-lived link")
+        try await Task.sleep(for: .milliseconds(120))
+        let stepsBeforeExpired = engine.steps.count
+        let recoveredPress = await expiringDriver.execute(.press(names: ["확인"]), stepID: UUID(), screenRevision: 1, deadline: deadline)
+        try check(recoveredPress.outcome == .accepted
+                  && engine.events.filter { $0 == "connect" }.count == connectsBeforeExpired + 2
+                  && engine.steps.count == stepsBeforeExpired + 1,
+                  "expired link reopens once and presses once")
+        await expiringDriver.close()
         await channel.disarm(grantID: grant)
     }
 
@@ -967,6 +1011,33 @@ private enum CallRuntimeCheck {
         }
         try check(saved.value == ["user_stated 선호|아메리카노"] && runtime.memoryNotice == "기억했습니다 · 선호",
                   "screen control saves through the same code as a voice call")
+
+        let requestsBeforePress = voice.requests
+        devices.delivery = .submitted
+        devices.deliveryReason = nil
+        try check(await runtime.sendText("확인 눌러 줘"), "direct press succeeds via sendText")
+        try check(voice.requests == requestsBeforePress && devices.actions.last == .press(names: ["확인"]),
+                  "direct press skips AI and dispatches press step")
+        #if MOBILE_DESK_LOCAL_TUNNEL_TEST
+        try check(runtime.diagnostics.screenControlStatus.hasPrefix("press (0 steps, "),
+                  "direct press records press status")
+        #endif
+
+        devices.delivery = .notSent
+        devices.deliveryReason = .nameNotUnique
+        voice.spoken.removeAll()
+        voice.script = [#"{"type":"answer","text":"직접 처리했어요"}"#]
+        voice.emit?(.final("비밀버튼 눌러 줘"))
+        try await eventually("nameNotUnique fallback answer") {
+            !voice.spoken.isEmpty && runtime.activeBridgeCall?.hasActiveTurn == false
+        }
+        try check(voice.requests == requestsBeforePress + 1 && voice.spoken == ["직접 처리했어요"],
+                  "nameNotUnique falls back to AI")
+        try check(!(voice.messages.last?.contains("Previous batch stopped") ?? true),
+                  "nameNotUnique passes no error note to AI")
+        devices.delivery = .accepted
+        devices.deliveryReason = nil
+
         guard case .live(let alone) = runtime.state else { throw Failure(scenario: "ScreenControl call", line: #line) }
         try check(alone.request.packet.instructions.contains("recall(query)") && !alone.request.packet.instructions.contains("send_message"),
                   "screen control does not offer agents without a Mac")
