@@ -19,7 +19,8 @@ struct TailscaleSettingsView: View {
     @State private var vpnStatus: NEVPNStatus = .disconnected
     #endif
     @State private var status: TunnelStatus?
-    @State private var proxyStatus: TunnelProxyStatus?
+    @State private var proxySync = TunnelProxyStatusSync()
+    @State private var proxyStatusRefreshTask: Task<Void, Never>?
     @State private var isEnrolled = false
     @State private var networkPath: NetworkPathKind = .other
     #if canImport(Network)
@@ -39,6 +40,9 @@ struct TailscaleSettingsView: View {
     @State private var noticeMessage: String?
     @State private var tailscaleWatch: Task<Void, Never>?
     @State private var isShown = false
+    #if DEBUG
+    @State private var demoApplied = false
+    #endif
     private enum TaildropDeleteTarget {
         case staged(TaildropFile)
         case saved(SavedTaildropFile)
@@ -168,34 +172,20 @@ struct TailscaleSettingsView: View {
             }
             taildropSection
             Section {
-                LabeledContent(t("Status", "상태"), value: proxyStatusLabel)
-                    .accessibilityIdentifier("proxyRelayStatusValue")
-
-                if shouldShowAirplaneModeHint {
-                    Label(
-                        t("Turn Airplane Mode on briefly, then off.", "비행기 모드를 잠깐 켰다 끄세요"),
-                        systemImage: "airplane"
-                    )
-                    .font(.footnote)
-                    .foregroundStyle(.warningText)
-                    .accessibilityIdentifier("proxyAirplaneModeHint")
-                }
+                relayStatusRow
 
                 if isConnected && proxyStatus?.controlPaused == true {
-                    Button(t("Resume control from authorized Macs", "허용한 Mac에서 기기 조작 재개")) {
-                        Task {
-                            busy = true
-                            defer { busy = false }
-                            proxyError = nil
-                            do {
-                                proxyStatus = try await TunnelProxyProvisioner.resumeMacControl()
-                            } catch {
-                                proxyError = t("Couldn’t resume Mac control.", "Mac 조작을 재개하지 못했습니다.")
-                            }
-                            AppHaptics.shared.finished(proxyError == nil)
-                        }
+                    Button {
+                        Task { await resumeMacControl() }
+                    } label: {
+                        actionLabel(
+                            AppStrings.text("tailscaleRelayResumeButton", defaultValue: "Resume Mac Control"),
+                            systemImage: "play.fill",
+                            disabled: busy
+                        )
                     }
                     .disabled(busy)
+                    .accessibilityIdentifier("proxyResumeControlButton")
                 }
                 if isConnected && isEnrolled && proxyStatus?.innerConnected != true {
                     Button {
@@ -204,7 +194,11 @@ struct TailscaleSettingsView: View {
                             AppHaptics.shared.finished(proxyError == nil)
                         }
                     } label: {
-                        actionLabel(t("Open Inner Link", "안쪽 연결 열기"), systemImage: "bolt.horizontal.fill", disabled: busy)
+                        actionLabel(
+                            AppStrings.text("tailscaleRelayOpenLinkButton", defaultValue: "Open Control Link"),
+                            systemImage: "bolt.horizontal.fill",
+                            disabled: busy
+                        )
                     }
                     .disabled(busy)
                     .accessibilityIdentifier("proxyOpenInnerButton")
@@ -308,6 +302,9 @@ struct TailscaleSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             isShown = true
+            #if DEBUG
+            if applyRelayDemoIfRequested() { return }
+            #endif
             startNetworkPathMonitor()
             #if os(iOS) && canImport(NetworkExtension)
             let connections = TunnelVPNStatus.connections()
@@ -319,10 +316,21 @@ struct TailscaleSettingsView: View {
             await refresh()
             #endif
         }
+        .task {
+            for await paused in TunnelIPC.macControlPauseChanges() {
+                proxySync.applyPauseChange(paused)
+                proxyStatusRefreshTask?.cancel()
+                proxyStatusRefreshTask = Task {
+                    await refreshProxyStatus()
+                }
+            }
+        }
         .onDisappear {
             isShown = false
             cancelTailscaleWatch()
             cancelBridgePeerProbing()
+            proxyStatusRefreshTask?.cancel()
+            proxyStatusRefreshTask = nil
             stopNetworkPathMonitor()
         }
         .onChange(of: phase) {
@@ -652,8 +660,114 @@ struct TailscaleSettingsView: View {
         )
     }
 
-    private var shouldShowAirplaneModeHint: Bool {
-        isConnected && proxyStatus?.innerConnected == false && networkPath == .cellularOnly
+    private var proxyStatus: TunnelProxyStatus? {
+        proxySync.status
+    }
+
+    private var relayState: TunnelProxyRelayState {
+        TunnelProxyRelayState.resolve(
+            vpnConnected: isConnected,
+            isEnrolled: isEnrolled,
+            proxyStatus: proxyStatus,
+            needsAirplaneMode: networkPath == .cellularOnly
+        )
+    }
+
+    private var relayStatusValue: String {
+        switch relayState {
+        case .listenerError:
+            AppStrings.text("tailscaleRelayStatusListenerError", defaultValue: "Relay error")
+        case .enrollmentRequired:
+            AppStrings.text("tailscaleRelayStatusEnrollmentRequired", defaultValue: "Enrollment required")
+        case .vpnOff, .linkNotOpen:
+            AppStrings.text("tailscaleRelayStatusNotOpen", defaultValue: "Link not open yet")
+        case .paused:
+            AppStrings.text("tailscaleRelayStatusPaused", defaultValue: "Mac control paused")
+        case .ready:
+            AppStrings.text("tailscaleRelayStatusReady", defaultValue: "Mac control ready")
+        }
+    }
+
+    private var relayStatusDetail: String {
+        switch relayState {
+        case .listenerError:
+            AppStrings.text(
+                "tailscaleRelayDetailListenerError",
+                defaultValue: "Macs can’t connect right now. Stop the VPN and start it again."
+            )
+        case .enrollmentRequired:
+            AppStrings.text(
+                "tailscaleRelayDetailEnrollmentRequired",
+                defaultValue: "Enroll this device in Settings before a Mac can control it."
+            )
+        case .vpnOff:
+            AppStrings.text(
+                "tailscaleRelayDetailVPNOff",
+                defaultValue: "Turn on Mobile Desk VPN above so allowed Macs can control this device."
+            )
+        case .paused:
+            AppStrings.text(
+                "tailscaleRelayDetailPaused",
+                defaultValue: "Allowed Macs can’t control this device right now. Resume Mac Control below to allow it again."
+            )
+        case .ready:
+            AppStrings.text(
+                "tailscaleRelayDetailReady",
+                defaultValue: "Allowed Macs can control this device now."
+            )
+        case .linkNotOpen(needsAirplaneMode: true):
+            AppStrings.text(
+                "tailscaleRelayDetailNotOpenAirplane",
+                defaultValue: "Macs can’t control this device yet. Turn Airplane Mode on briefly, then off."
+            )
+        case .linkNotOpen(needsAirplaneMode: false):
+            AppStrings.text(
+                "tailscaleRelayDetailNotOpenWiFi",
+                defaultValue: "Macs can’t control this device yet. Open the control link below to try again."
+            )
+        }
+    }
+
+    private var relayStatusColor: Color {
+        switch relayState {
+        case .ready: .successText
+        case .paused, .linkNotOpen(needsAirplaneMode: true): .warningText
+        case .listenerError: .dangerText
+        case .enrollmentRequired, .vpnOff, .linkNotOpen(needsAirplaneMode: false): .secondaryText
+        }
+    }
+
+    private var relayStatusRow: some View {
+        let needsAirplane = relayState == .linkNotOpen(needsAirplaneMode: true)
+        return VStack(alignment: .leading, spacing: 6) {
+            if dynamicTypeSize.isAccessibilitySize {
+                Text(AppStrings.text("tailscaleRelayStatusTitle", defaultValue: "Status"))
+                Text(verbatim: relayStatusValue)
+                    .foregroundStyle(relayStatusColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                LabeledContent {
+                    Text(verbatim: relayStatusValue)
+                        .foregroundStyle(relayStatusColor)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                } label: {
+                    Text(AppStrings.text("tailscaleRelayStatusTitle", defaultValue: "Status"))
+                }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if needsAirplane {
+                    Image(systemName: "airplane")
+                        .accessibilityHidden(true)
+                }
+                Text(verbatim: relayStatusDetail)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.footnote)
+            .foregroundStyle(needsAirplane ? Color.warningText : Color.secondaryText)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("proxyRelayStatusValue")
     }
 
     private func activePendingExpiry(for ip: String) -> Int64? {
@@ -672,10 +786,16 @@ struct TailscaleSettingsView: View {
             let remainingMinutes = max(1, Int((expiry - nowEpoch + 59) / 60))
             return t("Waiting for key claim · \(remainingMinutes)m", "키 전달 대기 중 · \(remainingMinutes)분")
         }
-        if proxyStatus?.clientAttached == true && proxyStatus?.attachedPeerIP == peer.ip {
+        if proxyStatus?.authorizedMacIPs.contains(peer.ip) == true {
+            if proxyStatus?.controlPaused == true {
+                return AppStrings.text("tailscalePeerAllowedPaused", defaultValue: "Allowed · Paused")
+            }
+            if proxyStatus?.innerConnected != true {
+                return AppStrings.text("tailscalePeerAllowedNotOpen", defaultValue: "Allowed · Link not open")
+            }
             return t("Ready to control", "조작할 수 있음")
         }
-        if proxyStatus?.authorizedMacIPs.contains(peer.ip) == true {
+        if proxyStatus?.clientAttached == true && proxyStatus?.attachedPeerIP == peer.ip {
             return t("Ready to control", "조작할 수 있음")
         }
         return t("Off", "꺼짐")
@@ -685,11 +805,20 @@ struct TailscaleSettingsView: View {
         if activePendingExpiry(for: peer.ip) != nil {
             return .warningText
         }
+        if proxyStatus?.authorizedMacIPs.contains(peer.ip) == true {
+            if proxyStatus?.controlPaused == true {
+                return .warningText
+            }
+            if proxyStatus?.innerConnected != true {
+                return .secondaryText
+            }
+            if proxyStatus?.clientAttached == true && proxyStatus?.attachedPeerIP == peer.ip {
+                return .successText
+            }
+            return .accentText
+        }
         if proxyStatus?.clientAttached == true && proxyStatus?.attachedPeerIP == peer.ip {
             return .successText
-        }
-        if proxyStatus?.authorizedMacIPs.contains(peer.ip) == true {
-            return .accentText
         }
         return .secondaryText
     }
@@ -752,19 +881,6 @@ struct TailscaleSettingsView: View {
         #endif
     }
 
-    private var proxyStatusLabel: String {
-        if let listenError = proxyStatus?.listenError, !listenError.isEmpty {
-            return t("Listener error", "리스너 오류")
-        }
-        guard isEnrolled else {
-            return t("Enrollment required", "기기 등록 필요")
-        }
-        if proxyStatus?.innerConnected == true {
-            return t("Connected", "연결됨")
-        }
-        return t("Waiting for inner link", "안쪽 연결 대기")
-    }
-
     private func vpnSnapshot(for code: DiagnosticErrorCode) -> DiagnosticSnapshot {
         #if canImport(NetworkExtension)
         let state = DiagnosticSnapshot.VPNStateLabel(vpnStatus)
@@ -817,12 +933,15 @@ struct TailscaleSettingsView: View {
     }
 
     private func refresh() async {
+        #if DEBUG
+        if applyRelayDemoIfRequested() { return }
+        #endif
         isEnrolled = (try? ControlTrustStore.default.load()) != nil
         #if canImport(NetworkExtension)
         guard let id = TunnelIPC.providerBundleIdentifier() else {
             vpnStatus = .invalid
             status = nil
-            proxyStatus = nil
+            proxySync.clear()
             taildrop = nil
             await reloadSavedFiles()
             errorMessage = t("Route extension not found in app bundle.", "앱 번들에서 터널 확장을 찾지 못했습니다.")
@@ -838,11 +957,14 @@ struct TailscaleSettingsView: View {
                 let current = try await ipc.status()
                 show(current)
                 await loadTaildrop(ipc)
+                let proxyToken = proxySync.beginFetch()
+                let fetchedProxy: TunnelProxyStatus?
                 if let synced = await TunnelProxyProvisioner.syncIfReady() {
-                    proxyStatus = synced
+                    fetchedProxy = synced
                 } else {
-                    proxyStatus = try? await ipc.proxyStatus()
+                    fetchedProxy = try? await ipc.proxyStatus()
                 }
+                proxySync.applyFetched(fetchedProxy, startedAt: proxyToken)
                 if !busy, saved.connection.status == .connected {
                     if TunnelIPC.shouldEnableOnDemand(tailscaleState: current.state) {
                         try? await TunnelIPC.setOnDemand(saved, enabled: true)
@@ -852,7 +974,7 @@ struct TailscaleSettingsView: View {
                 }
             } else {
                 status = nil
-                proxyStatus = nil
+                proxySync.clear()
                 taildrop = nil
                 cancelBridgePeerProbing()
                 respondingBridgeIPs = []
@@ -873,6 +995,120 @@ struct TailscaleSettingsView: View {
         await reloadSavedFiles()
         #endif
     }
+
+    private func refreshProxyStatus() async {
+        #if DEBUG
+        if Self.relayDemoMode() != nil { return }
+        #endif
+        #if canImport(NetworkExtension)
+        let token = proxySync.beginFetch()
+        let active: NETunnelProviderManager?
+        if let manager {
+            active = manager
+        } else if let id = TunnelIPC.providerBundleIdentifier() {
+            active = try? await TunnelIPC.existing(providerBundleIdentifier: id)
+            if let active { manager = active }
+        } else {
+            active = nil
+        }
+        guard !Task.isCancelled, let active, active.connection.status == .connected else { return }
+        vpnStatus = .connected
+        let ipc = TunnelIPC(manager: active, ports: { _ in nil })
+        guard let latest = try? await ipc.proxyStatus(), !Task.isCancelled else { return }
+        proxySync.applyFetched(latest, startedAt: token)
+        #endif
+    }
+
+    private func resumeMacControl() async {
+        busy = true
+        defer { busy = false }
+        proxyError = nil
+        #if DEBUG
+        if Self.relayDemoMode() != nil {
+            TunnelIPC.notifyMacControlPauseChanged(false)
+            AppHaptics.shared.finished(true)
+            return
+        }
+        #endif
+        do {
+            proxySync.applyDirect(try await TunnelProxyProvisioner.resumeMacControl())
+        } catch {
+            proxyError = AppStrings.text(
+                "tailscaleRelayResumeFailed",
+                defaultValue: "Couldn’t resume Mac control. Try again."
+            )
+        }
+        AppHaptics.shared.finished(proxyError == nil)
+    }
+
+    #if DEBUG
+    private static func relayDemoMode() -> String? {
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "-vpn-relay-demo"), idx + 1 < args.count {
+            return args[idx + 1]
+        }
+        return nil
+    }
+
+    @discardableResult
+    private func applyRelayDemoIfRequested() -> Bool {
+        guard let mode = Self.relayDemoMode() else { return false }
+        if demoApplied { return true }
+        demoApplied = true
+        let samplePeer = TailscalePeer(
+            id: "demo-mac",
+            name: "MacBook-Lab",
+            dnsName: "macbook-lab.tail.ts.net",
+            ip: "100.64.0.10",
+            os: "macOS",
+            online: true
+        )
+        #if canImport(NetworkExtension)
+        vpnStatus = mode == "vpn-off" ? .disconnected : .connected
+        #endif
+        isEnrolled = mode != "unenrolled"
+        networkPath = mode == "cellular" ? .cellularOnly : .wifi
+        errorMessage = nil
+        errorCode = nil
+        if mode == "vpn-off" {
+            status = nil
+            proxySync.clear()
+            return true
+        }
+        status = TunnelStatus(
+            state: "Running",
+            selfName: "demo-device",
+            tailscaleIPs: ["100.64.0.2"],
+            peers: 1,
+            peerList: [samplePeer],
+            ready: true,
+            armed: false,
+            subnetConflict: false,
+            txPackets: 0,
+            rxPackets: 0,
+            reflectedPackets: 0,
+            footprint: 12_000_000,
+            peakFootprint: 14_000_000
+        )
+        respondingBridgeIPs = [samplePeer.ip]
+        let innerConnected = mode == "ready" || mode == "paused"
+        let controlPaused = mode == "paused"
+        proxySync.applyDirect(TunnelProxyStatus(
+            innerConnected: innerConnected,
+            innerUptimeSecs: innerConnected ? 180 : 0,
+            reconnectCount: 0,
+            controlPaused: controlPaused,
+            clientAttached: false,
+            configured: isEnrolled,
+            listenPort: 49202,
+            listenError: mode == "error" ? "bind failed" : nil,
+            footprint: 12_000_000,
+            peakFootprint: 14_000_000,
+            authorizedMacIPs: [samplePeer.ip]
+        ))
+        return true
+    }
+    #endif
 
     private func reloadSavedFiles() async {
         let currentInbox = inbox
@@ -954,8 +1190,8 @@ struct TailscaleSettingsView: View {
         proxyNotice = nil
         proxyError = nil
         do {
-            proxyStatus = try await TunnelProxyProvisioner.openInnerNow()
-            proxyNotice = t("Inner link opened.", "안쪽 연결을 열었습니다.")
+            proxySync.applyDirect(try await TunnelProxyProvisioner.openInnerNow())
+            proxyNotice = AppStrings.text("tailscaleRelayOpenLinkSuccess", defaultValue: "Control link opened.")
         } catch {
             if networkPath == .cellularOnly {
                 proxyError = t(
@@ -979,14 +1215,14 @@ struct TailscaleSettingsView: View {
         let currentlyEnabled = isPeerEnabled(peer.ip)
         do {
             if currentlyEnabled {
-                proxyStatus = try await TunnelProxyProvisioner.revokeMacPeer(ip: peer.ip)
+                proxySync.applyDirect(try await TunnelProxyProvisioner.revokeMacPeer(ip: peer.ip))
                 proxyNotice = t(
                     "Removed access for \(peer.name).",
                     "\(peer.name) 허용을 해제했습니다."
                 )
             } else {
                 let result = try await TunnelProxyProvisioner.authorizeMacPeer(peer)
-                proxyStatus = result.status
+                proxySync.applyDirect(result.status)
                 onMacPeerAuthorized?(peer)
                 proxyNotice = t(
                     "\(peer.name): ready to claim within 10 minutes.",
@@ -1071,11 +1307,14 @@ struct TailscaleSettingsView: View {
             show(current)
             await loadTaildrop(ipc)
             isEnrolled = (try? ControlTrustStore.default.load()) != nil
+            let proxyToken = proxySync.beginFetch()
+            let fetchedProxy: TunnelProxyStatus?
             if let synced = await TunnelProxyProvisioner.syncIfReady() {
-                proxyStatus = synced
+                fetchedProxy = synced
             } else {
-                proxyStatus = try? await ipc.proxyStatus()
+                fetchedProxy = try? await ipc.proxyStatus()
             }
+            proxySync.applyFetched(fetchedProxy, startedAt: proxyToken)
             if let state = status?.state, TunnelIPC.shouldEnableOnDemand(tailscaleState: state) {
                 try? await TunnelIPC.setOnDemand(active, enabled: true)
             }
@@ -1121,6 +1360,7 @@ struct TailscaleSettingsView: View {
             vpnStatus = active.connection.status
             if vpnStatus != .connected {
                 status = nil
+                proxySync.clear()
                 taildrop = nil
             }
             if let onDemandError {

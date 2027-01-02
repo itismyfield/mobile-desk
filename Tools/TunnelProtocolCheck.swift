@@ -195,9 +195,198 @@ enum TunnelProtocolCheck {
         try expect(updates == 1 && left.asked == 1, "leaving the screen ends the wait")
     }
 
+    @MainActor
+    private static func relayStatusAndPauseSync() async throws {
+        func proxy(
+            innerConnected: Bool = true,
+            controlPaused: Bool = false,
+            clientAttached: Bool = false,
+            attachedPeerIP: String? = nil,
+            listenError: String? = nil
+        ) -> TunnelProxyStatus {
+            TunnelProxyStatus(
+                innerConnected: innerConnected,
+                innerUptimeSecs: innerConnected ? 42 : 0,
+                reconnectCount: 0,
+                controlPaused: controlPaused,
+                clientAttached: clientAttached,
+                attachedPeerIP: attachedPeerIP,
+                configured: true,
+                listenPort: 49202,
+                listenError: listenError,
+                footprint: 1,
+                peakFootprint: 1,
+                authorizedMacIPs: ["100.64.0.10"]
+            )
+        }
+
+        try expect(
+            TunnelProxyRelayState.resolve(
+                vpnConnected: true, isEnrolled: true,
+                proxyStatus: proxy(innerConnected: true, controlPaused: true),
+                needsAirplaneMode: false
+            ) == .paused,
+            "paused wins over connected"
+        )
+        try expect(
+            TunnelProxyRelayState.resolve(
+                vpnConnected: true, isEnrolled: true,
+                proxyStatus: proxy(innerConnected: false, controlPaused: true),
+                needsAirplaneMode: true
+            ) == .paused,
+            "paused wins over link not open on cellular"
+        )
+        try expect(
+            TunnelProxyRelayState.resolve(
+                vpnConnected: true, isEnrolled: true,
+                proxyStatus: proxy(innerConnected: true, controlPaused: false),
+                needsAirplaneMode: true
+            ) == .ready,
+            "ready when connected, enrolled, inner link open, and not paused"
+        )
+        try expect(
+            TunnelProxyRelayState.resolve(
+                vpnConnected: true, isEnrolled: true,
+                proxyStatus: proxy(innerConnected: false, controlPaused: false),
+                needsAirplaneMode: true
+            ) == .linkNotOpen(needsAirplaneMode: true),
+            "cellular without inner link asks for Airplane Mode toggle"
+        )
+        try expect(
+            TunnelProxyRelayState.resolve(
+                vpnConnected: true, isEnrolled: true,
+                proxyStatus: proxy(innerConnected: false, controlPaused: false),
+                needsAirplaneMode: false
+            ) == .linkNotOpen(needsAirplaneMode: false),
+            "non-cellular without inner link does not ask for Airplane Mode"
+        )
+        try expect(
+            TunnelProxyRelayState.resolve(
+                vpnConnected: true, isEnrolled: true,
+                proxyStatus: nil,
+                needsAirplaneMode: true
+            ) == .linkNotOpen(needsAirplaneMode: false),
+            "unloaded proxy status does not flash Airplane Mode hint early"
+        )
+        try expect(
+            TunnelProxyRelayState.resolve(
+                vpnConnected: false, isEnrolled: true,
+                proxyStatus: nil,
+                needsAirplaneMode: true
+            ) == .vpnOff,
+            "disconnected VPN reports vpnOff"
+        )
+        try expect(
+            TunnelProxyRelayState.resolve(
+                vpnConnected: true, isEnrolled: false,
+                proxyStatus: proxy(innerConnected: true, controlPaused: false),
+                needsAirplaneMode: false
+            ) == .enrollmentRequired,
+            "unenrolled device requires enrollment"
+        )
+        try expect(
+            TunnelProxyRelayState.resolve(
+                vpnConnected: true, isEnrolled: true,
+                proxyStatus: proxy(innerConnected: false, controlPaused: false, listenError: "bind failed"),
+                needsAirplaneMode: false
+            ) == .listenerError,
+            "listener error takes precedence when VPN is connected"
+        )
+
+        let attached = proxy(innerConnected: true, controlPaused: false, clientAttached: true, attachedPeerIP: "100.64.0.10")
+        let pausedCopy = attached.withControlPaused(true)
+        try expect(
+            pausedCopy.controlPaused && pausedCopy.innerConnected && !pausedCopy.clientAttached
+                && pausedCopy.attachedPeerIP == nil && pausedCopy.authorizedMacIPs == ["100.64.0.10"],
+            "withControlPaused(true) detaches active client while preserving link and peers"
+        )
+        let resumedCopy = pausedCopy.withControlPaused(false)
+        try expect(!resumedCopy.controlPaused && resumedCopy.innerConnected, "withControlPaused(false) clears pause")
+
+        var sync = TunnelProxyStatusSync()
+        sync.applyDirect(attached)
+        let staleRefreshToken = sync.beginFetch()
+        sync.applyPauseChange(true)
+        try expect(sync.status?.controlPaused == true, "stop updates cached status immediately")
+        try expect(!sync.applyFetched(attached, startedAt: staleRefreshToken),
+                   "stale refresh started before Stop cannot overwrite paused state")
+        try expect(sync.status?.controlPaused == true, "paused state survives late refresh")
+
+        let postStopToken = sync.beginFetch()
+        sync.applyPauseChange(false)
+        let resumed = proxy(innerConnected: true, controlPaused: false)
+        sync.applyDirect(resumed)
+        try expect(!sync.applyFetched(pausedCopy, startedAt: postStopToken),
+                   "late post-Stop fetch cannot overwrite subsequent Resume")
+        try expect(sync.status?.controlPaused == false, "resumed state survives late Stop fetch")
+
+        var coldSync = TunnelProxyStatusSync()
+        let initialToken = coldSync.beginFetch()
+        coldSync.applyPauseChange(true)
+        try expect(!coldSync.applyFetched(attached, startedAt: initialToken),
+                   "Stop during initial load invalidates pre-Stop initial fetch")
+        let afterStopToken = coldSync.beginFetch()
+        try expect(coldSync.applyFetched(pausedCopy, startedAt: afterStopToken),
+                   "fresh fetch started after Stop populates paused status")
+        try expect(coldSync.status?.controlPaused == true, "cold sync ends in paused state")
+
+        let beforeDisconnectToken = coldSync.beginFetch()
+        coldSync.clear()
+        try expect(coldSync.status == nil, "clear wipes cached proxy status on VPN stop")
+        try expect(!coldSync.applyFetched(resumed, startedAt: beforeDisconnectToken),
+                   "in-flight fetch before VPN stop cannot repopulate status after clear")
+
+        var shouldRejectPause = false
+        let ipc = TunnelIPC(ports: { _ in nil }) { data in
+            guard case .setMacControlPaused = try JSONDecoder().decode(TunnelCommand.self, from: data) else {
+                throw Failure(check: "unexpected command in pause stream check")
+            }
+            let reply: TunnelReply = shouldRejectPause ? .rejected(.unavailable) : .macControlUpdated
+            return try JSONEncoder().encode(reply)
+        }
+
+        let streamA = TunnelIPC.macControlPauseChanges()
+        let streamB = TunnelIPC.macControlPauseChanges()
+        var receivedA: [Bool] = []
+        var receivedB: [Bool] = []
+        let readerA = Task {
+            for await paused in streamA {
+                receivedA.append(paused)
+                if receivedA.count == 2 { break }
+            }
+        }
+        let readerB = Task {
+            for await paused in streamB {
+                receivedB.append(paused)
+                break
+            }
+        }
+        await Task.yield()
+
+        shouldRejectPause = true
+        var rejectedThrew = false
+        do {
+            try await ipc.setMacControlPaused(true)
+        } catch ControlRouteError.tunnelUnavailable {
+            rejectedThrew = true
+        }
+        try expect(rejectedThrew, "rejected pause throws")
+        await Task.yield()
+        try expect(receivedA.isEmpty && receivedB.isEmpty, "failed pause emits no event")
+
+        shouldRejectPause = false
+        try await ipc.setMacControlPaused(true)
+        await readerB.value
+        try await ipc.setMacControlPaused(false)
+        await readerA.value
+        try expect(receivedA == [true, false], "live pause stream delivers Stop then Resume in order")
+        try expect(receivedB == [true], "second subscriber receives Stop and cleanly unsubscribes")
+    }
+
     static func main() async throws {
         try connectionEdge()
         try await statusWait()
+        try await relayStatusAndPauseSync()
         let grant = TunnelGrant(grantID: UUID(), expiresAt: .now + .seconds(30), ports: ports)
         let proxyConfig = TunnelProxyConfiguration(
             trustData: Data([1, 2, 3]),

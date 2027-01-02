@@ -297,6 +297,90 @@ struct TunnelProxyStatus: Codable, Sendable, Equatable {
         authorizedMacIPs = try container.decodeIfPresent([String].self, forKey: .authorizedMacIPs) ?? []
         pendingClaimIPs = try container.decodeIfPresent([String: Int64].self, forKey: .pendingClaimIPs) ?? [:]
     }
+
+    func withControlPaused(_ paused: Bool) -> TunnelProxyStatus {
+        TunnelProxyStatus(
+            innerConnected: innerConnected,
+            innerUptimeSecs: innerUptimeSecs,
+            reconnectCount: reconnectCount,
+            controlPaused: paused,
+            clientAttached: paused ? false : clientAttached,
+            attachedPeerIP: paused ? nil : attachedPeerIP,
+            configured: configured,
+            listenPort: listenPort,
+            listenError: listenError,
+            footprint: footprint,
+            peakFootprint: peakFootprint,
+            authorizedMacIPs: authorizedMacIPs,
+            pendingClaimIPs: pendingClaimIPs
+        )
+    }
+}
+
+enum TunnelProxyRelayState: Equatable, Sendable {
+    case listenerError
+    case enrollmentRequired
+    case vpnOff
+    case paused
+    case ready
+    case linkNotOpen(needsAirplaneMode: Bool)
+
+    static func resolve(
+        vpnConnected: Bool,
+        isEnrolled: Bool,
+        proxyStatus: TunnelProxyStatus?,
+        needsAirplaneMode: Bool
+    ) -> TunnelProxyRelayState {
+        if vpnConnected, let listenError = proxyStatus?.listenError, !listenError.isEmpty {
+            return .listenerError
+        }
+        guard isEnrolled else {
+            return .enrollmentRequired
+        }
+        guard vpnConnected else {
+            return .vpnOff
+        }
+        if proxyStatus?.controlPaused == true {
+            return .paused
+        }
+        if proxyStatus?.innerConnected == true {
+            return .ready
+        }
+        return .linkNotOpen(needsAirplaneMode: proxyStatus?.innerConnected == false && needsAirplaneMode)
+    }
+}
+
+struct TunnelProxyStatusSync: Sendable {
+    private(set) var status: TunnelProxyStatus?
+    private(set) var generation: UInt64 = 0
+
+    mutating func beginFetch() -> UInt64 {
+        generation
+    }
+
+    @discardableResult
+    mutating func applyFetched(_ fetched: TunnelProxyStatus?, startedAt token: UInt64) -> Bool {
+        guard token == generation else { return false }
+        status = fetched
+        return true
+    }
+
+    mutating func applyDirect(_ latest: TunnelProxyStatus?) {
+        generation &+= 1
+        status = latest
+    }
+
+    mutating func applyPauseChange(_ paused: Bool) {
+        generation &+= 1
+        if let current = status {
+            status = current.withControlPaused(paused)
+        }
+    }
+
+    mutating func clear() {
+        generation &+= 1
+        status = nil
+    }
 }
 
 struct NotificationOption: Codable, Sendable, Equatable {

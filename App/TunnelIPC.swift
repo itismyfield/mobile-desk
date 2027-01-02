@@ -441,10 +441,31 @@ final class TunnelIPC: TunnelControlMessenger {
         return serverConfirmed
     }
 
+    private static var macControlPauseObservers: [UUID: AsyncStream<Bool>.Continuation] = [:]
+
+    static func macControlPauseChanges() -> AsyncStream<Bool> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            macControlPauseObservers[id] = continuation
+            continuation.onTermination = { _ in
+                Task { @MainActor in
+                    macControlPauseObservers.removeValue(forKey: id)
+                }
+            }
+        }
+    }
+
+    static func notifyMacControlPauseChanged(_ paused: Bool) {
+        for continuation in macControlPauseObservers.values {
+            continuation.yield(paused)
+        }
+    }
+
     func setMacControlPaused(_ paused: Bool) async throws {
         guard case .macControlUpdated = try await send(.setMacControlPaused(paused)) else {
             throw ControlRouteError.tunnelUnavailable
         }
+        Self.notifyMacControlPauseChanged(paused)
     }
 
     func setCallActive(_ active: Bool) async throws {
