@@ -45,6 +45,7 @@ A step is an object with exactly one of these:
 | `start` | name | Starts a timer. |
 | `stop` | name | Stops the timer that `start` began and records the seconds. |
 | `clear_calculator` | `true` | Opens Calculator and clears it, so an old result cannot pass the check. |
+| `restart` | `true` | Quits Mobile Desk and opens it again. The iPad does not restart. |
 
 In Screen control calls built with `MOBILE_DESK_DEVICE_CHECK`, a `say` value starting with `말하듯:` streams the remaining words one by one (after a 1 second lead-in, 300 ms per word) through `DictationEndpoint` with early app opening enabled, while `말하듯 기준:` streams the exact same words with early app opening disabled. Ambient microphone speech stays ignored outside that replay cycle. The call screen displays a diagnostic line `E on|off speech=<ms> open=<ms> next=<ms> opens=<count>` where `open` and `next` are measured relative to the end of speech (negative means before speech ended).
 

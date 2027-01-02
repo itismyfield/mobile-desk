@@ -9,6 +9,7 @@ struct ChatMessageList: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var openMessages: Set<String> = []
+    @State private var position = ScrollPosition(idType: String.self)
 
     let model: ChatModel
     let voice: Voice
@@ -23,6 +24,7 @@ struct ChatMessageList: View {
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             ScrollViewReader { proxy in
+                let conversationKey = model.currentConversationKey
                 ScrollView {
                     if dynamicTypeSize.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: 14) {
@@ -35,8 +37,10 @@ struct ChatMessageList: View {
                         .onGeometryChange(for: CGFloat.self) { geo in
                             geo.frame(in: .named(Self.scrollSpaceName)).maxY
                         } action: { maxY in
-                            model.scroll.contentMaxY = maxY
-                            updateNearBottomFromGeometry()
+                            guard conversationKey == model.currentConversationKey else { return }
+                            if model.scroll.updateContentMaxY(maxY) {
+                                handleReachedBottom()
+                            }
                         }
                     } else {
                         LazyVStack(alignment: .leading, spacing: 14) {
@@ -49,21 +53,35 @@ struct ChatMessageList: View {
                         .onGeometryChange(for: CGFloat.self) { geo in
                             geo.frame(in: .named(Self.scrollSpaceName)).maxY
                         } action: { maxY in
-                            model.scroll.contentMaxY = maxY
-                            updateNearBottomFromGeometry()
+                            guard conversationKey == model.currentConversationKey else { return }
+                            if model.scroll.updateContentMaxY(maxY) {
+                                handleReachedBottom()
+                            }
                         }
                     }
                 }
                 .coordinateSpace(name: Self.scrollSpaceName)
+                .accessibilityIdentifier("chatScroll")
                 .onGeometryChange(for: CGFloat.self) { geo in
                     geo.size.height
                 } action: { height in
-                    model.scroll.viewportHeight = height
-                    updateNearBottomFromGeometry()
+                    let keepsBottom = !search.isActive
+                        && !rows.isEmpty
+                        && openMessages.isEmpty
+                        && (composerFocused || model.notice != nil || model.offlineCache)
+                    if model.scroll.updateViewportHeight(height, keepsBottom: keepsBottom) {
+                        handleReachedBottom()
+                    }
                 }
+                .scrollPosition($position)
                 .defaultScrollAnchor(.bottom)
                 .defaultScrollAnchor(openMessages.isEmpty ? .bottom : .top, for: .sizeChanges)
                 .onChange(of: model.currentConversationKey) { openMessages = [] }
+                .onChange(of: composerFocused) { _, focused in
+                    if focused {
+                        model.scroll.keepBottomOnFocus(canScroll: !search.isActive && !rows.isEmpty && openMessages.isEmpty)
+                    }
+                }
                 .scrollDismissesKeyboard(.interactively)
                 .onAppear {
                     performPendingScroll(using: proxy)
@@ -71,7 +89,7 @@ struct ChatMessageList: View {
                 .onChange(of: model.scroll.requestToken) { _, _ in
                     performPendingScroll(using: proxy)
                 }
-                .id(model.currentConversationKey)
+                .id(conversationKey)
                 .onDisappear {
                     model.scroll.stopSettling()
                 }
@@ -100,15 +118,7 @@ struct ChatMessageList: View {
                 .padding(.top, 4)
         }
 
-        if model.offlineCache {
-            ChatOfflineBanner(model: model)
-        }
-
         ChatMissingSelectionBanner(model: model, showingAgentPicker: $showingAgentPicker)
-
-        if let notice = model.notice {
-            ChatNoticeBanner(model: model, key: notice)
-        }
 
         if model.nextBefore != nil && !model.hasMissingSelection && !search.isActive {
             loadOlderButton
@@ -209,24 +219,37 @@ struct ChatMessageList: View {
         model.scroll.stopSettling()
 
         if target == ChatScroll.bottomID {
-            guard let resolvedID = lastRowID else { return }
+            guard lastRowID != nil else {
+                model.scroll.finishPinning()
+                return
+            }
             if animated {
                 withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-                    proxy.scrollTo(resolvedID, anchor: .bottom)
+                    position.scrollTo(edge: .bottom)
                 }
+            } else {
+                position.scrollTo(edge: .bottom)
             }
             model.scroll.settle {
-                for _ in 0..<3 {
-                    try? await Task.sleep(for: .milliseconds(150))
+                defer {
+                    if model.scroll.requestToken == requestToken {
+                        model.scroll.finishPinning()
+                    }
+                }
+                for _ in 0..<4 {
+                    try? await Task.sleep(for: .milliseconds(120))
                     guard !Task.isCancelled,
                           model.scroll.requestToken == requestToken,
                           model.currentConversationKey == conversationKey,
                           let latestID = lastRowID else {
                         return
                     }
-                    if !model.scroll.isNearBottom || model.scroll.visibleMessageMidY[latestID] == nil {
-                        proxy.scrollTo(latestID, anchor: .bottom)
-                    } else {
+                    let needsScroll = model.scroll.pinningToBottom
+                        ? !model.scroll.isSettledAtBottom
+                        : !model.scroll.isNearBottom
+                    if needsScroll || model.scroll.visibleMessageMidY[latestID] == nil {
+                        position.scrollTo(edge: .bottom)
+                    } else if !model.scroll.pinningToBottom {
                         return
                     }
                 }
@@ -244,19 +267,13 @@ struct ChatMessageList: View {
         model.isSelectedAgentWorking ? Self.workingStatusID : rows.last?.id
     }
 
-    private func updateNearBottomFromGeometry() {
-        guard let near = model.scroll.isAtBottomOfContent else { return }
-        if near != model.scroll.isNearBottom {
-            model.scroll.isNearBottom = near
-        }
-        if near {
-            if model.scroll.hasUnreadBelow {
-                withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-                    model.scroll.hasUnreadBelow = false
-                }
+    private func handleReachedBottom() {
+        if model.scroll.hasUnreadBelow {
+            withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
+                model.scroll.hasUnreadBelow = false
             }
-            model.markLatestAssistantReadIfNeeded()
         }
+        model.markLatestAssistantReadIfNeeded()
     }
 
     private var loadOlderButton: some View {

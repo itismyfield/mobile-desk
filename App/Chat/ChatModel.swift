@@ -24,6 +24,7 @@ final class ChatModel {
     var selectedChannelID: String?
     private(set) var conversation: Conversation
     var pairing: BridgePairing?
+    var pairingError = false
     var working = false
     @ObservationIgnored private(set) var isOpen = false
     @ObservationIgnored var initialLoaded = false
@@ -31,6 +32,9 @@ final class ChatModel {
     @ObservationIgnored var attachmentTargetConversation: Conversation?
     @ObservationIgnored var work: Task<Void, Never>?
     @ObservationIgnored private var olderWork: Task<Void, Never>?
+    #if DEBUG
+    @ObservationIgnored private var demoFailsSendOffline = false
+    #endif
 
     init(conversations: Conversations, navigationRouter: ChatNavigationRouter) {
         self.conversations = conversations
@@ -411,7 +415,19 @@ final class ChatModel {
     }
 
     func sendDraft() {
+        #if DEBUG
+        if isDemo {
+            guard demoFailsSendOffline, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            onEvent(.endEditing)
+            onEvent(.stopVoice)
+            conversations.offlineCache = true
+            conversation.notice = "bridgeSendFailed"
+            onEvent(.sendFailed)
+            return
+        }
+        #else
         guard !isDemo else { return }
+        #endif
         currentConversationTarget?.send(from: self)
     }
 
@@ -469,8 +485,10 @@ final class ChatModel {
     func showDemo(
         _ snapshot: BridgeCacheSnapshot,
         card: AgentCard?,
-        showsWorkingStatus: Bool = false
+        showsWorkingStatus: Bool = false,
+        failsSendOffline: Bool = false
     ) {
+        demoFailsSendOffline = failsSendOffline
         conversations.demoSnapshot = snapshot
         conversations.add(self)
         bridgeAddress = snapshot.bridgeURL ?? ""

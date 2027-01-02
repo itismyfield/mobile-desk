@@ -92,7 +92,11 @@ private final class DeviceEngine: @unchecked Sendable {
     private let lock = NSLock()
     private var log = [String]()
     private var releasedSeeds = 0
-    @MainActor var missingTrust = false
+    private var trustMissing = false
+    var missingTrust: Bool {
+        get { lock.withLock { trustMissing } }
+        set { lock.withLock { trustMissing = newValue } }
+    }
     var seedCloseCount: Int { lock.withLock { releasedSeeds } }
     private var requests = [ControlEngineBridge.Request]()
     private let generation = UUID()
@@ -372,6 +376,7 @@ private final class Devices: CallAudioActivator, TunnelControlMessenger, CallTra
                 self.micRequests += 1
                 return self.micAllowed
             },
+            isDeviceEnrolled: { !(engine?.missingTrust ?? false) },
             defaults: defaults,
             isLiveCallSupported: live, tunnel: tunnel, controlDriver: engine == nil ? self : nil,
             loadContext: contextLoader,
@@ -1966,11 +1971,11 @@ private enum CallRuntimeCheck {
         let next = Capture()
         final class Flag { var value = true }
         let interactiveNow = Flag()
+        engine.missingTrust = true
         await runtime.startScreenShare(canInteract: { interactiveNow.value }, capture: next.start)
         interactiveNow.value = false
         next.ready(layout)
         try await eventually("direct screen call while inactive") { runtime.hasSession && !runtime.connecting }
-        engine.missingTrust = true
         let denied = await runtime.execute(.home)
         guard case .blocked(.trustRejected, let report) = denied else {
             throw Failure(scenario: "missing trust", line: #line)

@@ -27,6 +27,7 @@ private actor Server {
     private var histories: [String: [BridgeMessage]] = [:]
     private var nextTurnID = "turn-new"
     private var statuses: [String: (code: Int, error: String)] = [:]
+    private var nonJSONResponse: [String: (code: Int, body: String)] = [:]
     private var held: Set<String> = []
     private var answersToHold: Set<String> = []
     private(set) var heldAnswers = 0
@@ -50,6 +51,9 @@ private actor Server {
     func setStatus(_ code: Int?, error: String = "failed", for route: String) {
         statuses[route] = code.map { ($0, error) }
     }
+    func setRawResponse(_ response: (code: Int, body: String)?, for route: String) {
+        nonJSONResponse[route] = response
+    }
     func hold(_ key: String) { held.insert(key) }
     func release(_ key: String) { held.remove(key) }
     func holdAnswer(_ key: String) { answersToHold.insert(key) }
@@ -62,7 +66,7 @@ private actor Server {
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         let segments = url.path.split(separator: "/").map(String.init)
         let last = segments.last ?? ""
-        let known = ["redeem", "messages", "agents", "events", "stop", "new-conversation", "conversation-settings", "model"]
+        let known = ["pairings", "redeem", "messages", "agents", "events", "stop", "new-conversation", "conversation-settings", "model"]
         let route = "\(method) \(known.contains(last) ? last : "grant")"
         requests[route, default: 0] += 1
         if offline { throw URLError(.notConnectedToInternet) }
@@ -85,6 +89,9 @@ private actor Server {
             try? await Task.sleep(for: .milliseconds(2))
         }
         if last == "messages", method == "POST", let origin = body?["origin_id"] as? String { origins.append(origin) }
+        if let raw = nonJSONResponse[route] {
+            return try reply(raw.body, raw.code)
+        }
         if let status = statuses[route] ?? statuses["\(route) \(key)"] {
             return try reply(#"{"error":"\#(status.error)"}"#, status.code)
         }
@@ -310,12 +317,14 @@ private enum ChatModelCheck {
         try await failedSends(folder)
         try await failures(folder)
         try await readingPosition(folder)
+        try scrollKeepsBottomWhenViewportShrinks()
         try await olderMessages(folder)
         try await longAbsence(folder)
         try await longAbsenceAfterSending(folder)
         try await longAbsenceWhileLoadingOlder(folder)
         try await attachments(folder)
         try await connecting(folder)
+        try await pairingFailures(folder)
         try await sharedAccess(folder)
         try await conversationControls(folder)
         try await pressResults(folder)
@@ -866,6 +875,45 @@ private enum ChatModelCheck {
         try expect(f.model.scroll.takePendingTarget() == "t1:assistant" && !f.model.scroll.isNearBottom, "returning goes back to the reading position")
     }
 
+    private static func scrollKeepsBottomWhenViewportShrinks() throws {
+        let scroll = ChatScroll()
+        _ = scroll.updateViewportHeight(650, keepsBottom: true)
+        _ = scroll.updateContentMaxY(645)
+        try expect(scroll.isNearBottom && scroll.takePendingTarget() == nil, "starting at the bottom needs no extra scroll")
+
+        _ = scroll.updateViewportHeight(646, keepsBottom: true)
+        try expect(!scroll.pinningToBottom && scroll.takePendingTarget() == nil, "small bar jitter does not trigger a bottom scroll")
+        _ = scroll.updateViewportHeight(650, keepsBottom: true)
+
+        scroll.keepBottomOnFocus(canScroll: true)
+        try expect(scroll.pinningToBottom && scroll.takePendingTarget() == ChatScroll.bottomID, "focusing the composer while near bottom pins to bottom")
+
+        _ = scroll.updateViewportHeight(500, keepsBottom: true)
+        try expect(scroll.isNearBottom && scroll.pinningToBottom && scroll.takePendingTarget() == ChatScroll.bottomID, "shrinking viewport mid-animation stays near bottom and re-requests bottom")
+
+        _ = scroll.updateViewportHeight(350, keepsBottom: true)
+        try expect(scroll.isNearBottom && scroll.pinningToBottom && scroll.takePendingTarget() == ChatScroll.bottomID, "final keyboard height keeps bottom pinned without flashing scroll button")
+
+        _ = scroll.updateContentMaxY(350)
+        try expect(scroll.isNearBottom && !scroll.pinningToBottom, "reaching the new bottom clears pinning")
+
+        _ = scroll.updateContentMaxY(560)
+        try expect(!scroll.isNearBottom, "scrolling up while keyboard is open leaves bottom")
+
+        scroll.keepBottomOnFocus(canScroll: true)
+        try expect(!scroll.pinningToBottom && scroll.takePendingTarget() == nil, "focusing while scrolled up does not jump to bottom")
+
+        _ = scroll.updateViewportHeight(300, keepsBottom: true)
+        try expect(!scroll.isNearBottom && !scroll.pinningToBottom && scroll.takePendingTarget() == nil, "shrinking viewport while scrolled up preserves reading position")
+
+        _ = scroll.updateViewportHeight(650, keepsBottom: true)
+        _ = scroll.updateContentMaxY(645)
+        try expect(scroll.isNearBottom, "returning to bottom restores near-bottom state")
+        _ = scroll.updateViewportHeight(350, keepsBottom: true)
+        _ = scroll.updateContentMaxY(700)
+        try expect(!scroll.pinningToBottom && !scroll.isNearBottom, "manually dragging up during settle cancels pinning")
+    }
+
     private static func olderMessages(_ folder: URL) async throws {
         let f = try await Fixture(folder)
         await f.server.setMessages([message("t2", "assistant", "two", minute: 2)], for: "alpha")
@@ -990,6 +1038,40 @@ private enum ChatModelCheck {
         try await eventually("disconnecting ends") { !f.model.busy }
         try expect(!f.model.connected && f.model.messages.isEmpty && f.model.notice == "deviceRevoked", "disconnecting clears the chat")
         try expect(outcomes() == ["sendFailed", "sent", "sent"], "disconnecting reports success once")
+    }
+
+    private static func pairingFailures(_ folder: URL) async throws {
+        let f = try await Fixture(folder, paired: false)
+        await f.model.load()
+
+        f.model.bridgeAddress = "not-a-url"
+        f.model.beginPairing()
+        try await eventually("invalid url fails") { !f.model.busy }
+        try expect(f.model.notice == "bridgeInvalidAddress" && f.count("sendFailed") == 1, "an invalid address explains itself")
+
+        f.model.bridgeAddress = "https://nope.invalid:8446"
+        await f.server.setOffline(true)
+        f.model.beginPairing()
+        try await eventually("unreachable bridge fails") { !f.model.busy }
+        try expect(f.model.notice == "bridgeServerUnreachable" && f.count("sendFailed") == 2, "an unreachable bridge says the server could not be reached")
+
+        await f.server.setOffline(false)
+        await f.server.setStatus(404, for: "POST pairings")
+        f.model.beginPairing()
+        try await eventually("404 non-bridge fails") { !f.model.busy }
+        try expect(f.model.notice == "bridgeServerUnreachable" && f.count("sendFailed") == 3, "a non-bridge 404 says the server could not be reached")
+
+        await f.server.setStatus(nil, for: "POST pairings")
+        await f.server.setRawResponse((200, "<html>hello</html>"), for: "POST pairings")
+        f.model.beginPairing()
+        try await eventually("html non-bridge fails") { !f.model.busy }
+        try expect(f.model.notice == "bridgeServerUnreachable" && f.count("sendFailed") == 4, "a non-bridge HTML response says the server could not be reached")
+
+        await f.server.setRawResponse(nil, for: "POST pairings")
+        await f.server.setStatus(429, for: "POST pairings")
+        f.model.beginPairing()
+        try await eventually("rate limited pairing fails") { !f.model.busy }
+        try expect(f.model.notice == "bridgeRateLimited" && f.count("sendFailed") == 5, "rate limiting keeps its specific notice")
     }
 
     private static func sharedAccess(_ folder: URL) async throws {
