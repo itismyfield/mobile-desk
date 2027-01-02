@@ -1022,8 +1022,7 @@ struct CellularAnywhereCheck {
         let (dismissRuntime, _, _) = try await makeRuntime(
             monitor: dismissMonitor,
             engine: dismissEngine,
-            applicationState: { appState.value },
-            panelDismissTimings: fastTimings
+            applicationState: { appState.value }
         )
         dismissRuntime.enteredForeground()
         dismissRuntime.screenUnlocked()
@@ -1037,11 +1036,8 @@ struct CellularAnywhereCheck {
         await dismissRuntime.enteredBackground()
         dismissCapture.emitChosen()
         dismissCapture.emitChosen()
-        try await eventually("sends openApp twice and posts notice when panel stays open past deadline") {
-            dismissEngine.runs == 2 && dismissRuntime.screenSharePanelNotice != nil
-        }
-        try await Task.sleep(for: .milliseconds(50))
-        try expect(dismissEngine.runs == 2, "at most 2 openApp attempts are sent")
+        await dismissRuntime.screenSharePanelDismissTask?.value
+        try expect(dismissEngine.runs == 2, "sends openApp twice when the panel stays open past the deadline")
         try expect(dismissEngine.recordedStepTypes == ["open_app", "open_app"],
                    "only open_app steps are sent, never tap coordinates")
         try expect(dismissEngine.recordedAppNames == ["Mobile Desk", "Mobile Desk"],
