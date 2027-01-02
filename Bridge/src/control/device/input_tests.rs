@@ -6,7 +6,7 @@ use mobile_desk_control::input::{HID_READY_WAIT, Panel};
 use serde_json::json;
 use tokio::time::Instant;
 
-fn session(peer: &HidPeer) -> LiveDeviceSession {
+pub(super) fn session(peer: &HidPeer) -> LiveDeviceSession {
     LiveDeviceSession {
         transport: None,
         display: DisplayMetrics {
@@ -29,6 +29,7 @@ fn session(peer: &HidPeer) -> LiveDeviceSession {
         screenshot_command: None,
         screen_text: Arc::default(),
         hid_peer: Some(peer.clone()),
+        reader_peer: None,
     }
 }
 

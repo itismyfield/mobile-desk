@@ -39,6 +39,7 @@ final class CallRuntimeTestHarness {
     func recordRejection(_ reason: SkydiveRejectionReason) { diagnostics.recordRejection(reason) }
     func recordVideoFrameSent() { diagnostics.videoFramesSent += 1 }
     func recordGeometry(_ detail: String) { diagnostics.recordGeometry(detail) }
+    func recordSharePanel(_ line: String) { diagnostics.recordSharePanel(line) }
     func recordResultsSent(_ count: Int) { diagnostics.resultsSent += count }
     func recordRemoteError(code: String, param: String?) {
         diagnostics.remoteErrorCode = param.map { "\(code)(\($0))" } ?? code

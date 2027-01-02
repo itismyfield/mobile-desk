@@ -181,6 +181,12 @@ struct MementoView: View {
         }
     }
 
+    private var searchTerm: String? {
+        guard !settings.endpoint.isEmpty else { return nil }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? nil : term
+    }
+
     private var querySection: some View {
         Section {
             Text(verbatim: profileText(
@@ -191,11 +197,13 @@ struct MementoView: View {
             .foregroundStyle(.secondaryText)
 
             TextField("mementoQuery", text: $query)
+                .submitLabel(.search)
+                .onSubmit(submitQuery)
                 .accessibilityIdentifier("mementoQuery")
                 .onChange(of: query) { clearQueryResult() }
 
-            Button("mementoSearch") { submitQuery() }
-                .disabled(settings.endpoint.isEmpty || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("mementoSearch", action: submitQuery)
+                .disabled(searchTerm == nil)
                 .accessibilityIdentifier("mementoSearch")
 
             if let queryResult {
@@ -238,7 +246,11 @@ struct MementoView: View {
                     Button(role: .destructive) {
                         pendingDelete = item
                     } label: {
-                        Label(deleteTitle("삭제", "Delete"), systemImage: "trash")
+                        Label {
+                            Text(verbatim: deleteTitle("삭제", "Delete"))
+                        } icon: {
+                            Image(systemName: "trash").foregroundStyle(.dangerText)
+                        }
                     }
                     .accessibilityIdentifier("mementoDelete-\(item.id)")
                 }
@@ -410,9 +422,7 @@ struct MementoView: View {
     }
 
     private func submitQuery() {
-        guard work == nil else { return }
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return }
+        guard work == nil, let term = searchTerm else { return }
         clearQueryResult()
         status = nil
         success = nil
