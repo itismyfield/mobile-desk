@@ -335,6 +335,21 @@ enum TunnelProtocolCheck {
         try expect(settings.dnsSettings?.matchDomains == ["lab.test"], "split DNS")
         let unlogged = NetworkPlan()
         let tailPlan = NetworkPlan(addresses: [tail], routes: ["100.64.0.0/10"])
+        var updates = NetworkPlanUpdates()
+        updates.desired = plan
+        try expect(updates.begin() == plan, "install routes and DNS")
+        try expect(updates.finish(plan, succeeded: false) == .retry, "retry failed settings without another engine update")
+        try expect(updates.applied == unlogged && updates.begin() == plan, "retry the uncommitted plan")
+        try expect(updates.finish(plan, succeeded: true) == .done && updates.applied == plan, "commit the retry")
+        try expect(updates.begin() == nil, "no duplicate after success")
+        updates.desired = unlogged
+        try expect(updates.begin() == unlogged, "start removing routes")
+        updates.desired = tailPlan
+        try expect(updates.begin() == nil, "serialize settings updates")
+        try expect(updates.finish(unlogged, succeeded: false) == .applyLatest, "supersede failed settings immediately")
+        try expect(updates.begin() == tailPlan, "apply only the latest settings")
+        updates.desired = plan
+        try expect(updates.finish(tailPlan, succeeded: false) == .done, "no retry after reverting to the applied plan")
         let conflict = NetworkPlan(routes: ["10.7.0.0/24"])
         try expect(NetworkPlan.isLocalReady(bridgeActive: true, desired: unlogged, applied: unlogged), "unlogged local ready")
         try expect(NetworkPlan.isLocalReady(bridgeActive: true, desired: tailPlan, applied: unlogged), "local ready while applying tailscale")

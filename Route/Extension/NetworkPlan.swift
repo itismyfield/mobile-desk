@@ -88,3 +88,24 @@ extension NetworkPlan {
         return settings
     }
 }
+
+struct NetworkPlanUpdates {
+    enum FollowUp { case done, applyLatest, retry }
+
+    var desired = NetworkPlan()
+    private(set) var applied = NetworkPlan()
+    private var applying = false
+
+    mutating func begin() -> NetworkPlan? {
+        guard !applying, desired != applied else { return nil }
+        applying = true
+        return desired
+    }
+
+    mutating func finish(_ plan: NetworkPlan, succeeded: Bool) -> FollowUp {
+        applying = false
+        if succeeded { applied = plan }
+        guard desired != applied else { return .done }
+        return plan == desired ? .retry : .applyLatest
+    }
+}
