@@ -86,8 +86,9 @@ func configuration(r *router.Config, d *dns.OSConfig) networkConfig {
 }
 
 const (
-	proxyPeersStateKey      ipn.StateKey = "proxy.peers.v1"
-	taildropEnabledStateKey ipn.StateKey = "taildrop.enabled.v1"
+	proxyPeersStateKey       ipn.StateKey = "proxy.peers.v1"
+	proxyLinkHistoryStateKey ipn.StateKey = "proxy.link_history.v1"
+	taildropEnabledStateKey  ipn.StateKey = "taildrop.enabled.v1"
 )
 
 type TailscalePeer struct {
@@ -275,6 +276,18 @@ func newNode(dev *mux.Device, store ipn.StateStore, apply func(networkConfig)) (
 			},
 			func(data []byte) error {
 				return store.WriteState(proxyPeersStateKey, data)
+			},
+		)
+		n.relay.SetHistoryStore(
+			func() ([]byte, error) {
+				data, readErr := store.ReadState(proxyLinkHistoryStateKey)
+				if errors.Is(readErr, ipn.ErrStateNotExist) {
+					return nil, nil
+				}
+				return data, readErr
+			},
+			func(data []byte) error {
+				return store.WriteState(proxyLinkHistoryStateKey, data)
 			},
 		)
 	}
@@ -504,9 +517,13 @@ func (n *node) logout() logoutResult {
 }
 
 func (n *node) shutdown() {
+	n.shutdownWithReason("")
+}
+
+func (n *node) shutdownWithReason(reason string) {
 	n.closing.Store(true)
 	if n.relay != nil {
-		n.relay.Close()
+		n.relay.CloseWithReason(reason)
 	}
 	if n.localDialer != nil {
 		n.localDialer.Close()
