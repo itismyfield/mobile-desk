@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/xml"
@@ -43,6 +44,17 @@ func (t *Trust) Clone() *Trust {
 		PeerID:         bytes.Clone(t.PeerID),
 		PeerPublicKey:  ed25519.PublicKey(bytes.Clone(t.PeerPublicKey)),
 	}
+}
+
+func (t *Trust) Equal(other *Trust) bool {
+	if t == nil || other == nil {
+		return t == other
+	}
+	return t.HostID == other.HostID &&
+		subtle.ConstantTimeCompare(t.HostPrivateKey, other.HostPrivateKey) == 1 &&
+		bytes.Equal(t.HostPublicKey, other.HostPublicKey) &&
+		bytes.Equal(t.PeerID, other.PeerID) &&
+		bytes.Equal(t.PeerPublicKey, other.PeerPublicKey)
 }
 
 func ParseTrust(raw []byte) (*Trust, error) {

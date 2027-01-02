@@ -16,6 +16,7 @@ final class CatchUpUITests: XCTestCase {
         XCTAssertTrue(address.isHittable)
         callTab.tap()
         XCTAssertTrue(app.staticTexts["callStatus"].waitForExistence(timeout: 5))
+        NotificationPrompt.dismissAfterOpeningCall()
     }
 
     @MainActor

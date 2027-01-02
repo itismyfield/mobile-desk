@@ -174,6 +174,14 @@ struct TailscaleSettingsView: View {
             Section {
                 relayStatusRow
 
+                if let lastLinkEnd = proxyStatus?.linkEnds.first {
+                    LabeledContent(
+                        t("Last Disconnect", "마지막 끊김"),
+                        value: lastLinkEnd.formattedSummary(isKorean: isKorean)
+                    )
+                    .accessibilityIdentifier("proxyLastLinkEndValue")
+                }
+
                 if isConnected && proxyStatus?.controlPaused == true {
                     Button {
                         Task { await resumeMacControl() }
@@ -935,6 +943,33 @@ struct TailscaleSettingsView: View {
     private func refresh() async {
         #if DEBUG
         if applyRelayDemoIfRequested() { return }
+        if ProcessInfo.processInfo.arguments.contains("-vpn-link-demo") {
+            #if canImport(NetworkExtension)
+            vpnStatus = .connected
+            #endif
+            isEnrolled = true
+            let nowEpoch = Int64(Date().timeIntervalSince1970)
+            proxySync.applyDirect(TunnelProxyStatus(
+                innerConnected: true,
+                innerUptimeSecs: 720,
+                reconnectCount: 2,
+                clientAttached: false,
+                configured: true,
+                listenPort: 49202,
+                footprint: 12_500_000,
+                peakFootprint: 15_000_000,
+                linkEnds: [
+                    TunnelLinkEndRecord(
+                        reason: "vpn_stopped",
+                        detail: "user",
+                        openedAt: nowEpoch - 12_000,
+                        endedAt: nowEpoch - 480,
+                        lifetimeSecs: 11_520
+                    )
+                ]
+            ))
+            return
+        }
         #endif
         isEnrolled = (try? ControlTrustStore.default.load()) != nil
         #if canImport(NetworkExtension)

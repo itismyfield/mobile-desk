@@ -3,6 +3,9 @@ import Foundation
 #if TUNNEL_EXTENSION_CHECK && canImport(UserNotifications)
 import UserNotifications
 #endif
+#if TUNNEL_EXTENSION_CHECK && canImport(NetworkExtension)
+import NetworkExtension
+#endif
 
 @main
 @MainActor
@@ -406,7 +409,22 @@ enum TunnelProtocolCheck {
         try expect(decodedErrStatus.listenError == "tcp4:49202: bind failed" && decodedErrStatus.authorizedMacIPs.isEmpty && decodedErrStatus.pendingClaimIPs.isEmpty, "decode listen_error and default peer fields")
         let statusWithPeers = Data(#"{"inner_connected":true,"inner_uptime_secs":10,"reconnect_count":0,"client_attached":true,"attached_peer_ip":"100.64.0.10","configured":true,"listen_port":49202,"footprint":1,"peak_footprint":2,"authorized_mac_ips":["100.64.0.10"],"pending_claim_ips":{"100.64.0.20":1800000600}}"#.utf8)
         let decodedWithPeers = try JSONDecoder().decode(TunnelProxyStatus.self, from: statusWithPeers)
-        try expect(decodedWithPeers.listenError == nil && decodedWithPeers.attachedPeerIP == "100.64.0.10" && decodedWithPeers.authorizedMacIPs == ["100.64.0.10"] && decodedWithPeers.pendingClaimIPs["100.64.0.20"] == 1800000600, "decode authorizedMacIPs and pendingClaimIPs")
+        try expect(decodedWithPeers.listenError == nil && decodedWithPeers.attachedPeerIP == "100.64.0.10" && decodedWithPeers.authorizedMacIPs == ["100.64.0.10"] && decodedWithPeers.pendingClaimIPs["100.64.0.20"] == 1800000600 && decodedWithPeers.linkEnds.isEmpty, "decode authorizedMacIPs and pendingClaimIPs and empty legacy link_ends")
+        let statusWithLinkEnds = Data(#"{"inner_connected":false,"inner_uptime_secs":0,"reconnect_count":2,"client_attached":false,"configured":true,"listen_port":49202,"footprint":1,"peak_footprint":2,"link_ends":[{"reason":"vpn_stopped","detail":"user","opened_at":1800000000,"ended_at":1800011520,"lifetime_secs":11520},{"reason":"extension_restarted","opened_at":1799990000,"ended_at":1799993600,"lifetime_secs":3600,"approximate":true}]}"#.utf8)
+        let decodedWithLinkEnds = try JSONDecoder().decode(TunnelProxyStatus.self, from: statusWithLinkEnds)
+        try expect(decodedWithLinkEnds.linkEnds.count == 2 && decodedWithLinkEnds.linkEnds[0].reason == "vpn_stopped" && decodedWithLinkEnds.linkEnds[0].detail == "user" && decodedWithLinkEnds.linkEnds[0].lifetimeSecs == 11520 && !decodedWithLinkEnds.linkEnds[0].approximate, "decode exact link_ends record")
+        try expect(decodedWithLinkEnds.linkEnds[1].reason == "extension_restarted" && decodedWithLinkEnds.linkEnds[1].detail == nil && decodedWithLinkEnds.linkEnds[1].approximate, "decode approximate link_ends record")
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let refNow = Date(timeIntervalSince1970: 1800012000)
+        let koSummary = decodedWithLinkEnds.linkEnds[0].formattedSummary(isKorean: true, now: refNow, calendar: utcCal)
+        let enSummary = decodedWithLinkEnds.linkEnds[0].formattedSummary(isKorean: false, now: refNow, calendar: utcCal)
+        try expect(koSummary.contains("VPN 꺼짐") && koSummary.contains("3시간 12분 유지") && koSummary.contains("오늘 "), "Korean exact link end summary: \(koSummary)")
+        try expect(enSummary.contains("VPN stopped") && enSummary.contains("3h 12m") && enSummary.contains("Today "), "English exact link end summary: \(enSummary)")
+        let koApprox = decodedWithLinkEnds.linkEnds[1].formattedSummary(isKorean: true, now: refNow, calendar: utcCal)
+        let enApprox = decodedWithLinkEnds.linkEnds[1].formattedSummary(isKorean: false, now: refNow, calendar: utcCal)
+        try expect(koApprox.contains("확장 재시작") && koApprox.contains("최대 1시간 유지"), "Korean approximate summary: \(koApprox)")
+        try expect(enApprox.contains("Extension restarted") && enApprox.contains("up to 1h"), "English approximate summary: \(enApprox)")
         try expect(samplePeer.dnsName == "macbook-a.tail.ts.net", "TailscalePeer trims trailing dot from dnsName")
         try expect(samplePeer.bridgeHost == "macbook-a.tail.ts.net", "TailscalePeer bridgeHost prefers dnsName")
         let ipOnlyPeer = TailscalePeer(id: "node-ip", name: "Mac-mini", ip: "100.64.0.20", os: "macOS", online: true)
@@ -611,6 +629,12 @@ enum TunnelProtocolCheck {
         try expect(!BackendState(state: "Running").canRequestLogin, "running blocks login request")
         try expect(BackendState(state: "NeedsLogin").canRequestLogin, "needs login allows login request")
         try expect(!BackendState(state: "NeedsLogin", browseURL: "https://login.tailscale.com/a/1").canRequestLogin, "existing url skips login request")
+        try expect(NEProviderStopReason.userInitiated.linkEndDetail == "user", "stop reason user")
+        try expect(NEProviderStopReason.superceded.linkEndDetail == "other_vpn", "stop reason other_vpn")
+        try expect(NEProviderStopReason.appUpdate.linkEndDetail == "app_update", "stop reason app_update")
+        try expect(NEProviderStopReason.configurationDisabled.linkEndDetail == "configuration", "stop reason configuration")
+        try expect(NEProviderStopReason.noNetworkAvailable.linkEndDetail == "no_network", "stop reason no_network")
+        try expect(NEProviderStopReason.idleTimeout.linkEndDetail == "other", "stop reason other")
         #endif
     }
 
