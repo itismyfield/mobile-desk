@@ -27,7 +27,7 @@ Each JSON file here is one check that a runner plays on a test iPad before a cha
 | `numbers` | Random whole numbers, picked again each time the steps are played. Each name is one lowercase letter with its lowest and highest value: `{"a": [12, 31]}`. |
 | `repeat` | How many times to play all the steps, from 1 to 5. The default is 1. |
 
-Write `{a}` in `tap`, `see`, `gone` or `say` to use a number, and `{a*b}` to use a product. A product has no thousands separator, but Calculator shows one, so pick numbers with a product below 1000 or use text that does not depend on it.
+Write `{a}` in `tap`, `see`, `gone`, `type` or `say` to use a number, and `{a*b}` to use a product. A product has no thousands separator, but Calculator shows one, so pick numbers with a product below 1000 or use text that does not depend on it.
 
 ## Steps
 
@@ -35,8 +35,10 @@ A step is an object with exactly one of these:
 
 | Step | Value | What it does |
 | --- | --- | --- |
+| `sample` | `"automations"` | As the first step, launch only the automation screen with a fresh in-memory bridge. Stay in this sample for the entire check. The runner restarts normally on exit, including failure. |
+| `type` | text | Fill the empty editor field named by `into` in the automation sample. |
 | `open` | `"app"`, `"calculator"` or `"safari"` | Opens Mobile Desk or that app. No other app is allowed. |
-| `tap` | pattern | Scrolls until a label matches, then taps it. The runner refuses labels that sign out, delete, pay, approve, reject, enroll or reset. |
+| `tap` | pattern | Scrolls until a label matches, then taps it. The runner refuses labels that sign out, delete, pay, approve, reject, enroll or reset. The only exception is the exact sample-only label `^견본 작업 삭제$` inside the automation sample. |
 | `see` | pattern | Waits until the text is on the screen. It does not scroll. |
 | `gone` | pattern | Waits until the text is no longer on the screen. |
 | `share` | `true` | Opens the call tab, starts a screen-sharing call and returns to Mobile Desk. Fails if a call is already on. |
@@ -50,10 +52,14 @@ These fields can be added to a step:
 
 | Field | Used by | Meaning |
 | --- | --- | --- |
+| `into` | `type` | Required. The exact label of the sample editor field. |
+| `then` | `tap` | Only `"되돌리기"` after tapping `^견본 작업 삭제$`. Tap Undo as soon as it appears. |
 | `within` | `see`, `gone` | Seconds to wait. The default is 15. |
 | `max` | `stop` | The check fails if the timer shows more seconds than this. Without it, the time is only recorded. |
 
 A pattern is a Python regular expression that can match part of a label. Use `^` and `$` to match a whole label or line. In JSON, write a backslash twice.
+
+The sample bridge delivers each newly created or resumed automation on the next refresh unless paused. This tests the app's requests and display. Run the [temporary server check](../../Docs/MobileAccess.md) to verify the actual scheduler and delivery count.
 
 After the last step, or when a step fails, the runner ends the call and goes to the Home Screen.
 

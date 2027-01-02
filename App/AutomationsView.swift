@@ -5,7 +5,7 @@ import UIKit
 #endif
 
 enum AutomationsDemoMode: String, Sendable, Equatable {
-    case list
+    case list, sample
     case triggerSheet = "trigger-sheet"
     case editor
 
@@ -50,7 +50,7 @@ private enum AutomationsSampleData {
                 scheduleLabel: "매일 09:00",
                 paused: false,
                 nextDueAt: nextMorning,
-                lastRunStatus: "succeeded",
+                lastRunStatus: "input_enqueued",
                 lastRunAt: pastRun,
                 oneShot: false,
                 schedule: "0 9 * * *",
@@ -126,12 +126,93 @@ private enum AutomationsSampleData {
                 scheduleLabel: "1회 예약",
                 paused: true,
                 pauseReason: "completed",
-                lastRunStatus: "succeeded",
+                lastRunStatus: "input_enqueued",
                 lastRunAt: pastRun,
                 oneShot: true,
                 description: "배포가 끝났는지 확인하고 결과를 알려 줘."
             )
         ]
+    }
+}
+
+private actor AutomationSampleBridge {
+    static let client: BridgeClient = {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let bridge = AutomationSampleBridge()
+        return BridgeClient(store: BridgeLocalStore(directory: directory), keyStore: InMemoryBridgeKeyStore(), transport: {
+            try await bridge.respond(to: $0)
+        })
+    }()
+
+    private var items = AutomationsSampleData.automations()
+    private var ready: Set<String> = []
+
+    private func respond(to request: URLRequest) throws -> (Data, URLResponse) {
+        guard let url = request.url else { throw BridgeError.invalidURL }
+        let encoder = JSONEncoder()
+        let data: Data
+        switch (request.httpMethod, url.path) {
+        case ("GET", "/api/mobile/v1/agents"):
+            struct Grant: Encodable {
+                let grant_version = "sample"
+                let expires_in = 3600
+                let agent_details = AutomationsSampleData.agents
+                let agents = AutomationsSampleData.agents.map(\.id)
+            }
+            data = try encoder.encode(Grant())
+        case ("GET", "/api/mobile/v1/automations"):
+            struct ListBody: Encodable {
+                let automations: [BridgeAutomation]
+                let capabilities = ["file_watch": true]
+            }
+            for (index, item) in items.enumerated() where ready.contains(item.id) && !item.paused {
+                items[index] = BridgeAutomation(
+                    id: item.id, name: item.name, agentID: item.agentID, triggerKind: item.triggerKind,
+                    scheduleLabel: item.scheduleLabel, paused: item.oneShot,
+                    pauseReason: item.oneShot ? "completed" : nil, nextDueAt: item.oneShot ? nil : item.nextDueAt,
+                    lastRunStatus: "succeeded", lastRunAt: AutomationDateFormat.rfc3339KST(from: Date()),
+                    oneShot: item.oneShot, schedule: item.schedule, description: item.description
+                )
+                ready.remove(item.id)
+            }
+            data = try encoder.encode(ListBody(automations: items))
+        case ("POST", "/api/mobile/v1/automations"):
+            struct Draft: Decodable {
+                let agent_id, prompt: String
+                let trigger_kind: BridgeAutomationTriggerKind
+                let name, schedule, next_due_at, check_interval: String?
+                let one_shot: Bool?
+            }
+            let draft = try JSONDecoder().decode(Draft.self, from: request.httpBody ?? Data())
+            let item = BridgeAutomation(
+                id: UUID().uuidString, name: draft.name ?? draft.prompt, agentID: draft.agent_id,
+                triggerKind: draft.trigger_kind, scheduleLabel: draft.schedule ?? draft.check_interval ?? "1회 예약",
+                paused: false, nextDueAt: draft.next_due_at, oneShot: draft.one_shot ?? true,
+                schedule: draft.schedule, description: draft.prompt
+            )
+            items.insert(item, at: 0)
+            ready.insert(item.id)
+            data = try encoder.encode(["automation": item])
+        default:
+            guard let index = items.firstIndex(where: { url.pathComponents.contains($0.id) }) else {
+                throw BridgeError.invalidInput
+            }
+            let item = items[index]
+            let path = "/api/mobile/v1/automations/\(item.id)"
+            switch (request.httpMethod, url.path) {
+            case ("POST", path + "/pause"), ("POST", path + "/resume"):
+                items[index] = item.withPaused(url.lastPathComponent == "pause")
+                ready.insert(item.id)
+                data = try encoder.encode(["automation": items[index]])
+            case ("DELETE", path):
+                items.remove(at: index)
+                ready.remove(item.id)
+                data = Data("{}".utf8)
+            default:
+                throw BridgeError.invalidInput
+            }
+        }
+        return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }
 }
 #endif
@@ -220,6 +301,7 @@ private struct StarterTemplate: Identifiable {
 }
 
 struct AutomationsView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -245,27 +327,15 @@ struct AutomationsView: View {
     @State private var showsEnded = false
 
     init(client: BridgeClient = .shared) {
-        self.client = client
-    }
-
-    private var isDemo: Bool {
         #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
-        AutomationsDemoMode.current() != nil
+        self.client = AutomationsDemoMode.current() == nil ? client : AutomationSampleBridge.client
         #else
-        false
+        self.client = client
         #endif
     }
 
-    private var agents: [BridgeAgent] {
-        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
-        if isDemo { return AutomationsSampleData.agents }
-        #endif
-        return client.store.state.access.agents
-    }
-
-    private var isPaired: Bool {
-        isDemo || client.store.state.access.grantVersion != nil
-    }
+    private var agents: [BridgeAgent] { client.store.state.access.agents }
+    private var isPaired: Bool { client.store.state.access.grantVersion != nil }
 
     private var canWrite: Bool {
         isPaired && !isOffline
@@ -358,7 +428,7 @@ struct AutomationsView: View {
             }
         }
         .animation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion), value: isPaired)
-        .navigationTitle("autoTitle")
+        .navigationTitle(AutomationsDemoMode.current() == .sample ? "autoSampleTitle" : "autoTitle")
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .automatic)
         .toolbar {
             if isPaired {
@@ -427,6 +497,9 @@ struct AutomationsView: View {
         }
         .task {
             await loadInitialState()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { flushPendingDeletionImmediately() }
         }
         .onDisappear {
             flushPendingDeletionImmediately()
@@ -772,26 +845,14 @@ struct AutomationsView: View {
 
     private func loadInitialState() async {
         #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
-        if let demo = AutomationsDemoMode.current() {
-            selectedAgentID = agents.first?.id
-            automations = AutomationsSampleData.automations()
-            fileWatchSupported = false
-            isOffline = false
-            switch demo {
-            case .list:
-                break
-            case .triggerSheet:
-                showingTriggerSheet = true
-            case .editor:
-                activeEditorDraft = AutomationDraftModel(
-                    triggerKind: .time,
-                    agentID: defaultAgentID
-                )
+        if AutomationsDemoMode.current() != nil {
+            try? await client.store.update {
+                $0.bridgeURL = "https://sample.invalid"
+                $0.grantVersion = "sample"
+                $0.agents = AutomationsSampleData.agents
             }
-            return
         }
         #endif
-
         let snapshot = await client.cachedSnapshot()
         selectedAgentID = snapshot.selectedAgentID
         automations = snapshot.automations.filter { !hiddenIDs.contains($0.id) }
@@ -799,6 +860,13 @@ struct AutomationsView: View {
         if isPaired {
             await refreshRemote(force: false)
         }
+        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
+        switch AutomationsDemoMode.current() {
+        case .triggerSheet: showingTriggerSheet = true
+        case .editor: activeEditorDraft = AutomationDraftModel(triggerKind: .time, agentID: defaultAgentID)
+        default: break
+        }
+        #endif
     }
 
     private func reload() async {
@@ -809,12 +877,6 @@ struct AutomationsView: View {
 
     @discardableResult
     private func refreshRemote(force: Bool) async -> Bool? {
-        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
-        if AutomationsDemoMode.current() != nil {
-            return nil
-        }
-        #endif
-
         isLoading = true
         defer { isLoading = false }
         do {
@@ -875,28 +937,6 @@ struct AutomationsView: View {
     }
 
     private func createAutomation(_ draft: BridgeAutomationDraft) async throws -> BridgeAutomation {
-        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
-        if AutomationsDemoMode.current() != nil {
-            let synthetic = BridgeAutomation(
-                id: "demo-\(UUID().uuidString.prefix(8))",
-                name: draft.name ?? String(draft.prompt.prefix(32)),
-                agentID: draft.agentID,
-                triggerKind: draft.triggerKind,
-                scheduleLabel: draft.schedule ?? "1회 예약",
-                paused: false,
-                nextDueAt: draft.nextDueAt,
-                oneShot: draft.oneShot ?? (draft.triggerKind != .time),
-                schedule: draft.schedule,
-                description: draft.prompt,
-                inFlight: false
-            )
-            withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
-                automations.insert(synthetic, at: 0)
-            }
-            return synthetic
-        }
-        #endif
-
         let created = try await client.createAutomation(draft)
         withAnimation(AppMotion.resolve(AppMotion.appear, reduceMotion: reduceMotion)) {
             automations.removeAll { $0.id == created.id }
@@ -920,14 +960,6 @@ struct AutomationsView: View {
             }
             errorBanner = nil
         }
-
-        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
-        if AutomationsDemoMode.current() != nil {
-            togglingIDs.remove(item.id)
-            AppHaptics.shared.replySent()
-            return
-        }
-        #endif
 
         Task { @MainActor in
             defer { togglingIDs.remove(item.id) }
@@ -1006,7 +1038,7 @@ struct AutomationsView: View {
         pendingDeleteTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled, pendingDeletion?.id == staged.id else { return }
-            await finalizePendingDeletion(staged)
+            flushPendingDeletionImmediately()
         }
     }
 
@@ -1027,27 +1059,21 @@ struct AutomationsView: View {
         guard let staged = pendingDeletion else { return }
         pendingDeleteTask?.cancel()
         pendingDeleteTask = nil
-        pendingDeletion = nil
+        withAnimation(AppMotion.resolve(AppMotion.dismiss, reduceMotion: reduceMotion)) {
+            pendingDeletion = nil
+        }
+        inFlightDeleteIDs.insert(staged.id)
+        let task = AppBackgroundTask("DeleteAutomation")
         Task { @MainActor in
+            defer {
+                task.end()
+                inFlightDeleteIDs.remove(staged.id)
+            }
             await finalizePendingDeletion(staged)
         }
     }
 
     private func finalizePendingDeletion(_ staged: PendingDeletion) async {
-        withAnimation(AppMotion.resolve(AppMotion.dismiss, reduceMotion: reduceMotion)) {
-            if pendingDeletion?.id == staged.id {
-                pendingDeletion = nil
-            }
-        }
-        #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
-        if AutomationsDemoMode.current() != nil {
-            AppHaptics.shared.replySent()
-            return
-        }
-        #endif
-
-        inFlightDeleteIDs.insert(staged.id)
-        defer { inFlightDeleteIDs.remove(staged.id) }
         do {
             try await client.deleteAutomation(id: staged.automation.id)
             AppHaptics.shared.replySent()
@@ -1313,7 +1339,15 @@ private struct AutomationDetailSheet: View {
                             .monospacedDigit()
                     }
                     if let status = automation.lastRunStatus, !status.isEmpty {
-                        LabeledContent("autoDetailLastStatus", value: status)
+                        LabeledContent("autoDetailLastStatus") {
+                            switch status {
+                            case "succeeded": Text("autoResultSucceeded")
+                            case "input_enqueued": Text("autoResultSent")
+                            case "stopped": Text("autoResultStopped")
+                            case "expired": Text("autoExpired")
+                            default: Text(verbatim: status)
+                            }
+                        }
                     }
                 }
 
@@ -1327,7 +1361,8 @@ private struct AutomationDetailSheet: View {
 
                 if canWrite {
                     Section {
-                        Button("autoDelete", systemImage: "trash", role: .destructive, action: onRequestDelete)
+                        Button(AutomationsDemoMode.current() == .sample ? "autoSampleDelete" : "autoDelete",
+                               systemImage: "trash", role: .destructive, action: onRequestDelete)
                     }
                 }
             }

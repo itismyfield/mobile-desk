@@ -652,6 +652,7 @@ final class AutomationDraftModel: Identifiable {
 struct AutomationTriggerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var isSelecting = false
+    @State private var detent: PresentationDetent
 
     let availableTriggers: [BridgeAutomationTriggerKind]
     let onSelect: (BridgeAutomationTriggerKind, AutomationQuickPreset?) -> Void
@@ -661,6 +662,7 @@ struct AutomationTriggerSheet: View {
         onSelect: @escaping (BridgeAutomationTriggerKind, AutomationQuickPreset?) -> Void
     ) {
         self.availableTriggers = availableTriggers
+        _detent = State(initialValue: availableTriggers.contains(.file) ? .large : .medium)
         self.onSelect = onSelect
     }
 
@@ -691,7 +693,7 @@ struct AutomationTriggerSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
         .presentationBackground(Color(uiColor: .systemGroupedBackground))
         .presentationDragIndicator(.visible)
     }

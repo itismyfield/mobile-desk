@@ -18,8 +18,8 @@ final class HapticTests: XCTestCase {
     }
 
     @MainActor
-    private func expect(_ expected: [String], _ message: String) {
-        let deadline = Date().addingTimeInterval(20)
+    private func expect(_ expected: [String], _ message: String, timeout: TimeInterval = 20) {
+        let deadline = Date().addingTimeInterval(timeout)
         while events.count < expected.count, Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         }
@@ -53,12 +53,49 @@ final class HapticTests: XCTestCase {
     }
 
     @MainActor
-    func testDeletedAutomationReportsOneSuccess() {
+    func testAutomationDeliveryStatus() {
+        let app = launch(["-automations-demo", "list"])
+        tap(app.descendants(matching: .any)["automationRow-demo-rtn-1"].firstMatch)
+        let grabber = app.buttons["SheetGrabber"]
+        if grabber.waitForExistence(timeout: 1) { grabber.swipeUp() }
+        XCTAssertTrue(app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Sent to agent", "Sent to agent")
+        ).firstMatch.waitForExistence(timeout: 4))
+    }
+
+    @MainActor
+    private func stageDeletion() -> XCUIApplication {
         let app = launch(["-automations-demo", "list"])
         let refresh = app.buttons["automationsRefresh"]
         XCTAssertTrue(refresh.waitForExistence(timeout: 10))
-        app.cells.element(boundBy: 1).swipeLeft()
-        tap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "swipeDelete-")).firstMatch)
+        let row = app.descendants(matching: .any)["automationRow-demo-rtn-1"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.swipeLeft()
+        tap(app.buttons["swipeDelete-demo-rtn-1"])
+        return app
+    }
+
+    @MainActor
+    func testDeletedAutomationReportsOneSuccess() {
+        _ = stageDeletion()
         expect(["gestureModeChanged", "replySent"], "a deleted automation")
+    }
+
+    @MainActor
+    func testUndoRestoresAutomation() {
+        let app = stageDeletion()
+        tap(app.buttons["automationsUndoDelete"])
+        XCTAssertTrue(app.descendants(matching: .any)["automationRow-demo-rtn-1"].firstMatch.waitForExistence(timeout: 3))
+        tap(app.buttons["automationsRefresh"])
+        XCTAssertTrue(app.descendants(matching: .any)["automationRow-demo-rtn-1"].firstMatch.exists)
+        expect(["gestureModeChanged", "undo", "replySent"], "only refreshing reports success")
+    }
+
+    @MainActor
+    func testBackgroundFlushesDeletion() {
+        let app = stageDeletion()
+        XCUIDevice.shared.press(.home)
+        defer { app.activate() }
+        expect(["gestureModeChanged", "replySent"], "leaving the app commits the pending deletion", timeout: 1)
     }
 }

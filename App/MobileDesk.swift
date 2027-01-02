@@ -236,32 +236,28 @@ private enum DeskTab {
 #if os(iOS) && canImport(UIKit)
 import UIKit
 
-final class MobileDeskAppDelegate: NSObject, UIApplicationDelegate {
-    private final class TaskIDBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var id: UIBackgroundTaskIdentifier = .invalid
-        func store(_ value: UIBackgroundTaskIdentifier) { lock.withLock { id = value } }
-        func take() -> UIBackgroundTaskIdentifier {
-            lock.withLock {
-                let current = id
-                id = .invalid
-                return current
-            }
+@MainActor
+final class AppBackgroundTask {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    init(_ name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            Task { @MainActor in self?.end() }
         }
     }
 
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
+final class MobileDeskAppDelegate: NSObject, UIApplicationDelegate {
     @MainActor
     private static func syncActivityPushTokens(_ snapshot: ActivityPushTokenSnapshot) async {
-        let box = TaskIDBox()
-        let started = UIApplication.shared.beginBackgroundTask(withName: "MobileDeskActivityPushTokenSync") {
-            let expired = box.take()
-            if expired != .invalid {
-                Task { @MainActor in
-                    UIApplication.shared.endBackgroundTask(expired)
-                }
-            }
-        }
-        box.store(started)
+        let task = AppBackgroundTask("MobileDeskActivityPushTokenSync")
+        defer { task.end() }
         await TunnelIPC.setActivityPushTokensIfConnected(ActivityPushTokens(
             environment: snapshot.environment,
             bundleID: snapshot.bundleID,
@@ -269,16 +265,13 @@ final class MobileDeskAppDelegate: NSObject, UIApplicationDelegate {
             activityPushToken: snapshot.activityPushToken,
             activityID: snapshot.activityID
         ))
-        let remaining = box.take()
-        if remaining != .invalid {
-            UIApplication.shared.endBackgroundTask(remaining)
-        }
     }
 
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        if AutomationsDemoMode.current() == .sample { return true }
         #if canImport(ActivityKit) && canImport(AppIntents)
         ControlActivityStopBus.shared.registerFallback {
             await TunnelIPC.pauseMacControlIfConnected()
@@ -408,7 +401,13 @@ struct MobileDesk: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG || MOBILE_DESK_LOCAL_TUNNEL_TEST
-            if ProcessInfo.processInfo.arguments.contains("-bot-avatar-stage") {
+            if AutomationsDemoMode.current() == .sample {
+                NavigationStack { AutomationsView() }
+                    .toggleStyle(TouchTargetToggleStyle())
+                    .labeledContentStyle(ReadableLabeledContentStyle())
+                    .tint(.accentText)
+                    .environment(\.locale, resolvedLocale)
+            } else if ProcessInfo.processInfo.arguments.contains("-bot-avatar-stage") {
                 BotAvatarStageView()
             } else {
                 desk
@@ -418,6 +417,7 @@ struct MobileDesk: App {
             #endif
         }
         .backgroundTask(.appRefresh(SharedHandoffInbox.refreshTaskID)) {
+            guard AutomationsDemoMode.current() != .sample else { return }
             await sharedInbox.refresh(catchUp: catchUpStore, client: bridgeClient, locale: resolvedLocale)
         }
     }

@@ -282,6 +282,8 @@
 "chatOriginAgent" = "Another agent";
 "chatOriginDecision" = "Decision answer";
 "chatPreviewClose" = "Close";
+"autoSampleTitle" = "Sample automations";
+"autoSampleDelete" = "Delete sample automation";
 "autoTitle" = "Automations";
 "autoEndedSection %lld" = "Finished tasks (%lld)";
 "autoCreateButton" = "Create automation";
@@ -420,6 +422,9 @@
 "autoDetailNextRun" = "Upcoming";
 "autoDetailLastRun" = "Last run";
 "autoDetailLastStatus" = "Last status";
+"autoResultSucceeded" = "Succeeded";
+"autoResultSent" = "Sent to agent";
+"autoResultStopped" = "Stopped";
 "autoDetailPrompt" = "Instruction";
 "autoWeekdayMon" = "M";
 "autoWeekdayTue" = "T";

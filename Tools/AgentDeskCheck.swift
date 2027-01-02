@@ -36,7 +36,7 @@ struct AgentDeskCheck {
             try await step("cards") { try await device.cards(decision: try setting("CHECK_DECISION")) }
             try await step("card place") { try await device.place() }
             try await step("deleted card message") { try await device.deletedMessage() }
-            try await step("automations") { try await check.automations() }
+            try await step("automations") { try await device.automations() }
             let otherCheck = try connection("second")
             let other = try DeviceCheck(otherCheck, name: "second")
             try await step("second device") {
@@ -188,51 +188,6 @@ struct AgentDeskCheck {
         }
     }
 
-    func automations() async throws {
-        try require(try await client.fetchAutomations().isEmpty, "no automations at the start")
-        let later = try await create(.time, nextDueAt: timestamp(after: 3600), oneShot: true)
-        try require(try await client.pauseAutomation(id: later.id).paused, "the automation to pause")
-        try require(try await listed(later.id)?.paused == true, "the list to show the pause")
-        try require(try await !client.resumeAutomation(id: later.id).paused, "the automation to resume")
-        try await delete(later)
-
-        try await delete(try await create(.web, url: "https://example.com/", webContains: "ready"))
-        try await delete(try await create(.build, repo: "example/project", runID: 1))
-        try await delete(try await create(.mail, fromContains: "sender", subjectContains: "report"))
-
-        _ = try await client.createAutomation(BridgeAutomationDraft(
-            agentID: Self.agent, triggerKind: .time, originID: UUID().uuidString, name: "soon",
-            prompt: "marker-scheduled", nextDueAt: timestamp(after: 2), oneShot: true))
-        _ = try await waitForReply(to: "marker-scheduled")
-    }
-
-    func create(
-        _ kind: BridgeAutomationTriggerKind, nextDueAt: String? = nil, oneShot: Bool? = nil,
-        fromContains: String? = nil, subjectContains: String? = nil, url: String? = nil, webContains: String? = nil,
-        repo: String? = nil, runID: Int? = nil
-    ) async throws -> BridgeAutomation {
-        let created = try await client.createAutomation(BridgeAutomationDraft(
-            agentID: Self.agent, triggerKind: kind, originID: UUID().uuidString, name: kind.rawValue,
-            prompt: "marker-unused", nextDueAt: nextDueAt, oneShot: oneShot, fromContains: fromContains,
-            subjectContains: subjectContains, url: url, webContains: webContains, repo: repo, runID: runID))
-        let shown = try await listed(created.id)
-        try require(shown?.triggerKind == kind, "the list to show a \(kind) automation, got \(String(describing: shown))")
-        return created
-    }
-
-    func delete(_ automation: BridgeAutomation) async throws {
-        try await client.deleteAutomation(id: automation.id)
-        try require(try await listed(automation.id) == nil, "the \(automation.name) automation to be deleted")
-    }
-
-    func listed(_ id: String) async throws -> BridgeAutomation? {
-        try await client.fetchAutomations().first { $0.id == id }
-    }
-
-    func timestamp(after seconds: TimeInterval) -> String {
-        ISO8601DateFormatter().string(from: Date().addingTimeInterval(seconds))
-    }
-
     func restart() async throws {
         let request = try Self.setting("CHECK_RESTART")
         try Data().write(to: URL(fileURLWithPath: request))
@@ -354,6 +309,73 @@ final class DeviceCheck {
     private func inputs(_ marker: String) async throws -> Int {
         let messages = try await check.client.fetchMessages(agentID: AgentDeskCheck.agent, channelID: check.channel).messages
         return messages.filter { $0.role == "user" && $0.text.contains(marker) }.count
+    }
+
+    func automations() async throws {
+        let client = check.client
+        let signals = URL(fileURLWithPath: try AgentDeskCheck.setting("CHECK_SIGNALS"))
+        func signal(_ name: String) -> URL { signals.appendingPathComponent(name) }
+        func create(_ kind: BridgeAutomationTriggerKind, marker: String) async throws -> BridgeAutomation {
+            var draft = BridgeAutomationDraft(
+                agentID: AgentDeskCheck.agent, triggerKind: kind, prompt: marker, oneShot: true, checkInterval: "@every 1s")
+            switch kind {
+            case .time: draft.nextDueAt = ISO8601DateFormatter().string(from: Date().addingTimeInterval(4))
+            case .mail:
+                draft.fromContains = "sender"
+                draft.subjectContains = "report"
+            case .web:
+                draft.url = "https://example.com/"
+                draft.webStatus = 200
+            case .build:
+                draft.repo = "example/project"
+                draft.runID = 1
+            case .file: draft.path = signal(marker).path
+            }
+            let item = try await client.createAutomation(draft)
+            let listed = try await client.fetchAutomations().first { $0.id == item.id }
+            try require(listed?.triggerKind == kind, "a listed \(kind) automation")
+            return item
+        }
+
+        try require(try await client.fetchAutomations().isEmpty, "no automations at the start")
+        let removed = try await create(.file, marker: "marker-removed")
+        try await client.deleteAutomation(id: removed.id)
+        try Data().write(to: signal("marker-removed"))
+
+        var tasks: [(BridgeAutomation, String)] = []
+        for kind in BridgeAutomationTriggerKind.allCases {
+            let marker = "marker-\(kind.rawValue)"
+            let item = try await create(kind, marker: marker)
+            tasks.append((item, marker))
+            if kind == .time || kind == .file {
+                try require(try await client.pauseAutomation(id: item.id).paused, "paused \(kind)")
+            }
+        }
+        for name in ["mail", "build", "marker-file"] { try Data().write(to: signal(name)) }
+        try await Task.sleep(for: .seconds(5))
+        for (item, marker) in tasks where item.triggerKind == .time || item.triggerKind == .file {
+            let current = try await client.fetchAutomations().first { $0.id == item.id }
+            try require(current?.paused == true && current?.pauseReason != "completed", "still paused: \(marker)")
+            try require(try await inputs(marker) == 0, "no delivery while paused: \(marker)")
+            try require(try await !client.resumeAutomation(id: item.id).paused, "resumed \(marker)")
+        }
+        for (_, marker) in tasks { _ = try await check.waitForReply(to: marker) }
+        try await Task.sleep(for: .seconds(3))
+        let list = try await client.fetchAutomations()
+        for (item, marker) in tasks {
+            let result = list.first { $0.id == item.id }
+            try require(result?.pauseReason == "completed" && result?.lastRunStatus == "succeeded",
+                        "completed \(marker), got \(String(describing: result))")
+            try require(try await inputs(marker) == 1, "one delivery for \(marker)")
+            AgentDeskCheck.report("PASS \(marker) delivered once")
+        }
+        try require(!list.contains { $0.id == removed.id }, "no deleted automation on the bridge")
+        let data = try await request("GET", "\(server)/api/routines")
+        let body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let ids = (body?["routines"] as? [[String: Any]])?.compactMap { $0["id"] as? String }
+        try require(ids?.contains(removed.id) == false && ids?.contains(tasks[0].0.id) == true,
+                    "the server to retain completed tasks and remove the deleted one")
+        try require(try await inputs("marker-removed") == 0, "no delivery after deletion")
     }
 
     func link() async throws {

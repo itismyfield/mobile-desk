@@ -36,7 +36,7 @@ DARWIN_USER_TEMP_DIR = 65537
 READY_SECONDS = 180
 FINISH_SECONDS = 1200
 PATH_SETTINGS = ("HOME", "TMPDIR", "AGENTDESK_ROOT_DIR", "AGENTDESK_CONFIG", "MOBILE_CALL_BRIDGE_STATE_DIR",
-                 "MOBILE_CALL_BRIDGE_ADK_CONFIG", "CHECK_OWNER_SESSION", "CHECK_RESTART")
+                 "MOBILE_CALL_BRIDGE_ADK_CONFIG", "CHECK_OWNER_SESSION", "CHECK_RESTART", "CHECK_SIGNALS", "AGENTDESK_WATCH_MAIL_COMMAND")
 ADDRESS_SETTINGS = {
     "DATABASE_URL": "postgres", "AGENTDESK_DISCORD_API_BASE_URL": "discord",
     "MOBILE_CALL_BRIDGE_ADK_URL": "agentdesk", "MOBILE_CALL_BRIDGE_DEVICE_STATUS_BASE_URL": "agentdesk",
@@ -357,7 +357,9 @@ class Check:
             "DATABASE_URL": f"postgres://check@{local['postgres']}/postgres",
             "AGENTDESK_ROOT_DIR": f"{work}/root", "AGENTDESK_CONFIG": str(self.config_path),
             "AGENTDESK_CLAUDE_PATH": f"{work}/bin/claude", "AGENTDESK_INSTANCE_ID": "single-node",
-            "AGENTDESK_WATCH_MAIL_COMMAND": "/usr/bin/true",
+            "AGENTDESK_WATCH_MAIL_COMMAND": f"{work}/bin/check-mail",
+            "MOBILE_CALL_BRIDGE_FILE_WATCH_SCRIPT_REF": "watch-file.js",
+            "CHECK_SIGNALS": f"{work}/signals",
             "AGENTDESK_DISCORD_API_BASE_URL": f"http://{local['discord']}",
             "MOBILE_CALL_BRIDGE_DEVICE_BIND": local["device"], "MOBILE_CALL_BRIDGE_OWNER_BIND": local["owner"],
             "MOBILE_CALL_BRIDGE_PUBLIC_ORIGIN": f"http://{local['device']}",
@@ -399,9 +401,13 @@ class Check:
 
     def start(self, name, command, sandbox=True, **options):
         options = {"env": self.env, "cwd": self.work, **options}
+        profile = self.sandbox
+        if name == "agentdesk":
+            profile = [*profile[:-1], profile[-1] + """
+                (allow network-outbound (remote ip "*:443") (remote unix-socket (literal "/private/var/run/mDNSResponder")))"""]
         with open(self.work / f"{name}.log", "ab") as log:
             process = subprocess.Popen(
-                (self.sandbox if sandbox else []) + [str(part) for part in command], stdin=subprocess.DEVNULL,
+                (profile if sandbox else []) + [str(part) for part in command], stdin=subprocess.DEVNULL,
                 **{"stdout": log, "stderr": subprocess.STDOUT, **options}, start_new_session=True)
         self.started.append((name, process))
         return process
@@ -481,6 +487,26 @@ class Check:
         write(self.config_path, json.dumps(self.config))
         write(work / "prompt.md", "Answer.")
         write(work / "agent.py", AGENT)
+        (work / "signals").mkdir()
+        write(work / "bin/check-mail", f'#!/bin/sh\ntest -f "{work}/signals/mail"\n', 0o700)
+        write(work / "bin/gh", f'''#!/bin/sh
+if test -f "{work}/signals/build"; then
+    echo '{{"status":"completed","conclusion":"success"}}'
+else
+    echo '{{"status":"in_progress"}}'
+fi
+''', 0o700)
+        write(work / "root/routines/watch-file.js", '''agentdesk.routines.register({
+    metadata: { check: { wake_on_check: true, entrypoint: "check-file", prompt: "File found" } },
+});
+''')
+        write(work / "root/routines/check-file", '''#!/usr/bin/python3
+import json, os, sys
+watch = json.load(sys.stdin)
+if not os.path.isfile(watch["path"]):
+    sys.exit(1)
+print(watch["todo"])
+''', 0o700)
         write(work / "root/acp-agents/node_modules/.bin/claude-agent-acp",
               f"#!/bin/sh\nexec /usr/bin/python3 {work}/agent.py\n", 0o700)
         write(work / "bin/claude", '#!/bin/sh\n[ "$1" = --version ] && echo "2.1.400 (Claude Code)"\nexit 0\n', 0o700)

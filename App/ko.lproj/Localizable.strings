@@ -282,6 +282,8 @@
 "chatOriginAgent" = "다른 에이전트";
 "chatOriginDecision" = "결정 답";
 "chatPreviewClose" = "닫기";
+"autoSampleTitle" = "자동 작업 견본";
+"autoSampleDelete" = "견본 작업 삭제";
 "autoTitle" = "자동 작업";
 "autoEndedSection %lld" = "끝난 작업 %lld개";
 "autoCreateButton" = "자동 작업 만들기";
@@ -420,6 +422,9 @@
 "autoDetailNextRun" = "예정 시각";
 "autoDetailLastRun" = "마지막 실행";
 "autoDetailLastStatus" = "마지막 결과";
+"autoResultSucceeded" = "실행 성공";
+"autoResultSent" = "에이전트에게 전달함";
+"autoResultStopped" = "중지됨";
 "autoDetailPrompt" = "지시 내용";
 "autoWeekdayMon" = "월";
 "autoWeekdayTue" = "화";
