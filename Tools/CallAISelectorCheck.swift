@@ -1054,6 +1054,23 @@ enum CallAISelectorCheck {
         try expect(earlyLine.range(of: #"^E on .*open=-\d+ms .*next=\d+ms opens=1$"#, options: .regularExpression) != nil,
                    "early-open diagnostic line records negative open and opens=1: \(earlyLine)")
 
+        runtime.activeBridgeCall?.dictationStoppedByError = true
+        runtime.activeBridgeCall?.installedApps = []
+        runtime.activeBridgeCall?.earlyOpenSession = nil
+        runtime.activeBridgeCall?.earlyOpenRule = nil
+        scripts.withLock {
+            $0.append(#"{"type":"tap","x":0.5,"y":0.5}"#)
+            $0.append(#"{"type":"answer","text":"완료"}"#)
+        }
+        driver.actions.removeAll()
+        let recoveredSent = await runtime.sendText("말하듯: 계산기 열어서 4 곱하기 5 계산해 줘")
+        try expect(recoveredSent, "replay still runs when live dictation stopped by error and preloads apps first")
+        try await wait { requests.withLock { $0.count == 7 } && runtime.activeBridgeCall?.hasActiveTurn == false }
+        let recoveredLine = runtime.earlyAppOpenDiagnosticLine ?? ""
+        try expect(recoveredLine.range(of: #"^E on .*open=-\d+ms .*next=\d+ms opens=1$"#, options: .regularExpression) != nil,
+                   "recovered replay still opens early and logs opens=1: \(recoveredLine)")
+        runtime.activeBridgeCall?.dictationStoppedByError = false
+
         let beforeAmbient = requests.withLock { $0.count }
         driver.actions.removeAll()
         dictation.emit(.partial("계산기 열어서"))

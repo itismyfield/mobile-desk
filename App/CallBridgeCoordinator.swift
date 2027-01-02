@@ -457,8 +457,10 @@ extension CallRuntime {
         let loop = ScreenControlCallLoop(model: screenControlModel, instructions: request.packet.instructions,
                                          context: screenControlContext, hooks: hooks)
         screenControlContext = .init()
-        activeBridgeCall = ActiveBridgeCallState(connectionID: id, backend: .screenControl(loop), audioPolicy: policy)
+        let active = ActiveBridgeCallState(connectionID: id, backend: .screenControl(loop), audioPolicy: policy)
+        activeBridgeCall = active
         sessionStartedConnectionID = id
+        preloadInstalledAppsIfNeeded(for: active)
         await flushPendingMemories(connectionID: id)
         #if MOBILE_DESK_LOCAL_TUNNEL_TEST
         scheduleAutoPromptIfNeeded(connectionID: id)
@@ -1071,7 +1073,7 @@ extension CallRuntime {
         isReplay: Bool = false
     ) {
         guard activeBridgeCall === active,
-              !active.dictationStoppedByError, active.audioPause == nil,
+              (!active.dictationStoppedByError || isReplay), active.audioPause == nil,
               let backend = overrideBackend ?? dictationBackend else { return }
         active.dictationRestartTask?.cancel()
         active.dictationRestartTask = nil
@@ -1151,6 +1153,9 @@ extension CallRuntime {
                 }
                 guard let live = self.liveDriver else { return }
                 apps = await live.loadInstalledApps()
+                if live.closed && self.liveDriver === live {
+                    self.liveDriver = nil
+                }
             }
             guard self.activeBridgeCall === active, self.connectionID == connID, !apps.isEmpty else { return }
             active.installedApps = apps
@@ -1326,7 +1331,7 @@ extension CallRuntime {
     }
 
     #if MOBILE_DESK_DEVICE_CHECK
-    func startDeviceCheckDictationReplay(_ replay: EarlyAppOpenReplayRequest, active: ActiveBridgeCallState) -> Bool {
+    func startDeviceCheckDictationReplay(_ replay: EarlyAppOpenReplayRequest, active: ActiveBridgeCallState) async -> Bool {
         guard activeBridgeCall === active, let loop = active.screenControl else { return false }
         cancelPendingEarlyOpenWait(active)
         let oldEarly = active.earlyOpen?.task
@@ -1336,7 +1341,15 @@ extension CallRuntime {
             active.screenControlTurn = nil
             active.hasActiveTurn = false
             coordinator.cancelCurrentControl()
-            Task { await loop.stop(clearContext: true) }
+            await loop.stop(clearContext: true)
+        }
+        guard activeBridgeCall === active else { return false }
+        if replay.earlyOpenEnabled && active.installedApps.isEmpty {
+            preloadInstalledAppsIfNeeded(for: active)
+            if let task = active.installedAppsTask {
+                await task.value
+            }
+            guard activeBridgeCall === active else { return false }
         }
         taskStatus.resetCard()
         active.earlyOpenEnabled = replay.earlyOpenEnabled

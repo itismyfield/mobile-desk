@@ -1096,7 +1096,7 @@ final class CallRuntime: SkydiveCommandHost {
         if let active = activeBridgeCall {
             #if MOBILE_DESK_DEVICE_CHECK
             if active.screenControl != nil, let replay = EarlyAppOpenReplayRequest.parse(rawText) {
-                return startDeviceCheckDictationReplay(replay, active: active)
+                return await startDeviceCheckDictationReplay(replay, active: active)
             }
             #endif
             guard let sanitized = SkydiveChannelCodec.sanitizedTextInput(rawText) else { return false }

@@ -24,13 +24,6 @@ struct CallView: View {
     var body: some View {
         NavigationStack {
             List {
-                #if MOBILE_DESK_DEVICE_CHECK
-                if let line = runtime.earlyAppOpenDiagnosticLine {
-                    Text(verbatim: line)
-                        .font(.caption.monospaced())
-                        .accessibilityIdentifier("callEarlyAppOpenDiagnostic")
-                }
-                #endif
                 if let text = runtime.inkText {
                     Label {
                         Text(verbatim: text).font(.body).textSelection(.enabled)
@@ -160,6 +153,28 @@ struct CallView: View {
             .navigationTitle("callTitle")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
+            #if MOBILE_DESK_DEVICE_CHECK
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let line = runtime.earlyAppOpenDiagnosticLine {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: line)
+                            .font(.caption.monospaced())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                            .accessibilityIdentifier("callEarlyAppOpenDiagnostic")
+                        if runtime.taskStatus.card?.state == .stopped {
+                            Text("callTaskStopped")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondaryText)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+                    .background(.bar)
+                }
+            }
+            #endif
         }
         #if MOBILE_DESK_LOCAL_TUNNEL_TEST
         .fullScreenCover(isPresented: $deviceLab) { ControlDeviceLabView(harness: deviceHarness) }
